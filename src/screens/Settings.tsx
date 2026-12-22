@@ -1,0 +1,251 @@
+import { ASSISTANT_NAME } from '../lib/assistant';
+import { stopSpeaking } from '../lib/speech';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucide-react';
+import { useStore } from '../store/useStore';
+import { FOLDER_KEYS } from '../data/planConstants';
+import { localIso } from '../lib/compute';
+import { folderSupported, linkFolder, unlinkFolder } from '../lib/folder';
+import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../lib/groq';
+import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
+
+export default function SettingsScreen() {
+  const navigate = useNavigate();
+  const settings = useStore((s) => s.settings);
+  const patchSettings = useStore((s) => s.patchSettings);
+  const toast = useStore((s) => s.toast);
+  const [map, setMap] = useState(settings.folderMap);
+  const [groqInput, setGroqInput] = useState('');
+  const [groqSaved, setGroqSaved] = useState(() => Boolean(getGroqKey()));
+  const [aiPrefs, setAiPrefsState] = useState(() => loadAiPrefs());
+  const [instructions, setInstructions] = useState(() => loadAiPrefs().customInstructions);
+  const [theme, setTheme] = useState<string>(() => {
+    try { return localStorage.getItem('sc.theme') === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
+  });
+  const applyTheme = (t: string) => {
+    setTheme(t);
+    try { localStorage.setItem('sc.theme', t); } catch { /* private mode */ }
+    document.documentElement.dataset.theme = t;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', t === 'dark' ? '#262624' : '#faf9f5');
+  };
+
+  const updateAiPrefs = (patch: Partial<typeof aiPrefs>) => {
+    const next = { ...aiPrefs, ...patch };
+    setAiPrefsState(next);
+    saveAiPrefs(next);
+  };
+  const [deferred, setDeferred] = useState<{ prompt: () => void } | null>(null);
+
+  useEffect(() => {
+    const h = (e: Event) => { e.preventDefault(); setDeferred(e as unknown as { prompt: () => void }); };
+    window.addEventListener('beforeinstallprompt', h);
+    return () => window.removeEventListener('beforeinstallprompt', h);
+  }, []);
+
+  return (
+    <div className="flex flex-col gap-4 max-w-2xl">
+      {/* header */}
+      <div className="c-top">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button className="c-back" onClick={() => navigate('/more')} aria-label="Back to More">‹</button>
+          <h1 className="font-display font-bold text-[22px] leading-tight">Settings</h1>
+        </div>
+      </div>
+      <div className="card">
+        <div className="mt-1">
+          <Row label="Client Work Clearance" hint={settings.clearance ? 'ON — client tasks unlocked' : 'OFF — gated tasks show their fallback'}>
+            <button
+              onClick={() => void patchSettings({ clearance: !settings.clearance, clearanceDate: !settings.clearance ? localIso() : settings.clearanceDate })}
+              className={`w-11 h-6 shrink-0 rounded-full border transition-colors relative ${settings.clearance ? 'bg-green-deep border-green' : 'bg-surface-2 border-line'}`}
+              aria-pressed={settings.clearance}
+            >
+              <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-cream transition-all ${settings.clearance ? 'left-6' : 'left-1'}`} />
+            </button>
+          </Row>
+          <Row label="Season-2 scenario" hint="A 2–2.5h · B 1.5h base · C 4h + study hour">
+            <div className="flex gap-1.5">
+              {(['A', 'B', 'C'] as const).map((s) => (
+                <button key={s}
+                  className={`w-9 h-9 rounded-lg border font-mono text-sm ${settings.scenario === s ? 'border-green text-green bg-green/10' : 'border-line text-muted'}`}
+                  onClick={() => void patchSettings({ scenario: s })}>{s}</button>
+              ))}
+            </div>
+          </Row>
+          <Row label="Soft tick sound" hint="plays when a box is ticked">
+            <button
+              onClick={() => void patchSettings({ muted: !settings.muted })}
+              className={`w-11 h-6 shrink-0 rounded-full border transition-colors relative ${!settings.muted ? 'bg-green-deep border-green' : 'bg-surface-2 border-line'}`}
+              aria-pressed={!settings.muted}
+            >
+              <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-cream transition-all ${!settings.muted ? 'left-6' : 'left-1'}`} />
+            </button>
+          </Row>
+        </div>
+      </div>
+
+      {/* folder structure */}
+      <div className="card">
+        <div className="flex items-center gap-2 mb-3">
+          <FolderSymlink size={16} className="text-amber" />
+          <h2 className="font-display font-bold text-[15px]">Folder structure</h2>
+        </div>
+        <div className="flex flex-col">
+          {FOLDER_KEYS.map((f) => (
+            <div key={f} className="flex items-center gap-3 py-2.5 border-b border-dashed border-line last:border-0">
+              <span className="w-24 shrink-0 font-mono text-xs text-muted">{f}</span>
+              <input className="input !py-1.5 font-mono text-xs min-w-0" value={map[f] ?? ''}
+                placeholder={f}
+                onChange={(e) => setMap({ ...map, [f]: e.target.value })} />
+            </div>
+          ))}
+        </div>
+        <div className="flex gap-2 mt-3.5 flex-wrap">
+          <button className="btn" onClick={async () => {
+            try { const name = await linkFolder(); await patchSettings({ rootName: name, folderMap: map }); toast(`Linked: ${name}`); }
+            catch { toast('Picker cancelled'); }
+          }} disabled={!folderSupported()}>Link folder</button>
+          <button className="btn" onClick={async () => { await unlinkFolder(); toast('Unlinked'); }}>Unlink</button>
+          <button className="btn btn-primary" onClick={async () => {
+            await patchSettings({ folderMap: map });
+            toast('Folder names saved');
+          }}>Save names</button>
+        </div>
+        <p className="text-[11px] text-muted mt-2.5 font-mono">sprint/&lt;folder&gt;/{'{YYYY-MM-DD}_dNN_slug.ext'}</p>
+      </div>
+
+      <div className="card flex items-center gap-3 flex-wrap">
+        <div className="flex-1 min-w-[200px]">
+          <div className="font-semibold text-sm flex items-center gap-1.5"><Zap size={14} className="text-green" /> Install app</div>
+          <div className="text-xs text-muted">PWA installs offline; the Android APK is sideloaded from the deliverables folder.</div>
+        </div>
+        <button className="btn btn-primary" disabled={!deferred} onClick={() => { deferred?.prompt(); }}>Install</button>
+      </div>
+
+      {/* Appearance */}
+      <div className="card">
+        <div className="flex items-center gap-1.5 mb-1">
+          <Palette size={14} className="text-green" /> Appearance
+        </div>
+        <div className="text-xs text-muted mb-3">Claude's palette — cream light or near-black dark.</div>
+        <div className="c-seg" role="tablist" aria-label="Theme">
+          {(['light', 'dark'] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={theme === t}
+              className={theme === t ? 'on' : ''}
+              onClick={() => applyTheme(t)}
+            >
+              {t === 'light' ? 'Claude light' : 'Claude dark'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Groq AI */}
+      <div className="card">
+        <div className="flex items-center gap-1.5 mb-1">
+          <Sparkles size={16} className="text-green" />
+          <h2 className="font-display font-bold text-[15px]">Groq AI</h2>
+          <span className={`pill ml-auto ${groqSaved ? 'green' : ''}`}>{groqSaved ? 'key saved' : 'no key'}</span>
+        </div>
+        <div className="text-xs text-muted leading-relaxed">
+          Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. Stored only on this
+          device — never shared, never in a backup. Free key: console.groq.com/keys (use a GROQ key, never a Supabase secret).
+        </div>
+        <div className="flex gap-2 mt-2.5 flex-wrap">
+          <input
+            type="password"
+            className="input flex-1 min-w-[170px]"
+            placeholder="gsk_…"
+            value={groqInput}
+            onChange={(e) => setGroqInput(e.target.value)}
+          />
+          <button
+            className="btn btn-primary"
+            disabled={!groqInput.trim()}
+            onClick={() => { saveGroqKey(groqInput); setGroqInput(''); setGroqSaved(true); toast('Groq key saved on this device'); }}
+          >Save</button>
+          {groqSaved && (
+            <button className="btn" onClick={() => { clearGroqKey(); setGroqSaved(false); toast('Groq key removed'); }}>Clear</button>
+          )}
+          <a className="btn" href={GROQ_CONSOLE} target="_blank" rel="noreferrer">Get a key</a>
+        </div>
+      </div>
+
+      {/* AI control */}
+      <div className="card">
+        <div className="flex items-center gap-1.5 mb-1">
+          <Bot size={16} className="text-green" />
+          <h2 className="font-display font-bold text-[15px]">AI control</h2>
+          <span className={`pill ml-auto ${aiPrefs.controlEnabled ? 'green' : ''}`}>
+            {aiPrefs.controlEnabled ? 'ON' : 'OFF'}
+          </span>
+        </div>
+        <div className="text-xs text-muted leading-relaxed">
+          When ON, the assistant can change this app for you: mark tasks done, add Log and Money
+          entries, file your attached photos into the right Evidence slot, save Guides, and flip
+          clearance. Every action shows a ✓ chip in the chat. Turn it off to make the AI
+          answer-only.
+        </div>
+        <button
+          onClick={() => updateAiPrefs({ controlEnabled: !aiPrefs.controlEnabled })}
+          className={`w-11 h-6 mt-2.5 shrink-0 rounded-full border transition-colors relative ${aiPrefs.controlEnabled ? 'bg-green-deep border-green' : 'bg-surface-2 border-line'}`}
+          aria-pressed={aiPrefs.controlEnabled}
+        >
+          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-cream transition-all ${aiPrefs.controlEnabled ? 'left-6' : 'left-1'}`} />
+        </button>
+      </div>
+
+      {/* Custom instructions + read-aloud */}
+      <div className="card">
+        <div className="flex items-center gap-1.5 mb-1">
+          <MessageSquare size={16} className="text-amber" />
+          <h2 className="font-display font-bold text-[15px]">Custom instructions</h2>
+        </div>
+        <div className="text-xs text-muted leading-relaxed mb-2">
+          Standing style/rules for every reply — e.g. “always answer in 3 bullets”, “use Nigerian
+          English”, “never exceed 100 words”.
+        </div>
+        <textarea
+          className="input text-[13px]"
+          rows={3}
+          placeholder="How should the AI always behave?"
+          value={instructions}
+          onChange={(e) => setInstructions(e.target.value)}
+        />
+        <div className="flex gap-2 mt-2 flex-wrap items-center">
+          <button
+            className="btn btn-primary"
+            onClick={() => { updateAiPrefs({ customInstructions: instructions }); toast('Instructions saved'); }}
+          >Save</button>
+          <button
+            className={`btn ${aiPrefs.readAloud ? 'btn-primary' : ''}`}
+            onClick={() => { updateAiPrefs({ readAloud: !aiPrefs.readAloud }); if (aiPrefs.readAloud) void stopSpeaking(); toast(aiPrefs.readAloud ? 'Read-aloud off' : 'Read-aloud on'); }}
+          >
+            {aiPrefs.readAloud ? 'Read aloud: on' : 'Read aloud: off'}
+          </button>
+        </div>
+      </div>
+
+      <div className="card text-xs text-muted font-mono leading-relaxed">
+        Sprint Command {__APP_VERSION__} · 84 days · 2026-12-21 → 2027-03-14<br />
+        offline-first · single-user · last-write-wins sync
+      </div>
+    </div>
+  );
+}
+
+function Row({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-info">
+        <div className="text-sm font-semibold">{label}</div>
+        <div className="text-xs text-muted">{hint}</div>
+      </div>
+      {children}
+    </div>
+  );
+}

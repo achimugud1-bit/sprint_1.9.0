@@ -1,0 +1,20 @@
+# Local dependencies and generated web output
+node_modules/
+/dist/
+
+# Never commit signing files, local config, or archives
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+local.properties
+google-services.json
+.env
+.env.*
+!.env.example
+*.zip
+*.apk
+*.aab

@@ -1,0 +1,270 @@
+import { create } from 'zustand';
+import { currentDayNumber, dayByN } from '../data/days';
+import {
+  db, enqueue, newId,
+  type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
+} from '../lib/db';
+import { feePctFor, netOf } from '../lib/fees';
+import { isConfigured } from '../lib/supabase';
+import { attachTaskIds, splitGuide } from '../lib/guideSplit';
+import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
+import { arrangeGuide, getGroqKey } from '../lib/groq';
+import { tasksForScenario } from '../lib/compute';
+import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
+
+export interface Settings {
+  clearance: boolean;
+  clearanceDate: string | null;
+  scenario: 'A' | 'B' | 'C';
+  muted: boolean;
+  folderMap: Record<string, string>;
+  rootName: string;
+}
+
+export interface Toast { id: number; text: string; undo?: () => void }
+
+interface State {
+  hydrated: boolean;
+  settings: Settings;
+  completion: Record<string, { done: boolean; doneAt: number | null }>;
+  touches: TouchRow[];
+  money: MoneyRow[];
+  rituals: RitualRow[];
+  evidence: EvidenceRow[];
+  selectedDay: number;
+  toasts: Toast[];
+  authEmail: string | null;
+  sbNonce: number;
+  guides: Record<number, GuideRow>;
+  pendingImages: string[]; // data-URLs dropped/attached, waiting for the AI page
+  pendingDocs: { name: string; text: string }[]; // extracted files waiting for the AI page
+
+  hydrate: () => Promise<void>;
+  addPendingImages: (urls: string[]) => void;
+  clearPendingImages: () => void;
+  addPendingDocs: (docs: { name: string; text: string }[]) => void;
+  clearPendingDocs: () => void;
+  setAuth: (email: string | null) => void;
+  bumpSb: () => void;
+  saveGuide: (dayN: number, raw: string) => Promise<number>;
+  saveTaskGuide: (dayN: number, taskId: string, body: string) => Promise<void>;
+  selectDay: (n: number) => void;
+  patchSettings: (patch: Partial<Settings>) => Promise<void>;
+  toggleTask: (taskId: string, done: boolean) => Promise<void>;
+
+  addTouch: (t: Omit<TouchRow, 'updatedAt'>) => Promise<void>;
+  updateTouch: (id: string, patch: Partial<TouchRow>) => Promise<void>;
+  deleteTouch: (id: string) => Promise<void>;
+
+  addMoney: (m: Omit<MoneyRow, 'updatedAt' | 'net' | 'feePct'> & { feePct?: number }) => Promise<void>;
+  updateMoney: (id: string, patch: Partial<MoneyRow>) => Promise<void>;
+  deleteMoney: (id: string) => Promise<void>;
+
+  saveRitual: (r: RitualRow) => Promise<void>;
+  removeEvidence: (id: string) => Promise<void>;
+
+  toast: (text: string, undo?: () => void) => void;
+  dismissToast: (id: number) => void;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  clearance: false,
+  clearanceDate: null,
+  scenario: 'B',
+  muted: false,
+  folderMap: {},
+  rootName: 'sprint',
+};
+
+let toastSeq = 1;
+
+async function persistSettings(s: Settings): Promise<void> {
+  await db.kv.put({ key: 'settings', value: s });
+  if (isConfigured()) await enqueue('settings', 'upsert', 'me', s);
+}
+
+export const useStore = create<State>((set, get) => ({
+  hydrated: false,
+  settings: DEFAULT_SETTINGS,
+  completion: {},
+  touches: [],
+  money: [],
+  rituals: [],
+  evidence: [],
+  selectedDay: currentDayNumber(),
+  toasts: [],
+  authEmail: null,
+  sbNonce: 0,
+  guides: {},
+  pendingImages: [],
+  pendingDocs: [],
+
+  addPendingImages: (urls) => set((s) => ({ pendingImages: [...s.pendingImages, ...urls].slice(0, 3) })),
+  clearPendingImages: () => set({ pendingImages: [] }),
+  addPendingDocs: (docs) => set((s) => ({ pendingDocs: [...s.pendingDocs, ...docs].slice(0, 4) })),
+  clearPendingDocs: () => set({ pendingDocs: [] }),
+
+  setAuth: (email) => set({ authEmail: email }),
+  bumpSb: () => set((s) => ({ sbNonce: s.sbNonce + 1 })),
+
+  saveGuide: async (dayN, raw) => {
+    const tasks = tasksForScenario(dayByN(dayN), get().settings.scenario);
+    const titles = tasks.map((t) => t.title);
+    const ids = tasks.map((t) => t.id);
+    let { title, sections } = splitGuide(raw, titles);
+    // messy text + a Groq key → let the model arrange it, then re-split for ids
+    if (sections.length < 2 && getGroqKey()) {
+      const ai = await arrangeGuide(raw, titles);
+      if (ai) {
+        const rebuilt = `## ${ai.title}\n\n${ai.sections.map((s) => `### ${s.title}\n\n${s.body}`).join('\n\n')}`;
+        const re = splitGuide(rebuilt, titles);
+        title = re.title;
+        sections = re.sections;
+      }
+    }
+    sections = attachTaskIds(sections, ids);
+    const row: GuideRow = { dayN, title, raw, sections, updatedAt: Date.now() };
+    await db.guides.put(row);
+    if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+    set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
+    return sections.length;
+  },
+
+  saveTaskGuide: async (dayN, taskId, body) => {
+    const tasks = tasksForScenario(dayByN(dayN), get().settings.scenario);
+    const index = tasks.findIndex((t) => t.id === taskId);
+    if (index < 0) throw new Error(`Task ${taskId} is not on day ${dayN}`);
+    const old = get().guides[dayN];
+    const title = old?.title ?? `DAY ${dayN}`;
+    const sections = upsertTaskSection(old?.sections ?? [], taskId, `TASK ${index + 1} · ${tasks[index].title}`, body);
+    const row: GuideRow = { dayN, title, raw: composeRaw(title, sections), sections, updatedAt: Date.now() };
+    await db.guides.put(row);
+    if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+    set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
+  },
+
+  hydrate: async () => {
+    const kvSettings = await db.kv.get('settings');
+    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    const completionRows = await db.taskCompletion.toArray();
+    const completion: State['completion'] = {};
+    for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
+
+    // guides: load, then seed the Day 1 walkthrough on first run
+    let guideRows = await db.guides.toArray();
+    if (!guideRows.some((g) => g.dayN === 1)) {
+      const tasks1 = tasksForScenario(dayByN(1), settings.scenario);
+      const split = splitGuide(GUIDE_DAY1_RAW, tasks1.map((t) => t.title));
+      const row: GuideRow = {
+        dayN: 1,
+        title: split.title,
+        raw: GUIDE_DAY1_RAW,
+        sections: attachTaskIds(split.sections, tasks1.map((t) => t.id)),
+        updatedAt: Date.now(),
+      };
+      await db.guides.put(row);
+      if (isConfigured()) await enqueue('guides', 'upsert', '1', row);
+      guideRows = [...guideRows, row];
+    }
+    const guides: Record<number, GuideRow> = {};
+    for (const g of guideRows) guides[g.dayN] = g;
+
+    set({
+      settings,
+      completion,
+      touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
+      money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
+      rituals: await db.rituals.toArray(),
+      evidence: (await db.evidence.toArray()).sort((a, b) => b.createdAt - a.createdAt),
+      guides,
+      hydrated: true,
+    });
+  },
+
+  selectDay: (n) => set({ selectedDay: Math.min(84, Math.max(1, n)) }),
+
+  patchSettings: async (patch) => {
+    const settings = { ...get().settings, ...patch };
+    set({ settings });
+    await persistSettings(settings);
+  },
+
+  toggleTask: async (taskId, done) => {
+    const now = Date.now();
+    const row = { taskId, done, doneAt: done ? now : null, updatedAt: now };
+    await db.taskCompletion.put(row);
+    if (isConfigured()) await enqueue('taskCompletion', 'upsert', taskId, row);
+    set((s) => ({ completion: { ...s.completion, [taskId]: { done: row.done, doneAt: row.doneAt } } }));
+  },
+
+  addTouch: async (t) => {
+    const row: TouchRow = { ...t, updatedAt: Date.now() };
+    await db.touches.put(row);
+    if (isConfigured()) await enqueue('touches', 'upsert', row.id, row);
+    set((s) => ({ touches: [row, ...s.touches] }));
+  },
+
+  updateTouch: async (id, patch) => {
+    const existing = get().touches.find((x) => x.id === id);
+    if (!existing) return;
+    const row: TouchRow = { ...existing, ...patch, updatedAt: Date.now() };
+    await db.touches.put(row);
+    if (isConfigured()) await enqueue('touches', 'upsert', id, row);
+    set((s) => ({ touches: s.touches.map((x) => (x.id === id ? row : x)) }));
+  },
+
+  deleteTouch: async (id) => {
+    await db.touches.delete(id);
+    if (isConfigured()) await enqueue('touches', 'delete', id, { id });
+    set((s) => ({ touches: s.touches.filter((x) => x.id !== id) }));
+  },
+
+  addMoney: async (m) => {
+    const feePct = m.feePct ?? feePctFor(m.platform);
+    const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() } as MoneyRow;
+    await db.money.put(row);
+    if (isConfigured()) await enqueue('money', 'upsert', row.id, row);
+    set((s) => ({ money: [row, ...s.money] }));
+  },
+
+  updateMoney: async (id, patch) => {
+    const existing = get().money.find((x) => x.id === id);
+    if (!existing) return;
+    const merged = { ...existing, ...patch };
+    const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : existing.feePct);
+    const row: MoneyRow = { ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Date.now() };
+    await db.money.put(row);
+    if (isConfigured()) await enqueue('money', 'upsert', id, row);
+    set((s) => ({ money: s.money.map((x) => (x.id === id ? row : x)) }));
+  },
+
+  deleteMoney: async (id) => {
+    await db.money.delete(id);
+    if (isConfigured()) await enqueue('money', 'delete', id, { id });
+    set((s) => ({ money: s.money.filter((x) => x.id !== id) }));
+  },
+
+  saveRitual: async (r) => {
+    const row: RitualRow = { ...r, updatedAt: Date.now() };
+    await db.rituals.put(row);
+    if (isConfigured()) await enqueue('rituals', 'upsert', String(row.week), row);
+    set((s) => ({ rituals: [...s.rituals.filter((x) => x.week !== row.week), row] }));
+  },
+
+  removeEvidence: async (id) => {
+    await db.evidence.delete(id);
+    await db.blobs.delete(id);
+    if (isConfigured()) await enqueue('evidence', 'delete', id, { id });
+    set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
+  },
+
+  toast: (text, undo) => {
+    const id = toastSeq++;
+    set((s) => ({ toasts: [...s.toasts, { id, text, undo }] }));
+    setTimeout(() => get().dismissToast(id), undo ? 8000 : 3500);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+}));
+
+export { newId };

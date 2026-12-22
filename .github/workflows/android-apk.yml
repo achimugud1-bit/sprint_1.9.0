@@ -1,0 +1,52 @@
+name: Build unsigned Android APK
+
+on:
+  push:
+    branches: ['build/android-1.9.0']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install 'platforms;android-34' 'build-tools;34.0.0'"
+      - name: Install JavaScript dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Test app logic and backups
+        run: npm test
+      - name: Build the web app and sync Android assets
+        run: |
+          npm run build
+          npx --no-install cap sync android
+      - name: Assemble unsigned release APK
+        working-directory: android
+        run: |
+          test ! -e key.properties
+          ./gradlew --no-daemon assembleRelease
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "versionCode='16' versionName='1.9.0'" "$RUNNER_TEMP/apk-badging.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sprint-command-1.9.0-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
