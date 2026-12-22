@@ -1,11 +1,11 @@
 import { create } from 'zustand';
+import type { Table } from 'dexie';
 import { currentDayNumber, dayByN } from '../data/days';
 import {
   db, enqueue, newId,
   type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
 } from '../lib/db';
 import { feePctFor, netOf } from '../lib/fees';
-import { isConfigured } from '../lib/supabase';
 import { attachTaskIds, splitGuide } from '../lib/guideSplit';
 import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
 import { arrangeGuide, getGroqKey } from '../lib/groq';
@@ -78,9 +78,30 @@ const DEFAULT_SETTINGS: Settings = {
 
 let toastSeq = 1;
 
-async function persistSettings(s: Settings): Promise<void> {
-  await db.kv.put({ key: 'settings', value: s });
-  if (isConfigured()) await enqueue('settings', 'upsert', 'me', s);
+async function saveRow<T, K extends string | number>(table: Table<T, K>, name: string, id: K, row: T): Promise<void> {
+  await db.transaction('rw', table, db.outbox, async () => {
+    await table.put(row);
+    await enqueue(name, 'upsert', String(id), row);
+  });
+}
+
+async function removeRow<T>(table: Table<T, string>, name: string, id: string): Promise<void> {
+  await db.transaction('rw', table, db.outbox, async () => {
+    await table.delete(id);
+    await enqueue(name, 'delete', id, { id });
+  });
+}
+
+async function persistSettings(s: Settings, previous: Settings): Promise<void> {
+  await db.transaction('rw', db.kv, db.outbox, async () => {
+    await db.kv.put({ key: 'settings', value: s });
+    if (s.clearance !== previous.clearance || s.clearanceDate !== previous.clearanceDate ||
+      s.scenario !== previous.scenario || s.muted !== previous.muted) {
+      const updatedAt = Date.now();
+      await db.kv.put({ key: 'syncSettingsAt', value: updatedAt });
+      await enqueue('settings', 'upsert', 'me', { ...s, updatedAt });
+    }
+  });
 }
 
 export const useStore = create<State>((set, get) => ({
@@ -124,8 +145,7 @@ export const useStore = create<State>((set, get) => ({
     }
     sections = attachTaskIds(sections, ids);
     const row: GuideRow = { dayN, title, raw, sections, updatedAt: Date.now() };
-    await db.guides.put(row);
-    if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+    await saveRow(db.guides, 'guides', dayN, row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
     return sections.length;
   },
@@ -138,8 +158,7 @@ export const useStore = create<State>((set, get) => ({
     const title = old?.title ?? `DAY ${dayN}`;
     const sections = upsertTaskSection(old?.sections ?? [], taskId, `TASK ${index + 1} · ${tasks[index].title}`, body);
     const row: GuideRow = { dayN, title, raw: composeRaw(title, sections), sections, updatedAt: Date.now() };
-    await db.guides.put(row);
-    if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+    await saveRow(db.guides, 'guides', dayN, row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   },
 
@@ -160,11 +179,16 @@ export const useStore = create<State>((set, get) => ({
         title: split.title,
         raw: GUIDE_DAY1_RAW,
         sections: attachTaskIds(split.sections, tasks1.map((t) => t.id)),
-        updatedAt: Date.now(),
+        updatedAt: 0, // bundled starter must never overwrite a guide edited on another device
       };
-      await db.guides.put(row);
-      if (isConfigured()) await enqueue('guides', 'upsert', '1', row);
-      guideRows = [...guideRows, row];
+      const starter = await db.transaction('rw', db.guides, db.outbox, async () => {
+        const latest = await db.guides.get(1);
+        if (latest) return latest;
+        await db.guides.put(row);
+        await enqueue('guides', 'upsert', '1', row);
+        return row;
+      });
+      guideRows = [...guideRows, starter];
     }
     const guides: Record<number, GuideRow> = {};
     for (const g of guideRows) guides[g.dayN] = g;
@@ -184,23 +208,22 @@ export const useStore = create<State>((set, get) => ({
   selectDay: (n) => set({ selectedDay: Math.min(84, Math.max(1, n)) }),
 
   patchSettings: async (patch) => {
-    const settings = { ...get().settings, ...patch };
+    const previous = get().settings;
+    const settings = { ...previous, ...patch };
     set({ settings });
-    await persistSettings(settings);
+    await persistSettings(settings, previous);
   },
 
   toggleTask: async (taskId, done) => {
     const now = Date.now();
     const row = { taskId, done, doneAt: done ? now : null, updatedAt: now };
-    await db.taskCompletion.put(row);
-    if (isConfigured()) await enqueue('taskCompletion', 'upsert', taskId, row);
+    await saveRow(db.taskCompletion, 'taskCompletion', taskId, row);
     set((s) => ({ completion: { ...s.completion, [taskId]: { done: row.done, doneAt: row.doneAt } } }));
   },
 
   addTouch: async (t) => {
     const row: TouchRow = { ...t, updatedAt: Date.now() };
-    await db.touches.put(row);
-    if (isConfigured()) await enqueue('touches', 'upsert', row.id, row);
+    await saveRow(db.touches, 'touches', row.id, row);
     set((s) => ({ touches: [row, ...s.touches] }));
   },
 
@@ -208,22 +231,19 @@ export const useStore = create<State>((set, get) => ({
     const existing = get().touches.find((x) => x.id === id);
     if (!existing) return;
     const row: TouchRow = { ...existing, ...patch, updatedAt: Date.now() };
-    await db.touches.put(row);
-    if (isConfigured()) await enqueue('touches', 'upsert', id, row);
+    await saveRow(db.touches, 'touches', id, row);
     set((s) => ({ touches: s.touches.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteTouch: async (id) => {
-    await db.touches.delete(id);
-    if (isConfigured()) await enqueue('touches', 'delete', id, { id });
+    await removeRow(db.touches, 'touches', id);
     set((s) => ({ touches: s.touches.filter((x) => x.id !== id) }));
   },
 
   addMoney: async (m) => {
     const feePct = m.feePct ?? feePctFor(m.platform);
     const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() } as MoneyRow;
-    await db.money.put(row);
-    if (isConfigured()) await enqueue('money', 'upsert', row.id, row);
+    await saveRow(db.money, 'money', row.id, row);
     set((s) => ({ money: [row, ...s.money] }));
   },
 
@@ -233,28 +253,27 @@ export const useStore = create<State>((set, get) => ({
     const merged = { ...existing, ...patch };
     const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : existing.feePct);
     const row: MoneyRow = { ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Date.now() };
-    await db.money.put(row);
-    if (isConfigured()) await enqueue('money', 'upsert', id, row);
+    await saveRow(db.money, 'money', id, row);
     set((s) => ({ money: s.money.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteMoney: async (id) => {
-    await db.money.delete(id);
-    if (isConfigured()) await enqueue('money', 'delete', id, { id });
+    await removeRow(db.money, 'money', id);
     set((s) => ({ money: s.money.filter((x) => x.id !== id) }));
   },
 
   saveRitual: async (r) => {
     const row: RitualRow = { ...r, updatedAt: Date.now() };
-    await db.rituals.put(row);
-    if (isConfigured()) await enqueue('rituals', 'upsert', String(row.week), row);
+    await saveRow(db.rituals, 'rituals', row.week, row);
     set((s) => ({ rituals: [...s.rituals.filter((x) => x.week !== row.week), row] }));
   },
 
   removeEvidence: async (id) => {
-    await db.evidence.delete(id);
-    await db.blobs.delete(id);
-    if (isConfigured()) await enqueue('evidence', 'delete', id, { id });
+    await db.transaction('rw', db.evidence, db.blobs, db.outbox, async () => {
+      await db.evidence.delete(id);
+      await db.blobs.delete(id);
+      await enqueue('evidence', 'delete', id, { id });
+    });
     set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
   },
 

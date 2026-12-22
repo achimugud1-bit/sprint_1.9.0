@@ -12,7 +12,6 @@ import { db, enqueue, newId, type GuideRow } from './db';
 import { saveEvidence } from './fileQueue';
 import { guideText } from './guideEdit';
 import { attachTaskIds, splitGuide } from './guideSplit';
-import { isConfigured } from './supabase';
 import { feePctFor, netOf } from './fees';
 import { loadAiPrefs } from './aiPrefs';
 import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from './plans';
@@ -328,8 +327,10 @@ async function saveApprovedGuide(st: AppState, dayN: number, raw: string): Promi
   const split = splitGuide(raw, tasks.map((task) => task.title));
   const sections = attachTaskIds(split.sections, tasks.map((task) => task.id));
   const row: GuideRow = { dayN, title: split.title, raw, sections, updatedAt: Date.now() };
-  await db.guides.put(row);
-  if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+  await db.transaction('rw', db.guides, db.outbox, async () => {
+    await db.guides.put(row);
+    await enqueue('guides', 'upsert', String(dayN), row);
+  });
   useStore.setState((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   return sections.length;
 }
@@ -599,7 +600,10 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
           blob,
         );
         await st.hydrate();
-        return { label: `Filed photo → ${hit.slot.label}`, ok: true, detail: saved.targetPath };
+        return {
+          label: `${saved.filed ? 'Filed photo' : 'Saved photo for filing'} → ${hit.slot.label}`,
+          ok: true, detail: saved.filingError ? `Saved locally. Folder filing failed: ${saved.filingError}` : saved.targetPath,
+        };
       }
 
       case 'read_guide': {

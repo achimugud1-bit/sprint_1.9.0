@@ -3,16 +3,14 @@ import { FolderOpen, Sparkles } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useChatViewport } from './lib/chatViewport';
-import { emitAiChatsChanged } from './lib/aiChat';
 import { Flame, Images, Settings as Cog, Volume2, VolumeX } from 'lucide-react';
 import { useStore } from './store/useStore';
-import { startSyncLoop, enqueueMissingLocal, flushOutbox, pullRemote } from './lib/sync';
+import { invalidateSync, runSync, startSyncLoop } from './lib/sync';
 import { isDocFile, extractDocText } from './lib/docText';
 import { saveEvidence } from './lib/fileQueue';
 import { tasksForScenario } from './lib/compute';
 import { newId } from './lib/db';
-import { onAuthChange } from './lib/supabase';
-import { db } from './lib/db';
+import { onAuthChange, onSupabaseConfigChange } from './lib/supabase';
 import { sumReceivedNet } from './lib/fees';
 import { DAYS, dayByN } from './data/days';
 import { TARGET_STRETCH, TARGET_SUCCESS } from './data/planConstants';
@@ -113,8 +111,8 @@ function AppShell() {
   const clearance = useStore((s) => s.settings.clearance);
   const patchSettings = useStore((s) => s.patchSettings);
   const selectedDay = useStore((s) => s.selectedDay);
-  const sbNonce = useStore((s) => s.sbNonce);
   const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const dropDepth = useRef(0);
   const navigateToAi = useRef(() => {});
@@ -254,39 +252,40 @@ function AppShell() {
   };
 
   useEffect(() => {
-    let stop: (() => void) | undefined;
-    let unsubAuth: (() => void) | undefined;
-    void hydrate().then(() => {
-      setReady(true);
-      stop = startSyncLoop(() => void useStore.getState().hydrate());
-      // sync runs only while a session exists; react to sign-in/out from anywhere
-      unsubAuth = onAuthChange(async (email, uid) => {
-        useStore.getState().setAuth(email);
-        if (!uid) return;
-        const prev = localStorage.getItem('sc.supabase.uid');
-        if (prev && prev !== uid) {
-          // different account on this device → start clean so rows never cross accounts
-          for (const t of ['taskCompletion', 'touches', 'money', 'rituals', 'evidence', 'guides', 'outbox', 'kv', 'blobs']) {
-            await db.table(t).clear();
-          }
-          // AI chats live in localStorage — never carry them across accounts
-          localStorage.removeItem('sc.ai.chats.v2');
-          localStorage.removeItem('sc.ai.messages');
-          localStorage.removeItem('sc.ai.plans');
-          emitAiChatsChanged();
-          useStore.getState().toast('Signed into a different account — local data reset to match it');
-        }
-        localStorage.setItem('sc.supabase.uid', uid);
-        await useStore.getState().hydrate();
-        await enqueueMissingLocal(); // queue anything made before the cloud existed
-        await flushOutbox(); // push anything made while signed out
-        await pullRemote();  // then take the account's data from other devices
-        await useStore.getState().hydrate();
+    let live = true;
+    void hydrate().then(() => { if (live) setReady(true); }, () => { if (live) setLoadFailed(true); });
+    return () => { live = false; };
+  }, [hydrate]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let stopLoop: (() => void) | undefined;
+    let unsubscribeAuth: (() => void) | undefined;
+    const stop = () => {
+      unsubscribeAuth?.();
+      stopLoop?.();
+      invalidateSync();
+    };
+    const connect = () => {
+      stop();
+      useStore.getState().setAuth(null);
+      let priorUid: string | null | undefined;
+      stopLoop = startSyncLoop((report) => {
+        // A failed run may have successfully applied some remote rows already.
+        if (report.state === 'ok' || report.state === 'error') void hydrate().catch(() => {});
       });
-    });
-    return () => { stop?.(); unsubAuth?.(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sbNonce]);
+      unsubscribeAuth = onAuthChange((email, uid) => {
+        useStore.getState().setAuth(email);
+        if (priorUid === uid) return; // an email or token refresh does not restart sync
+        if (priorUid !== undefined) invalidateSync();
+        priorUid = uid;
+        void runSync();
+      });
+    };
+    const unsubscribeConfig = onSupabaseConfigChange(connect);
+    connect();
+    return () => { unsubscribeConfig(); stop(); };
+  }, [ready, hydrate]);
 
   // save today's backup once the data is loaded, and again when the app is put away
   useEffect(() => {
@@ -300,7 +299,9 @@ function AppShell() {
   if (!ready || !hydrated) {
     return (
       <div className="min-h-screen grid place-items-center text-muted font-mono text-sm">
-        <span className="flame-flicker">Sprint Command…</span>
+        {loadFailed
+          ? <span role="alert">Could not open the local data. Reload the app and try again.</span>
+          : <span className="flame-flicker">Sprint Command…</span>}
       </div>
     );
   }

@@ -1,7 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { db, enqueue } from './db';
-import { isConfigured } from './supabase';
 import { localIso } from './compute';
 import { saveAndShare, type SaveResult } from './nativeFile';
 import { useStore } from '../store/useStore';
@@ -99,7 +98,6 @@ export async function importBackup(text: string): Promise<ImportResult> {
   if (!parsed.ok) return parsed;
   const { backup } = parsed;
 
-  const sync = isConfigured();
   let imported = 0;
   let skipped = 0;
 
@@ -126,15 +124,17 @@ export async function importBackup(text: string): Promise<ImportResult> {
           continue;
         }
         await table.put(row);
-        if (sync) await enqueue(name, 'upsert', String(key), row);
+        await enqueue(name, 'upsert', String(key), row);
         imported++;
       }
     }
     if (backup.settings) {
       const current = await db.kv.get('settings');
       const merged = { ...((current?.value as object | undefined) ?? {}), ...backup.settings };
+      const updatedAt = Date.now();
       await db.kv.put({ key: 'settings', value: merged });
-      if (sync) await enqueue('settings', 'upsert', 'me', merged);
+      await db.kv.put({ key: 'syncSettingsAt', value: updatedAt });
+      await enqueue('settings', 'upsert', 'me', { ...merged, updatedAt });
     }
   });
 

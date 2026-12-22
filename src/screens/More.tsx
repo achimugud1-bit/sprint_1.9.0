@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BookOpen, Download, RefreshCw, Upload } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { dayByN } from '../data/days';
 import { backupNow, importBackup, lastBackupAt } from '../lib/backup';
 import { pickFile } from '../lib/fileQueue';
-import { isConfigured, saveSupabase, clearSupabase, signOutNow } from '../lib/supabase';
-import { flushOutbox, pullRemote } from '../lib/sync';
+import { CloudSyncError, clearSupabase, getSupabaseConfigurationError, getSupabaseProjectUrl, isConfigured, saveSupabase, signOutNow } from '../lib/supabase';
+import { getSyncStatus, runSync, subscribeSyncStatus } from '../lib/sync';
 import Drawer from '../components/Drawer';
 
 /** More — the preview's fifth tab: ritual / evidence / settings menu, backup, cloud sync. */
@@ -16,9 +16,8 @@ export default function More() {
   const rituals = useStore((s) => s.rituals);
   const selectedDay = useStore((s) => s.selectedDay);
   const toast = useStore((s) => s.toast);
-  const hydrate = useStore((s) => s.hydrate);
   const authEmail = useStore((s) => s.authEmail);
-  const bumpSb = useStore((s) => s.bumpSb);
+  const report = useSyncExternalStore(subscribeSyncStatus, getSyncStatus);
   const guides = useStore((s) => s.guides);
 
   const [lastBackup, setLastBackup] = useState<number | null>(null);
@@ -26,8 +25,9 @@ export default function More() {
   const [supOpen, setSupOpen] = useState(false);
   const [supUrl, setSupUrl] = useState('');
   const [supKey, setSupKey] = useState('');
-  const [, setSynced] = useState(0);
-  const [syncing, setSyncing] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const refresh = async () => { setLastBackup(await lastBackupAt()); setLoaded(true); };
   useEffect(() => { void refresh(); }, []);
@@ -36,6 +36,12 @@ export default function More() {
   const ritualSaved = rituals.some((r) => r.week === week);
   const pending = evidence.filter((e) => !e.filed).length;
   const configured = isConfigured();
+  const configError = getSupabaseConfigurationError();
+  const syncing = report.state === 'syncing';
+  const syncLabel = configError ? 'Setup issue' : !configured ? 'Off'
+    : report.state === 'error' ? 'Needs attention' : report.state === 'offline' ? 'Offline'
+      : syncing ? 'Syncing' : report.state === 'ok' ? (report.pending ? 'Waiting' : 'Up to date')
+        : authEmail ? 'Ready' : 'Sign in';
 
   const stale = loaded && (lastBackup === null || Date.now() - lastBackup > 7 * 86400000);
   const backupLine = !loaded
@@ -48,18 +54,34 @@ export default function More() {
 
   const doExport = async () => { await backupNow(); await refresh(); };
 
-  const syncNow = async () => {
-    setSyncing(true);
+  const openSetup = () => {
+    setSupUrl(getSupabaseProjectUrl());
+    setSupKey('');
+    setSetupError(null);
+    setSupOpen(true);
+  };
+  const closeSetup = () => { setSupKey(''); setSupOpen(false); };
+  const updateSetup = (clear: boolean) => {
+    setSetupError(null);
     try {
-      const pushed = await flushOutbox();
-      await pullRemote();
-      await hydrate();
-      toast(pushed > 0 ? `Synced ✓ ${pushed} change(s) pushed` : 'Synced ✓ up to date');
-    } catch (e) {
-      toast(`Sync failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSyncing(false);
+      if (clear) clearSupabase();
+      else saveSupabase(supUrl, supKey);
+      setSignOutError(null);
+      closeSetup();
+      toast(clear ? 'Cloud sync disconnected — local data kept' : 'Cloud setup saved');
+      if (!clear) navigate('/login');
+    } catch (error) {
+      setSupKey('');
+      setSetupError(error instanceof CloudSyncError ? error.message : 'Could not save cloud settings. Try again.');
     }
+  };
+  const signOut = async () => {
+    setSignOutError(null);
+    setSigningOut(true);
+    const error = await signOutNow();
+    setSigningOut(false);
+    if (error) setSignOutError(error);
+    else toast('Signed out on this device — local data kept');
   };
 
   const doImport = async () => {
@@ -142,86 +164,77 @@ export default function More() {
         <div className="c-between">
           <div className="c-t">
             <b>Cloud sync</b>
-            <small>
-              {!configured
-                ? 'Not connected — works offline without it'
-                : authEmail
-                  ? `Signed in as ${authEmail}`
-                  : 'Configured — sync paused until you sign in'}
+            <small className="break-all">
+              {authEmail && configured ? `Signed in as ${authEmail}`
+                : configured ? 'Configured — sign in to sync' : 'Cloud sync is optional; your data is available offline.'}
             </small>
           </div>
-          <span className={`c-pill ${configured ? (authEmail ? 'g' : 'a') : ''}`}>
-            {!configured ? 'Off' : authEmail ? 'On' : 'Paused'}
+          <span className={`c-pill ${syncLabel === 'Off' ? '' : syncLabel === 'Up to date' ? 'g' : 'a'}`}>
+            {syncLabel}
           </span>
         </div>
-        {configured && authEmail && (
+        <div className="text-[12px] mt-2 space-y-1" aria-live="polite">
+          {configError ? <p className="text-danger">Setup: {configError}</p>
+            : configured && report.message && (
+              <p className={report.state === 'error' ? 'text-danger' : 'text-muted'}>
+                {report.state === 'error' ? 'Sync paused: ' : ''}{report.message}
+              </p>
+            )}
+          {signOutError && <p className="text-danger">Sign-out: {signOutError}</p>}
+          {(configured || report.pending > 0) && (
+            <p className="text-muted">{report.pending} waiting to sync</p>
+          )}
+          {configured && <p className="text-muted">
+            Last successful sync: {report.lastSuccess === null ? 'Not yet' : new Date(report.lastSuccess).toLocaleString()}
+          </p>}
+        </div>
+        {configured && (authEmail || report.state === 'error') && (
           <button
             className="c-btn p w-full mt-2.5"
-            disabled={syncing}
-            onClick={() => void syncNow()}
+            disabled={syncing || signingOut}
+            onClick={() => void runSync()}
           >
             <span className="inline-flex items-center gap-1.5 justify-center">
               <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
-              {syncing ? 'Syncing…' : 'Sync now'}
+              {syncing ? 'Syncing…' : report.state === 'error' || report.state === 'offline' ? 'Retry sync' : 'Sync now'}
             </span>
           </button>
         )}
+        {configured && <p className="text-[12px] text-muted mt-2">
+          Use the same Supabase project and account on both devices. This device keeps its local data when you sign out.
+        </p>}
         <div className="c-two mt-2.5">
-          {!configured ? (
-            <button className="c-btn p" onClick={() => { setSupUrl(''); setSupKey(''); setSupOpen(true); }}>
-              Set up cloud sync
+          {configured && (authEmail ? (
+            <button className="c-btn" disabled={signingOut} onClick={() => void signOut()}>
+              {signingOut ? 'Signing out…' : 'Sign out'}
             </button>
-          ) : authEmail ? (
-            <>
-              <button
-                className="c-btn"
-                onClick={() => { void signOutNow().then(() => toast('Signed out — local data kept')); }}
-              >Sign out</button>
-              <button className="c-btn" onClick={() => { setSupUrl(''); setSupKey(''); setSupOpen(true); }}>
-                Edit keys
-              </button>
-            </>
           ) : (
-            <>
-              <button className="c-btn p" onClick={() => navigate('/login')}>Sign in</button>
-              <button className="c-btn" onClick={() => { setSupUrl(''); setSupKey(''); setSupOpen(true); }}>
-                Edit keys
-              </button>
-            </>
-          )}
+            <button className="c-btn p" onClick={() => navigate('/login')}>Sign in</button>
+          ))}
+          <button className={configured ? 'c-btn' : 'c-btn p'} onClick={openSetup}>
+            {configured || configError ? 'Edit cloud setup' : 'Set up cloud sync'}
+          </button>
         </div>
       </div>
 
-      <Drawer open={supOpen} title="Cloud sync (Supabase)" onClose={() => setSupOpen(false)}>
-        <div className="space-y-3">
-          <div><label className="label">Project URL</label>
-            <input className="input" value={supUrl} onChange={(e) => setSupUrl(e.target.value)} placeholder="https://xxxx.supabase.co" /></div>
-          <div><label className="label">Anon key</label>
-            <input className="input" value={supKey} onChange={(e) => setSupKey(e.target.value)} placeholder="eyJ…" /></div>
+      <Drawer open={supOpen} title="Cloud sync (Supabase)" onClose={closeSetup}>
+        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); updateSetup(false); }}>
+          <div><label className="label" htmlFor="cloud-url">Project URL</label>
+            <input className="input" id="cloud-url" inputMode="url" value={supUrl} onChange={(e) => setSupUrl(e.target.value)} placeholder="https://xxxx.supabase.co" /></div>
+          <div><label className="label" htmlFor="cloud-key">Public publishable or anon key</label>
+            <input className="input" id="cloud-key" type="password" autoComplete="off" value={supKey} onChange={(e) => setSupKey(e.target.value)} placeholder="sb_publishable_…" /></div>
           <p className="text-[11px] text-muted">
-            Or set VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY before building. App runs fully offline without it.
+            Use your project’s public key only. Never paste a secret or service_role key.
           </p>
+          {setupError && <p className="text-[12px] text-danger" role="alert">{setupError}</p>}
           <div className="flex gap-2 justify-end flex-wrap">
-            {configured && (
-              <button
-                className="btn mr-auto"
-                onClick={() => { clearSupabase(); void hydrate(); setSynced((v) => v + 1); toast('Supabase cleared'); }}
-              >Clear keys</button>
+            {(configured || configError) && (
+              <button type="button" className="btn mr-auto" onClick={() => updateSetup(true)}>Disconnect</button>
             )}
-            <button className="btn" onClick={() => setSupOpen(false)}>Cancel</button>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                if (!supUrl.trim() || !supKey.trim()) { toast('Both fields required'); return; }
-                saveSupabase(supUrl, supKey);
-                setSupOpen(false);
-                bumpSb(); // re-wires the auth listener + sync loop with the new keys
-                toast('Keys saved — sign in to start syncing');
-                navigate('/login');
-              }}
-            >Save</button>
+            <button type="button" className="btn" onClick={closeSetup}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Save</button>
           </div>
-        </div>
+        </form>
       </Drawer>
     </div>
   );

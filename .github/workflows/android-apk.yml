@@ -1,4 +1,4 @@
-name: Build unsigned Android APK
+name: Build web app and unsigned Android APK
 
 on:
   push:
@@ -28,24 +28,37 @@ jobs:
         run: "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install 'platforms;android-34' 'build-tools;34.0.0'"
       - name: Install JavaScript dependencies
         run: npm ci --no-audit --no-fund
-      - name: Test app logic, backups, keyboard sizing, and approvals
+      - name: Test app logic, backups, chat, sync, sign-in, and filing
         run: npm test
-      - name: Build the web app and sync Android assets
-        run: |
-          npm run build
-          npx --no-install cap sync android
+      - name: Build the web app
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sprint-command-1.9.2-web
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Sync Android assets
+        run: npx --no-install cap sync android
       - name: Assemble unsigned release APK
         working-directory: android
         run: |
+          set -o pipefail
           test ! -e key.properties
-          ./gradlew --no-daemon assembleRelease
+          log="$RUNNER_TEMP/gradle-assemble.log"
+          if ! ./gradlew --no-daemon assembleRelease 2>&1 | tee "$log"; then
+            if ! grep -q 'status code 429' "$log"; then exit 1; fi
+            # Dependency server throttled this runner. Retry once, keeping completed downloads.
+            sleep 30
+            ./gradlew --no-daemon assembleRelease
+          fi
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
-          grep -F "versionCode='17' versionName='1.9.1'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "versionCode='18' versionName='1.9.2'" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: sprint-command-1.9.1-unsigned
+          name: sprint-command-1.9.2-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 3

@@ -6,7 +6,9 @@ import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucid
 import { useStore } from '../store/useStore';
 import { FOLDER_KEYS } from '../data/planConstants';
 import { localIso } from '../lib/compute';
-import { folderSupported, linkFolder, unlinkFolder } from '../lib/folder';
+import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolderPermission, setAutoFiling, unlinkFolder, type FolderStatus } from '../lib/folder';
+import { resolveFolderMap } from '../lib/folderPaths';
+import { autoFilePendingUploads } from '../lib/fileQueue';
 import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../lib/groq';
 import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
 
@@ -15,7 +17,38 @@ export default function SettingsScreen() {
   const settings = useStore((s) => s.settings);
   const patchSettings = useStore((s) => s.patchSettings);
   const toast = useStore((s) => s.toast);
-  const [map, setMap] = useState(settings.folderMap);
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [folder, setFolder] = useState<FolderStatus | null>(null);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [folderError, setFolderError] = useState('');
+  const map = draft ?? settings.folderMap ?? {};
+
+  useEffect(() => {
+    let active = true;
+    let refreshId = 0;
+    const refresh = async () => {
+      const current = ++refreshId;
+      const next = await folderStatus();
+      if (active && current === refreshId) setFolder(next);
+    };
+    void refresh();
+    window.addEventListener(FOLDER_CHANGED, refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(FOLDER_CHANGED, refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
+  const changeFolder = async (change: () => Promise<void>) => {
+    setFolderBusy(true);
+    setFolderError('');
+    try { await change(); }
+    catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') setFolderError(err instanceof Error ? err.message : String(err));
+    } finally { setFolderBusy(false); }
+  };
   const [groqInput, setGroqInput] = useState('');
   const [groqSaved, setGroqSaved] = useState(() => Boolean(getGroqKey()));
   const [aiPrefs, setAiPrefsState] = useState(() => loadAiPrefs());
@@ -95,24 +128,52 @@ export default function SettingsScreen() {
           {FOLDER_KEYS.map((f) => (
             <div key={f} className="flex items-center gap-3 py-2.5 border-b border-dashed border-line last:border-0">
               <span className="w-24 shrink-0 font-mono text-xs text-muted">{f}</span>
-              <input className="input !py-1.5 font-mono text-xs min-w-0" value={map[f] ?? ''}
-                placeholder={f}
-                onChange={(e) => setMap({ ...map, [f]: e.target.value })} />
+              <input className="input !py-1.5 font-mono text-xs min-w-0" value={map[f] ?? f}
+                aria-label={`Name for ${f}`} maxLength={80} placeholder={f}
+                onChange={(e) => setDraft({ ...map, [f]: e.target.value })} />
             </div>
           ))}
         </div>
+        <p className="text-xs text-muted mt-2">Save names before linking. Changes apply to future filing only; existing files aren’t moved or renamed.</p>
         <div className="flex gap-2 mt-3.5 flex-wrap">
-          <button className="btn" onClick={async () => {
-            try { const name = await linkFolder(); await patchSettings({ rootName: name, folderMap: map }); toast(`Linked: ${name}`); }
-            catch { toast('Picker cancelled'); }
-          }} disabled={!folderSupported()}>Link folder</button>
-          <button className="btn" onClick={async () => { await unlinkFolder(); toast('Unlinked'); }}>Unlink</button>
-          <button className="btn btn-primary" onClick={async () => {
-            await patchSettings({ folderMap: map });
+          <button className="btn" onClick={() => void changeFolder(async () => {
+            const name = await linkFolder(settings.folderMap);
+            toast(`Linked: ${name}`);
+          })} disabled={!folderSupported() || folderBusy}>{folder?.name ? 'Change folder' : 'Link folder'}</button>
+          {folder?.name && <button className="btn" disabled={folderBusy} onClick={() => void changeFolder(async () => {
+            await unlinkFolder(); toast('Folder unlinked');
+          })}>Unlink</button>}
+          {folder?.name && (folder.permission === 'prompt' || folder.permission === 'denied') && (
+            <button className="btn" disabled={folderBusy} onClick={() => void changeFolder(async () => {
+              if (!await requestFolderPermission()) throw new Error('Write access was not granted. Try linking the folder again.');
+            })}>Restore write access</button>
+          )}
+          <button className="btn btn-primary" disabled={folderBusy} onClick={() => void changeFolder(async () => {
+            await patchSettings({ folderMap: resolveFolderMap(map) });
+            setDraft(null);
             toast('Folder names saved');
-          }}>Save names</button>
+          })}>Save names</button>
         </div>
-        <p className="text-[11px] text-muted mt-2.5 font-mono">sprint/&lt;folder&gt;/{'{YYYY-MM-DD}_dNN_slug.ext'}</p>
+        <p className="text-xs text-muted mt-2.5">
+          {folder?.name ? <><span className="font-mono">{folder.name}</span> · {folder.permission === 'granted' ? 'write access granted' : 'write access not verified'}</>
+            : !folder ? 'Checking local folder…' : !folderSupported() ? 'Folder linking is unavailable in this browser. Download copies from Evidence.' : 'No folder linked on this device.'}
+        </p>
+        {folder?.name && (
+          <div className="flex items-center gap-2 mt-2 flex-wrap">
+            <button className="btn" aria-pressed={folder.autoFile} disabled={folderBusy || (!folder.autoFile && folder.permission !== 'granted')}
+              onClick={() => void changeFolder(async () => {
+                await setAutoFiling(!folder.autoFile);
+                toast(folder.autoFile ? 'Automatic filing off' : 'Automatic filing on for this folder');
+                if (!folder.autoFile) {
+                  const res = await autoFilePendingUploads(settings.folderMap);
+                  if (res?.errors.length) setFolderError(`${res.errors.length} could not be filed. Check Evidence for details.`);
+                }
+              })}>{folder.autoFile ? 'Automatic filing: on' : 'Automatic filing: off'}</button>
+            <span className="text-xs text-muted">When enabled, pending evidence is filed after sync while this folder has write access.</span>
+          </div>
+        )}
+        {folderError && <p className="text-xs text-amber mt-2" role="alert">{folderError}</p>}
+        <p className="text-[11px] text-muted mt-2.5 font-mono break-all">&lt;linked folder&gt;/&lt;subfolder&gt;/{'{YYYY-MM-DD}_dNN_slug.ext'}</p>
       </div>
 
       <div className="card flex items-center gap-3 flex-wrap">

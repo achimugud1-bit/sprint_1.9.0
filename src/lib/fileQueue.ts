@@ -1,16 +1,15 @@
 import { Capacitor } from '@capacitor/core';
-import { db, enqueue, newId, type EvidenceRow } from './db';
-import { currentUserId, getSupabase, isConfigured } from './supabase';
-import { extFor, targetPathFor, writeToFolder } from './folder';
+import { DAYS } from '../data/days';
+import { db, enqueue, type EvidenceRow } from './db';
+import { assertCloudSyncContextCurrent, getCloudSyncContext, type CloudSyncContext } from './supabase';
+import { announceFolderChange, downloadInstead, folderStatus, writeToFolder, type FolderStatus } from './folder';
+import { evidenceFilename, isFolderKey, resolveFolderMap, validateFilename } from './folderPaths';
 
-/** Evidence pipeline: laptop writes folder directly; phone queues to Storage. */
+const plannedFolders = new Map(DAYS.flatMap((day) => day.tasks.flatMap((task) =>
+  (task.evidence ?? []).map((slot) => [slot.id, slot.folder] as const))));
 
 export function isNative(): boolean {
-  try {
-    return Capacitor.isNativePlatform();
-  } catch {
-    return false;
-  }
+  return Capacitor.isNativePlatform();
 }
 
 export interface FileContext {
@@ -25,103 +24,198 @@ export interface FileContext {
   rootName: string;
 }
 
-export async function saveEvidence(ctx: FileContext, file: Blob, filename?: string): Promise<EvidenceRow> {
-  const id = ctx.slotId;
-  const fname = filename || `${ctx.date}_d${String(ctx.dayN).padStart(2, '0')}_${ctx.slug}.${extFor(ctx.accept)}`;
-  const path = targetPathFor(ctx.date, ctx.dayN, ctx.folder, ctx.slug, ctx.accept, ctx.folderMap, ctx.rootName);
-  const now = Date.now();
+type EvidenceVersion = Pick<EvidenceRow, 'id' | 'createdAt' | 'updatedAt' | 'filename' | 'size'>;
 
-  const row: EvidenceRow = {
-    id, dayN: ctx.dayN, taskId: ctx.taskId, slotId: ctx.slotId, filename: fname,
-    targetPath: path, storagePath: null, size: file.size, mime: file.type || 'application/octet-stream',
-    mode: 'download', filed: false, createdAt: now, updatedAt: now,
-  };
+function sameVersion(a: EvidenceVersion | undefined, b: EvidenceVersion): boolean {
+  return Boolean(a && a.id === b.id && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+    && a.filename === b.filename && a.size === b.size);
+}
 
-  const native = isNative();
-  const sb = getSupabase();
-  const uid = await currentUserId();
+function markerKey(destinationId: string, id: string): string {
+  return `evidenceFiled:${destinationId}:${id}`;
+}
 
-  if (!native && (await writeToFolder(path, file)).ok) {
-    row.mode = 'folder';
-    row.filed = true;
-  } else if (sb && uid) {
-    const storagePath = `${uid}/${ctx.dayN}/${ctx.slotId}/${fname}`;
-    const { error } = await sb.storage.from('evidence').upload(storagePath, file, { upsert: true });
-    if (!error) {
-      row.mode = 'queue';
-      row.storagePath = storagePath;
-    } else {
-      await db.blobs.put({ id, data: file });
-      row.mode = 'queue';
+type FilingMarker = EvidenceVersion & { path: string };
+
+export async function filedPathsFor(rows: EvidenceRow[], destinationId: string | null): Promise<Record<string, string>> {
+  if (!destinationId || !rows.length) return {};
+  const markers = await db.kv.bulkGet(rows.map((row) => markerKey(destinationId, row.id)));
+  return Object.fromEntries(rows.flatMap((row, i) => {
+    const marker = markers[i]?.value as FilingMarker | undefined;
+    return marker && typeof marker.path === 'string' && sameVersion(marker, row) ? [[row.id, marker.path] as const] : [];
+  }));
+}
+
+/** Old clients reported a filed path including a root, not just a planned path. */
+export function wasHistoricallyFiled(row: EvidenceRow): boolean {
+  if (!row.filed) return false;
+  const [key, filename, ...extra] = typeof row.targetPath === 'string' ? row.targetPath.split('/') : [];
+  return !isFolderKey(key ?? '') || filename !== row.filename || extra.length > 0;
+}
+
+export function evidenceFolderKey(row: EvidenceRow, folderMap: Record<string, string>): string {
+  const planned = plannedFolders.get(row.slotId) ?? plannedFolders.get(row.id);
+  if (planned) return planned;
+  // Old paths included a root and could contain a previous mapping. Never use
+  // them as disk paths; recover a known category at most, preserving filename.
+  const parts = typeof row.targetPath === 'string' ? row.targetPath.split('/') : [];
+  const folder = parts.length === 2 ? parts[0] : parts.length === 3 ? parts[1] : '';
+  if (isFolderKey(folder)) return folder;
+  return Object.keys(folderMap ?? {}).find((name) => isFolderKey(name) && folderMap[name] === folder) ?? '02-proof';
+}
+
+async function fileBlob(
+  row: EvidenceRow, blob: Blob, destinationId: string, folderMap: Record<string, string>, context?: CloudSyncContext,
+): Promise<string> {
+  const filename = validateFilename(row.filename);
+  const path = `${folderMap[evidenceFolderKey(row, folderMap)]}/${filename}`;
+  const assertCurrent = async () => {
+    const current = await db.evidence.get(row.id);
+    if (context) assertCloudSyncContextCurrent(context);
+    if (!sameVersion(current, row) || (context && current?.storagePath !== row.storagePath)) {
+      throw new Error('The evidence changed while it was being filed. Try again.');
     }
-  } else {
-    // offline / unconfigured: keep the blob locally, queue for later
-    await db.blobs.put({ id, data: file });
-    row.mode = 'queue';
-  }
+  };
+  const result = await writeToFolder(destinationId, path, blob, assertCurrent);
+  if (!result.ok) throw new Error(result.error);
+  await db.transaction('rw', db.kv, db.evidence, async () => {
+    await assertCurrent();
+    const { id, createdAt, updatedAt, filename, size } = row;
+    await db.kv.put({ key: markerKey(destinationId, id), value: { id, createdAt, updatedAt, filename, size, path: result.path } });
+    if (context) assertCloudSyncContextCurrent(context);
+  });
+  return result.path;
+}
 
-  await db.evidence.put(row);
-  await enqueue('evidence', 'upsert', row.id, row);
+/** The attachment, metadata and outbox write succeed or fail together, even with no cloud or folder access. */
+export async function saveEvidence(ctx: FileContext, file: Blob, filename?: string): Promise<EvidenceRow & { filingError?: string }> {
+  const fname = evidenceFilename(ctx.date, ctx.dayN, ctx.slug, file, filename);
+  const key = plannedFolders.get(ctx.slotId) ?? (isFolderKey(ctx.folder) ? ctx.folder : '02-proof');
+  const row = await db.transaction('rw', db.evidence, db.blobs, db.outbox, async () => {
+    const previous = await db.evidence.get(ctx.slotId);
+    const now = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
+    const row: EvidenceRow = {
+      id: ctx.slotId, dayN: ctx.dayN, taskId: ctx.taskId, slotId: ctx.slotId, filename: fname,
+      targetPath: `${key}/${fname}`, storagePath: null, size: file.size, mime: file.type || 'application/octet-stream',
+      mode: 'queue', filed: false, createdAt: now, updatedAt: now,
+    };
+    await db.blobs.put({ id: row.id, data: file, updatedAt: now });
+    await db.evidence.put(row);
+    await enqueue('evidence', 'upsert', row.id, row);
+    return row;
+  });
+
+  try {
+    if (isNative()) return row;
+    const status = await folderStatus();
+    if (status.permission === 'granted' && status.destinationId) {
+      const path = await fileBlob(row, file, status.destinationId, resolveFolderMap(ctx.folderMap));
+      announceFolderChange();
+      // Immediate callers can report the successful folder write; synced rows
+      // remain portable and do not imply that another device filed this copy.
+      return { ...row, targetPath: path, mode: 'folder', filed: true };
+    }
+  } catch (err) {
+    return { ...row, filingError: err instanceof Error ? err.message : String(err) };
+  }
   return row;
 }
 
-/** Phone: pick a file via a plain input (works in the Android WebView). */
+/** Pick a file via a plain input (also works in the Android WebView). */
 export function pickFile(accept: string): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
     input.onchange = () => resolve(input.files?.[0] ?? null);
+    input.oncancel = () => resolve(null);
     input.click();
   });
 }
 
-/** Laptop online: file pending phone uploads into the linked folder. */
-export async function filePendingUploads(
-  folderMap: Record<string, string>, rootName: string,
-): Promise<{ filed: number; paths: string[] }> {
-  const sb = getSupabase();
-  const uid = await currentUserId();
-  const pending = await db.evidence.where('filed').equals(0).toArray();
-  const rows = pending.filter((r) => r.mode === 'queue');
-  let filed = 0;
-  const paths: string[] = [];
-
-  for (const r of rows) {
-    let blob: Blob | null = null;
-    if (r.storagePath && sb) {
-      const { data } = await sb.storage.from('evidence').download(r.storagePath);
-      blob = data;
-    }
-    if (!blob) {
-      const local = await db.blobs.get(r.id);
-      blob = local?.data ?? null;
-    }
-    if (!blob) continue;
-
-    const path = r.targetPath || targetPathFor(
-      `${r.dayN}`, r.dayN, '02-proof', r.slotId, '.png', folderMap, rootName,
-    );
-    const res = await writeToFolder(path, blob);
-    if (res.ok) {
-      const updated: EvidenceRow = { ...r, mode: 'folder', filed: true, targetPath: path, updatedAt: Date.now() };
-      await db.evidence.put(updated);
-      await enqueue('evidence', 'upsert', updated.id, updated);
-      if (sb) await sb.from('evidence').upsert({ ...toSupabaseRow(updated), user_id: uid });
-      filed++;
-      paths.push(path);
-    }
+async function readBlob(row: EvidenceRow, getContext: () => Promise<CloudSyncContext | null>) {
+  const local = await db.blobs.get(row.id);
+  if (local && local.updatedAt === row.updatedAt) return { blob: local.data };
+  if (!row.storagePath) return { waiting: 'No local copy or cloud upload yet.' };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { waiting: 'Go online to retrieve the cloud copy.' };
+  const context = await getContext();
+  if (!context) return { waiting: 'Sign in to cloud sync to retrieve this file.' };
+  const parts = row.storagePath.split('/');
+  if (parts.length < 2 || parts[0] !== context.uid || parts.some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) {
+    throw new Error('The cloud file path is not valid for this account.');
   }
-  return { filed, paths };
+  assertCloudSyncContextCurrent(context);
+  const { data, error } = await context.client.storage.from('evidence').download(row.storagePath);
+  assertCloudSyncContextCurrent(context);
+  if (error || !data) throw new Error('Could not retrieve the cloud file. Check sync and try again.');
+  if (row.size > 0 && data.size !== row.size) throw new Error('The cloud file does not match the saved evidence size.');
+  return { blob: data, context };
 }
 
-export function toSupabaseRow(r: EvidenceRow) {
-  return {
-    id: r.id, day_n: r.dayN, task_id: r.taskId, slot_id: r.slotId, filename: r.filename,
-    target_path: r.targetPath, storage_path: r.storagePath, size: r.size, mime: r.mime,
-    mode: r.mode, filed: r.filed, created_at: new Date(r.createdAt).toISOString(),
-    updated_at: new Date(r.updatedAt).toISOString(),
-  };
+/** Explicit fallback; downloading a copy never sets a filing marker. */
+export async function downloadEvidence(row: EvidenceRow): Promise<void> {
+  const filename = validateFilename(row.filename);
+  const { blob, waiting, context } = await readBlob(row, getCloudSyncContext);
+  if (!blob) throw new Error(waiting);
+  const current = await db.evidence.get(row.id);
+  if (!sameVersion(current, row) || (context && current?.storagePath !== row.storagePath)) throw new Error('The evidence changed. Try again.');
+  if (context) assertCloudSyncContextCurrent(context);
+  downloadInstead(blob, filename);
 }
 
-export { newId };
+export interface FilingResult {
+  status: FolderStatus['permission'];
+  filed: number;
+  paths: string[];
+  awaitingUpload: number;
+  skippedHistorical: number;
+  errors: { id: string; filename: string; message: string }[];
+}
+
+let batch: Promise<unknown> = Promise.resolve();
+let lastReport: { destinationId: string; result: FilingResult } | undefined;
+
+export function lastFilingResult(destinationId: string | null): FilingResult | null {
+  return lastReport && lastReport.destinationId === destinationId ? lastReport.result : null;
+}
+
+export function filePendingUploads(
+  folderMap: Record<string, string>, options: { includeHistorical?: boolean; automatic?: boolean } = {},
+): Promise<FilingResult> {
+  const run = batch.then(async () => {
+    const status = await folderStatus();
+    const result: FilingResult = { status: status.permission, filed: 0, paths: [], awaitingUpload: 0, skippedHistorical: 0, errors: [] };
+    const destinationId = status.destinationId;
+    if (isNative() || status.permission !== 'granted' || !destinationId || (options.automatic && !status.autoFile)) return result;
+    const names = resolveFolderMap(folderMap);
+    const rows = await db.evidence.toArray();
+    const filed = await filedPathsFor(rows, destinationId);
+    let cloud: Promise<CloudSyncContext | null> | undefined;
+    for (const row of rows) {
+      if (Object.prototype.hasOwnProperty.call(filed, row.id)) continue;
+      if (wasHistoricallyFiled(row) && !options.includeHistorical) { result.skippedHistorical++; continue; }
+      try {
+        const { blob, context } = await readBlob(row, () => cloud ??= getCloudSyncContext());
+        if (!blob) { result.awaitingUpload++; continue; }
+        const path = await fileBlob(row, blob, destinationId, names, context);
+        result.filed++;
+        result.paths.push(path);
+      } catch (err) {
+        result.errors.push({ id: row.id, filename: row.filename, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    lastReport = { destinationId, result };
+    announceFolderChange();
+    return result;
+  });
+  batch = run.catch(() => undefined);
+  return run;
+}
+
+/** Run after cloud pull only for a destination the user previously enabled. */
+export async function autoFilePendingUploads(folderMap: Record<string, string>): Promise<FilingResult | null> {
+  if (isNative()) return null;
+  const status = await folderStatus();
+  return status.permission === 'granted' && status.autoFile
+    ? filePendingUploads(folderMap, { automatic: true }) : null;
+}

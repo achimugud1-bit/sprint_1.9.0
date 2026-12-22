@@ -28,6 +28,7 @@ export interface GuideRow {
 }
 export interface OutboxRow { seq?: number; tbl: string; op: string; rowId: string; payload: string; updatedAt: number; synced: boolean }
 export interface KvRow { key: string; value: unknown }
+export interface EvidenceBlob { id: string; data: Blob; updatedAt?: number; objectId?: string }
 
 class SprintDB extends Dexie {
   taskCompletion!: Table<TaskCompletionRow, string>;
@@ -38,7 +39,7 @@ class SprintDB extends Dexie {
   guides!: Table<GuideRow, number>;
   outbox!: Table<OutboxRow, number>;
   kv!: Table<KvRow, string>;
-  blobs!: Table<{ id: string; data: Blob }, string>;
+  blobs!: Table<EvidenceBlob, string>;
 
   constructor() {
     super('sprint-command');
@@ -53,6 +54,18 @@ class SprintDB extends Dexie {
       kv: 'key',
       blobs: 'id',
     });
+    // IndexedDB cannot index boolean keys. Keep the existing data and remove
+    // the two misleading indexes; callers filter the actual boolean values.
+    this.version(2).stores({ evidence: 'id, dayN, updatedAt', outbox: '++seq, updatedAt' }).upgrade(async (tx) => {
+      const blobs = await tx.table<EvidenceBlob, string>('blobs').toArray();
+      const evidence = tx.table<EvidenceRow, string>('evidence');
+      for (const blob of blobs) {
+        const row = await evidence.get(blob.id);
+        if (row?.mode === 'queue' && !row.storagePath && blob.updatedAt === undefined && row.size === blob.data.size) {
+          await tx.table<EvidenceBlob, string>('blobs').update(blob.id, { updatedAt: row.updatedAt });
+        }
+      }
+    });
   }
 }
 
@@ -64,4 +77,5 @@ export function newId(): string {
 
 export async function enqueue(tbl: string, op: string, rowId: string, payload: unknown): Promise<void> {
   await db.outbox.add({ tbl, op, rowId, payload: JSON.stringify(payload), updatedAt: Date.now(), synced: false });
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('sc:outbox'));
 }

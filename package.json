@@ -1,7 +1,7 @@
 {
   "name": "sprint-command",
   "private": true,
-  "version": "1.9.1",
+  "version": "1.9.2",
   "type": "module",
   "description": "84-day freelance execution console — PWA + Android APK",
   "scripts": {
@@ -11,7 +11,7 @@
     "cap:sync": "vite build && cap sync android",
     "cap:apk": "vite build && cap sync android && cd android && ./gradlew assembleRelease",
     "verify": "node scripts/verify-plan.mjs",
-    "test": "npm run verify && node scripts/test-logic.mjs && node scripts/test-backup.mjs && node --test scripts/test-ai-approval.mjs scripts/test-chat-viewport.mjs",
+    "test": "npm run verify && node scripts/test-logic.mjs && node scripts/test-backup.mjs && node --test scripts/test-ai-approval.mjs scripts/test-chat-viewport.mjs scripts/test-cloud-auth.mjs scripts/test-folder.mjs scripts/test-sync.mjs",
     "apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {

@@ -10,11 +10,11 @@ const mocks = {
     getState: () => globalThis.testApp,
     setState: (patch) => Object.assign(globalThis.testApp, patch(globalThis.testApp)),
   };`,
-  './db': `export const db = { guides: { put: async (row) => globalThis.testWrites.push(['guide', row]) } };
-    export const enqueue = () => { throw new Error('Unexpected sync'); };
+  './db': `export const db = { guides: { put: async (row) => globalThis.testWrites.push(['guide', row]) },
+    outbox: {}, transaction: async (...args) => args.pop()() };
+    export const enqueue = async (...args) => globalThis.testQueue.push(args);
     export const newId = () => 'new-id';`,
   './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
-  './supabase': `export const isConfigured = () => false;`,
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
@@ -23,7 +23,7 @@ const { outputFiles } = await build({
     export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false,
   plugins: [{ name: 'mock-app', setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|supabase))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
@@ -42,6 +42,7 @@ beforeEach(() => {
     setItem: (key, value) => storage.set(key, value),
   } });
   globalThis.testWrites = [];
+  globalThis.testQueue = [];
   globalThis.testApp = {
     selectedDay: 1,
     settings: { scenario: 'A', clearance: false },
@@ -173,6 +174,7 @@ test('guide approval pins the day and saves the exact text locally; existing gui
   assert.equal((await execute(plan)).ok, true);
   assert.equal(testApp.guides[1].raw, raw);
   assert.equal(testApp.guides[2], undefined);
+  assert.deepEqual(testQueue[0]?.slice(0, 3), ['guides', 'upsert', '1']);
   const stale = confirmed('save_guide', { dayN: 1, raw: 'Replacement' });
   testApp.guides[1].updatedAt += 1;
   assert.equal((await execute(stale)).ok, false);

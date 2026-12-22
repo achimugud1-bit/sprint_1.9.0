@@ -7,9 +7,8 @@
 // enqueueMissingLocal().
 
 import { enqueue } from './db';
-import { isConfigured } from './supabase';
 import {
-  loadAiStore, saveAiStore, stripChatForSync,
+  loadAiStore, newChat, saveAiStore, stripChatForSync,
   emitAiChatsChanged, type AiChat, type AiMsg,
 } from './aiChat';
 
@@ -22,16 +21,15 @@ export type RemoteChatRow = {
   messages: AiMsg[];
 };
 
-/** Queue one chat for upload (no-op when Supabase isn't configured). */
+/** Queue one chat for the next signed-in sync. */
 export async function pushChat(chat: AiChat): Promise<void> {
-  if (!isConfigured() || suppressPush) return;
+  if (suppressPush || (!chat.messages.length && !chat.pinned && chat.title === 'New chat')) return;
   await enqueue('aiChats', 'upsert', chat.id, stripChatForSync(chat));
 }
 
-/** Queue a local chat deletion (remote row goes away; other devices keep
- *  their copy until they delete it too — no tombstones in v1). */
+/** Queue a local chat deletion, including while offline. */
 export async function pushChatDelete(chatId: string): Promise<void> {
-  if (!isConfigured() || suppressPush) return;
+  if (suppressPush) return;
   await enqueue('aiChats', 'delete', chatId, { id: chatId });
 }
 
@@ -77,15 +75,17 @@ export function mergeRemoteAiChats(
 }
 
 /** Called by sync.ts after a remote pull of `ai_chats`. */
-export function applyRemoteChats(rows: RemoteChatRow[]): void {
+export function applyRemoteChats(rows: RemoteChatRow[], deleted: ReadonlyMap<string, number> = new Map()): void {
   const store = loadAiStore();
-  const { chats, changed } = mergeRemoteAiChats(store.chats, rows);
-  if (!changed) return;
-  withoutPush(() => saveAiStore({ ...store, chats }));
+  const survivors = store.chats.filter((chat) => chat.updatedAt > (deleted.get(chat.id) ?? -1));
+  const { chats, changed } = mergeRemoteAiChats(survivors, rows);
+  if (!changed && survivors.length === store.chats.length) return;
+  const remaining = chats.length ? chats : [newChat()];
+  withoutPush(() => saveAiStore({ chats: remaining, activeId: remaining.some((chat) => chat.id === store.activeId) ? store.activeId : remaining[0].id }));
   emitAiChatsChanged();
 }
 
 /** Local chats as outbox triples (sign-in backfill). */
 export function localChatTriples(): { tbl: string; rowId: string; row: AiChat }[] {
-  return loadAiStore().chats.map((c) => ({ tbl: 'aiChats', rowId: c.id, row: c }));
+  return loadAiStore().chats.filter((c) => c.messages.length || c.pinned).map((c) => ({ tbl: 'aiChats', rowId: c.id, row: stripChatForSync(c) }));
 }
