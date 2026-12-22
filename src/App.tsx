@@ -1,7 +1,9 @@
 import { ASSISTANT_NAME } from './lib/assistant';
 import { FolderOpen, Sparkles } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { HashRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { useChatViewport } from './lib/chatViewport';
+import { emitAiChatsChanged } from './lib/aiChat';
 import { Flame, Images, Settings as Cog, Volume2, VolumeX } from 'lucide-react';
 import { useStore } from './store/useStore';
 import { startSyncLoop, enqueueMissingLocal, flushOutbox, pullRemote } from './lib/sync';
@@ -96,13 +98,14 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
   }`;
 
 export default function App() {
-  // AI route runs full-bleed (Claude-style, no padded card frame)
-  const [hashRoute, setHashRoute] = useState(() => window.location.hash || '#/');
-  useEffect(() => {
-    const onHash = () => setHashRoute(window.location.hash || '#/');
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  return <HashRouter><AppShell /></HashRouter>;
+}
+
+function AppShell() {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const isAiRoute = /^\/ai\/?$/i.test(pathname);
+  const { keyboardOpen, viewportStyle } = useChatViewport();
   const hydrate = useStore((s) => s.hydrate);
   const hydrated = useStore((s) => s.hydrated);
   const money = useStore((s) => s.money);
@@ -113,39 +116,19 @@ export default function App() {
   const sbNonce = useStore((s) => s.sbNonce);
   const [ready, setReady] = useState(false);
   const [dropActive, setDropActive] = useState(false);
-  const [kbOpen, setKbOpen] = useState(false); // typing → bottom tabs hide (Claude behavior)
-
-  // AI route: lock page scroll so ONLY the message list scrolls (header + composer never move)
-  useEffect(() => {
-    document.documentElement.classList.toggle('ai-route', hashRoute.startsWith('#/ai'));
-    return () => document.documentElement.classList.remove('ai-route');
-  }, [hashRoute]);
   const dropDepth = useRef(0);
+  const navigateToAi = useRef(() => {});
+  navigateToAi.current = () => { if (!isAiRoute) navigate('/ai'); };
 
-  // Hide the bottom tab bar whenever a text field has focus or the on-screen
-  // keyboard opens — the keyboard owns the bottom of the screen, not the nav.
-  useEffect(() => {
-    const isField = (t: EventTarget | null) => {
-      const el = t as HTMLElement | null;
-      return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
-    };
-    const onFocusIn = (e: FocusEvent) => { if (isField(e.target)) setKbOpen(true); };
-    const onFocusOut = (e: FocusEvent) => { if (!isField(e.relatedTarget)) setKbOpen(false); };
-    const vv = window.visualViewport;
-    const onVV = () => {
-      if (!vv) return;
-      const keyboard = window.innerHeight - vv.height > 140;
-      setKbOpen((k) => k || keyboard ? (keyboard || isField(document.activeElement)) : false);
-    };
-    document.addEventListener('focusin', onFocusIn);
-    document.addEventListener('focusout', onFocusOut);
-    vv?.addEventListener('resize', onVV);
-    return () => {
-      document.removeEventListener('focusin', onFocusIn);
-      document.removeEventListener('focusout', onFocusOut);
-      vv?.removeEventListener('resize', onVV);
-    };
-  }, []);
+  // Lock only while React Router is rendering Thiã, including NavLink navigation.
+  useLayoutEffect(() => {
+    if (!isAiRoute) return;
+    const root = document.documentElement;
+    root.classList.add('ai-route');
+    // A fixed chat shell must start at the window origin, not at Today’s scroll position.
+    window.scrollTo(0, 0);
+    return () => root.classList.remove('ai-route');
+  }, [isAiRoute]);
 
   // ── drag & drop: images → Ask AI, other files → Evidence queue ──
   useEffect(() => {
@@ -192,6 +175,7 @@ export default function App() {
     const images = files.filter((f) => f.type.startsWith('image/'));
     const others = files.filter((f) => !f.type.startsWith('image/'));
     const st = useStore.getState();
+    let openChat = false;
 
     if (images.length) {
       const urls: string[] = [];
@@ -206,7 +190,7 @@ export default function App() {
       const clean = urls.filter(Boolean);
       if (clean.length) {
         st.addPendingImages(clean);
-        window.location.hash = '#/ai'; // App sits outside the Router — navigate via the hash
+        openChat = true;
         st.toast(`${clean.length} image${clean.length > 1 ? 's' : ''} → ${ASSISTANT_NAME}`);
       }
     }
@@ -221,12 +205,14 @@ export default function App() {
           extracted.push({ name: f.name, text: await extractDocText(f) });
         }
         st.addPendingDocs(extracted);
-        window.location.hash = '#/ai';
+        openChat = true;
         st.toast(`${extracted.length} file${extracted.length > 1 ? 's' : ''} → ${ASSISTANT_NAME}`);
       } catch (err) {
         st.toast(`Could not read ${docFiles[0]?.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+
+    if (openChat) navigateToAi.current();
 
     if (evidenceFiles.length) {
       for (const file of evidenceFiles) {
@@ -286,6 +272,8 @@ export default function App() {
           // AI chats live in localStorage — never carry them across accounts
           localStorage.removeItem('sc.ai.chats.v2');
           localStorage.removeItem('sc.ai.messages');
+          localStorage.removeItem('sc.ai.plans');
+          emitAiChatsChanged();
           useStore.getState().toast('Signed into a different account — local data reset to match it');
         }
         localStorage.setItem('sc.supabase.uid', uid);
@@ -322,8 +310,7 @@ export default function App() {
   const week = DAYS[selectedDay - 1].week;
 
   return (
-    <HashRouter>
-      <div className="min-h-screen">
+      <div className={isAiRoute ? 'ai-shell' : 'min-h-screen'} style={isAiRoute ? viewportStyle : undefined}>
         {/* ── desktop top strip (phone uses per-screen headers, per preview) ── */}
         <header className="hidden lg:flex sticky top-0 z-40 border-b border-line bg-ink/95 backdrop-blur">
           <div className="mx-auto w-full max-w-[1080px] px-6 h-14 items-center gap-3 flex">
@@ -358,7 +345,7 @@ export default function App() {
           </div>
         </header>
 
-        <div className="flex items-start">
+        <div className={`flex ${isAiRoute ? 'ai-shell-body' : 'items-start'}`}>
           {/* ── side rail (desktop) ───────────────────── */}
           <nav className="hidden lg:flex flex-col gap-1 w-52 shrink-0 border-r border-line px-3 py-4 sticky top-14 max-h-[calc(100vh-3.5rem)] overflow-y-auto self-start">
             {NAV_MAIN.map(({ to, label, Icon, end }) => (
@@ -388,8 +375,8 @@ export default function App() {
           </nav>
 
           {/* ── main ─────────────────────────────────── */}
-          <main className={`flex-1 min-w-0 w-full ${hashRoute.startsWith('#/ai')
-            ? `main-bleed${kbOpen ? ' kb-open' : ''}`
+          <main className={`flex-1 min-w-0 w-full ${isAiRoute
+            ? 'main-bleed'
             : 'max-w-[720px] mx-auto px-4 py-4 pb-32 lg:pb-12'}`}>
             <Routes>
               <Route path="/" element={<DayView />} />
@@ -407,15 +394,15 @@ export default function App() {
           </main>
         </div>
 
-        {/* ── bottom tabs (phone) — hidden while typing so the keyboard owns the bottom (Claude behavior) ── */}
-        <nav className={`lg:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-6 gap-1 border-t border-line bg-surface px-1.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))] ${kbOpen ? 'hidden' : ''}`}>
+        {/* The chat tabs occupy their actual height; only hide them while the keyboard is visible. */}
+        {!keyboardOpen && <nav className={`lg:hidden ${isAiRoute ? 'shrink-0' : 'fixed bottom-0 inset-x-0'} z-40 grid grid-cols-6 gap-1 border-t border-line bg-surface px-1.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]`} aria-label="Main tabs">
           {NAV_MAIN.map(({ to, label, Icon, end }) => (
             <NavLink key={to} to={to} end={end} className={tabClass}>
               <Icon className="w-[22px] h-[22px]" />
               <span className="truncate w-full text-center">{label}</span>
             </NavLink>
           ))}
-        </nav>
+        </nav>}
 
         <ToastHost />
         {dropActive && (
@@ -428,6 +415,5 @@ export default function App() {
           </div>
         )}
       </div>
-    </HashRouter>
   );
 }

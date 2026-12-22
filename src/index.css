@@ -21,7 +21,6 @@
   --sky: #6a9bcc;
   --violet: #8f76c9;
   --on-accent: #faf9f5;    /* text on clay-filled controls    */
-  --nav-h: calc(63px + max(14px, env(safe-area-inset-bottom, 0px)));
 
   /* rgb triples for Tailwind alpha utilities */
   --ink-rgb: 240 238 230;
@@ -385,57 +384,53 @@ body::before {
   overflow: hidden;
 }
 
-/* full-bleed main for the AI route — edge-to-edge like Claude */
-.main-bleed {
-  max-width: none;
-  margin: 0;
+/* One viewport box: the app chrome and the chat's header/composer don't scroll. */
+.ai-shell {
+  height: 100vh;
   height: 100dvh;
-  padding: 0;
-  padding-bottom: var(--nav-h);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
 }
-.main-bleed.kb-open { padding-bottom: 0; }
+.ai-shell > header { flex-shrink: 0; }
+.ai-shell-body { flex: 1; min-height: 0; align-items: stretch; }
+.main-bleed { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 @media (min-width: 1024px) {
-  .main-bleed { max-width: 720px; margin: 0 auto; padding: 1rem; }
+  .main-bleed { max-width: 760px; margin: 0 auto; padding: 1rem; }
 }
-
-/* 1.5.2 — phone: pin the AI screen to the window instead of trusting a 100dvh height chain.
-   position:fixed + top/bottom makes the box exactly the visible window on every Android WebView,
-   and with adjustResize the bottom edge rides on top of the keyboard. Only .ai-scroll scrolls. */
 @media (max-width: 1023.98px) {
-  .main-bleed {
+  .ai-shell {
     position: fixed;
-    top: 0; left: 0; right: 0;
-    bottom: var(--nav-h);
-    height: auto;
-    padding: env(safe-area-inset-top, 0px) 0 0 0;
-    z-index: 1;
-    overflow: hidden;
-    background: var(--surface);
+    inset-inline: 0;
+    top: var(--ai-visible-top, 0px);
+    height: var(--ai-visible-height, 100dvh);
+    padding-top: env(safe-area-inset-top, 0px);
   }
-  .main-bleed.kb-open { bottom: 0; padding-bottom: 0; }
 }
 html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none; }
 .ai-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px;
-  background: var(--surface-2);
+  padding: 6px 12px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
+.ai-transcript { flex: 1; min-height: 0; position: relative; display: flex; }
 .ai-scroll {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 14px;
+  padding: 20px clamp(16px, 4vw, 28px);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
 }
+.ai-scroll > * { flex-shrink: 0; }
 .ai-empty { margin: auto; text-align: center; padding: 20px 6px; }
 .ai-chip {
   width: 100%;
@@ -450,17 +445,28 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
   transition: border-color 0.15s;
 }
 .ai-chip:hover { border-color: color-mix(in srgb, var(--green) 55%, transparent); }
-.ai-row-user { display: block; }
+.ai-row-user { display: flex; justify-content: flex-end; }
+.ai-user-message { min-width: 0; max-width: min(80%, 40rem); display: flex; flex-direction: column; align-items: flex-end; }
 .ai-bubble-user {
+  min-width: 0;
   max-width: 100%;
+  width: fit-content;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: 16px 16px 4px 16px;
+  border-radius: 18px 18px 5px 18px;
   padding: 9px 13px;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.6;
   color: var(--cream);
 }
+.ai-user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-user-preview { max-height: 9.6em; overflow: hidden; }
+.ai-user-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-user-images img { width: 5.5rem; height: 5.5rem; object-fit: cover; border-radius: 9px; }
+.ai-user-document { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.ai-user-document svg { flex-shrink: 0; }
+.ai-user-document + .ai-user-text, .ai-user-images + .ai-user-text { margin-top: 6px; }
+.ai-see-more { color: var(--green-deep); font-size: 13px; font-weight: 600; min-height: 32px; margin-top: 3px; cursor: pointer; }
 .ai-row-ai { display: flex; justify-content: flex-start; }
 .ai-assistant { max-width: 100%; font-size: 14.5px; line-height: 1.65; color: var(--cream); }
 .ai-composer {
@@ -554,7 +560,8 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
   align-items: center;
 }
 .ai-meta button:hover { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
-.ai-bubble-user .ai-meta { justify-content: flex-end; }
+.ai-user-message .ai-meta { justify-content: flex-end; margin-top: 1px; }
+.ai-page .ai-meta button { min-width: 32px; min-height: 32px; justify-content: center; }
 
 .ai-chiprow {
   display: flex;
@@ -573,11 +580,11 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
 .ai-chiprow.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--amber); }
 
 .ai-jump {
-  position: sticky;
-  bottom: 4px;
-  align-self: flex-end;
-  width: 34px;
-  height: 34px;
+  position: absolute;
+  bottom: 10px;
+  right: 14px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 99px;
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -678,83 +685,47 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
 .ai-viewer-body { flex: 1; overflow: auto; padding: 14px; }
 .ai-viewer-frame { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 
-/* ── wave 3: Claude-style home + conversation spacing ── */
-/* 1.5.2: home no longer scrolls as one page — bar and composer stay put, only the middle scrolls */
-.ai-home { flex: 1; min-height: 0; overflow: hidden; }
-.ai-home-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 9px 12px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line);
-}
-.ai-home-pill {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 4px 10px;
-}
-.ai-home-center {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  justify-content: center;
+/* Chat-only sidebar. Other app drawers remain bottom sheets. */
+.ai-sidebar {
+  position: fixed;
+  inset: var(--ai-visible-top, 0px) auto auto 0;
+  width: min(88vw, 21rem);
+  max-width: none;
+  height: var(--ai-visible-height, 100dvh);
+  max-height: none;
   margin: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  text-align: center;
-  padding: 24px 18px;
-}
-.ai-home-h1 {
-  font-family: "Fraunces", Georgia, serif;
-  font-size: 27px;
-  font-weight: 600;
+  padding: 0;
+  border: 0;
+  border-inline-end: 1px solid var(--line);
+  background: var(--surface);
   color: var(--cream);
-  letter-spacing: -0.01em;
+  overflow: hidden;
 }
-.ai-home-pill2 {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--muted);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 5px 12px;
+.ai-sidebar[open] { animation: ai-sidebar-enter 180ms ease-out; }
+.ai-sidebar::backdrop { background: color-mix(in srgb, var(--cream) 35%, transparent); }
+:root[data-theme='dark'] .ai-sidebar::backdrop { background: color-mix(in srgb, var(--ink) 72%, transparent); }
+@keyframes ai-sidebar-enter { from { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) { .ai-sidebar[open] { animation: none; } }
+.ai-sidebar-inner { display: flex; flex-direction: column; height: 100%; padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom)); }
+.ai-sidebar-head { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; margin-bottom: 8px; }
+.ai-sidebar-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-block: 10px; }
+.ai-sidebar-row { display: flex; align-items: center; border-radius: 10px; }
+.ai-sidebar-row[data-active] { background: var(--surface-2); }
+.ai-sidebar-row > button:first-child { min-width: 0; flex: 1; padding: 9px; min-height: 44px; text-align: left; }
+.ai-sidebar-options { border-top: 1px solid var(--line); padding-top: 8px; max-height: 43%; overflow-y: auto; }
+.ai-sidebar-options summary { cursor: pointer; padding: 8px; }
+.ai-sidebar-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; text-align: left; min-height: 44px; padding-inline: 8px; }
+.ai-sidebar-toggle[aria-pressed='true'] { background: var(--surface-2); }
+.ai-head .ai-icon, .ai-sidebar .ai-icon { min-width: 44px; min-height: 44px; justify-content: center; }
+.ai-inputrow > .ai-icon, .ai-inputrow > .ai-send { min-width: 40px; min-height: 40px; justify-content: center; }
+.ai-inputrow > .ai-textarea { min-width: 0; max-height: min(150px, 24vh); }
+@media (max-width: 1023.98px) {
+  .ai-inputrow > .ai-textarea, .ai-sidebar .input { font-size: 16px; }
 }
-.ai-home-bottom { flex-shrink: 0; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
-.ai-home .ai-composer { border-top: 0; background: transparent; padding: 0 0 2px; }
-.ai-home .ai-inputrow { border-radius: 18px; }
-.ai-home-recents { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; max-height: min(34vh, 260px); overflow-y: auto; overscroll-behavior: contain; }
-.ai-home-recents-t {
-  font-family: var(--mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--muted);
-  margin-bottom: 3px;
-}
-.ai-home-row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-2);
-  border: 1px solid transparent;
-  font-size: 13.5px;
-  color: var(--cream);
-}
-.ai-home-row:hover { border-color: var(--line); }
-
-/* conversation rhythm */
-.ai-scroll > .ai-row-user, .ai-scroll > .ai-row-ai { margin-bottom: 14px; }
-.ai-bubble-user { padding: 11px 14px; font-size: 14.5px; line-height: 1.6; }
+.ai-assistant { min-width: 0; overflow-wrap: anywhere; }
+.ai-composer { padding: 8px 12px 10px; }
+.ai-composer-files { display: flex; gap: 8px; overflow: auto; padding: 5px; margin-bottom: 4px; max-height: 80px; }
+.ai-composer-files > * { flex-shrink: 0; }
 
 /* 1.7.0 — one hover and focus style everywhere */
 @layer components {

@@ -1,21 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ChevronLeft, Copy, Globe, ImagePlus, List, Mic, MicOff, Paperclip, Pencil, Pin, PinOff, Plus, RefreshCw, Square, Trash2, Volume2, VolumeX, X, Bot, FileText } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp, Copy, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { buildSystemPrompt } from '../lib/aiPrompt';
+import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../lib/aiPrompt';
 import {
   BROWSER_SEARCH_TOOL, GROQ_MODEL, GROQ_VISION_MODEL, groqChat, groqStream,
-  type ChatMsg, type ContentPart, type ToolDef,
+  type ChatMsg, type ContentPart,
 } from '../lib/groq';
-import { CLASSIFIER_PROMPT } from '../lib/aiPrompt';
 import { parseApproval, parseMode, type ChatMode } from '../lib/artifacts';
-import { addPlan, newPlanId, loadPlans, takePlan, type PendingPlan } from '../lib/plans';
+import { addPlan, loadPlans, takePlan, type PendingPlan } from '../lib/plans';
 import { speak, stopSpeaking } from '../lib/speech';
-import { APP_TOOLS, READ_TOOLS, executeTool } from '../lib/aiTools';
+import { APP_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import {
-  activeChat, deriveTitle, filterChats, loadAiStore, msgId, newChat,
-  onAiChatsChanged, saveAiStore, sortChats, type AiMsg, type AiStore,
+  activeChat, deriveTitle, filterChats, hasChatContent, loadAiStore, msgId, newChat,
+  onAiChatsChanged, sameTranscript, saveAiStore, sortChats, type AiMsg, type AiStore,
 } from '../lib/aiChat';
 import { pushChat, pushChatDelete } from '../lib/aiSync';
 import { Capacitor } from '@capacitor/core';
@@ -27,38 +26,10 @@ import FlameLogo from '../components/FlameLogo';
 import RenderMd from '../components/RenderMd';
 import StreamingReply from '../components/StreamingReply';
 import { ASSISTANT_NAME } from '../lib/assistant';
-import Drawer from '../components/Drawer';
+import ChatSidebar from '../components/ChatSidebar';
+import UserChatMessage from '../components/UserChatMessage';
 
 const MAX_ATTS = 3;
-
-/** High-risk plans go through this instead of direct execution (hybrid). */
-const PROPOSE_ACTION_TOOL: ToolDef = {
-  type: 'function',
-  function: {
-    name: 'propose_action',
-    description:
-      'Propose a HIGH-RISK action plan for the user to approve. Do not execute anything yourself.',
-    parameters: {
-      type: 'object',
-      properties: {
-        summary: { type: 'string', description: 'One-line summary of the change' },
-        steps: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'At most 5 numbered steps: screen, item, old value → new value',
-        },
-      },
-      required: ['summary', 'steps'],
-    },
-  },
-};
-
-const SUGGESTIONS = [
-  "Explain today's tasks one by one",
-  'What is due or locked right now?',
-  'Draft my Fiverr opener message',
-  'File this photo to the right slot',
-];
 
 /** Downscale images for Groq (20 MB / token limits). */
 function fileToDataUrl(file: File): Promise<string> {
@@ -104,7 +75,6 @@ function hhmm(ts: number): string {
 
 /** Ask AI — streaming chat page with app-control tools, multi-chat, voice. */
 export default function AiChat() {
-  const navigate = useNavigate();
   const toast = useStore((s) => s.toast);
   const pendingImages = useStore((s) => s.pendingImages);
   const clearPendingImages = useStore((s) => s.clearPendingImages);
@@ -125,37 +95,37 @@ export default function AiChat() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [chatMenuId, setChatMenuId] = useState<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [prefs, setPrefsState] = useState<AiPrefs>(() => loadAiPrefs());
   const [atBottom, setAtBottom] = useState(true);
   const [artifact, setArtifact] = useState<Artifact | null>(null);
   const [listening, setListening] = useState(false);
   const inputRef = useRef('');
+  const drafts = useRef(new Map<string, { text: string; images: string[]; docs: typeof docs; editId: string | null }>());
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const executingApproval = useRef(false);
+  const mountedRef = useRef(false);
   const atBottomRef = useRef(true);
   const recRef = useRef<{ start(): void; stop(): void } | null>(null);
   const lastSpokenRef = useRef<string>('');
 
   const chat = activeChat(store);
   const hasKey = Boolean(localStorage.getItem('sc.groq.key'));
-  const showVision = atts.length > 0;
-
-  // Latest store, readable synchronously inside async flows. Without this,
-  // two patches in the same tick both start from the old state and the second
-  // one silently drops the first (bug: user questions vanished from chats).
+  // Async replies read the latest snapshot of this mounted screen, not the send-time closure.
   const storeRef = useRef(store);
-  storeRef.current = store;
 
-  const persist = (next: AiStore) => {
-    storeRef.current = next; // chain synchronously for follow-up patches
+  const persist = (next: AiStore, changedId?: string) => {
+    if (!mountedRef.current) return;
+    storeRef.current = next;
     setStore(next);
     saveAiStore(next);
-    // wave 2: mirror the active chat to Supabase (no-op when not configured)
-    const c = next.chats.find((x) => x.id === next.activeId);
-    if (c) void pushChat(c);
+    const changed = next.chats.find((x) => x.id === changedId);
+    if (changed) void pushChat(changed);
   };
 
   const patchChat = (id: string, fn: (c: typeof chat) => typeof chat) => {
@@ -164,9 +134,16 @@ export default function AiChat() {
       ...prev,
       chats: sortChats(prev.chats.map((c) => (c.id === id ? fn(c) : c))),
     };
-    persist(next);
-    return next;
+    persist(next, id);
   };
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => { inputRef.current = input; }, [input]);
 
@@ -186,19 +163,50 @@ export default function AiChat() {
   }, [pendingDocs, clearPendingDocs]);
 
   // wave 2: a remote pull updated chats on another device — re-read storage
-  useEffect(() => onAiChatsChanged(() => { setStore(loadAiStore()); }), []);
+  useEffect(() => onAiChatsChanged(() => {
+    const next = loadAiStore();
+    // Local images aren't serialized. Keep them for messages still present after a sync.
+    const images = new Map(storeRef.current.chats.flatMap((c) => c.messages.filter((m) => m.images?.length).map((m) => [m.id, m.images] as const)));
+    for (const c of next.chats) for (const m of c.messages) {
+      const localImages = images.get(m.id);
+      if (localImages && !m.images) m.images = localImages;
+    }
+    if (next.activeId !== storeRef.current.activeId) {
+      abortRef.current?.abort();
+      if (micDesiredRef.current || recRef.current) void stopMic(false);
+      drafts.current.clear();
+      setEditingMessageId(null);
+      setInput('');
+      setAtts([]);
+      setDocs([]);
+    }
+    storeRef.current = next;
+    setStore(next);
+  }), []);
 
   const scrollToEnd = (smooth = false) => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' });
   };
 
-  useEffect(() => { scrollToEnd(); }, [chat.id]);
+  useLayoutEffect(() => {
+    atBottomRef.current = true;
+    setAtBottom(true);
+    scrollToEnd();
+  }, [chat.id]);
 
-  // auto-follow the stream only when the user is already at the bottom
+  // Follow when the transcript changes or the keyboard/composer resizes, but never
+  // steal the reading position from someone looking at older messages.
+  useLayoutEffect(() => {
+    if (atBottomRef.current) scrollToEnd();
+  }, [chat.messages, streamText]);
   useEffect(() => {
-    if (streamText !== null && atBottomRef.current) scrollToEnd();
-  }, [streamText]);
+    const el = scrollRef.current;
+    if (!el || !window.ResizeObserver) return;
+    const observer = new ResizeObserver(() => { if (atBottomRef.current) scrollToEnd(); });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [chat.messages.length > 0]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -221,149 +229,157 @@ export default function AiChat() {
   };
 
   // ── send (streaming + tool loop) ───────────────────────────────
-  const send = async (opts?: { reuse?: boolean; text?: string }) => {
-    if (busy) return;
-    if (listening || micDesiredRef.current) void stopMic(false);
-    void stopSpeaking();
+  const send = async (retry?: { history: AiMsg[]; replaceId?: string }) => {
+    if (abortRef.current || executingApproval.current) return;
+    const text = input.trim();
+    const approval = retry ? null : parseApproval(text);
+    if (approval?.approved && approval.planId) {
+      const message = chat.messages.find((m) => m.planId === approval.planId);
+      if (!message) { toast('No pending approval in this chat.'); return; }
+      await approvePlan(message.id, approval.planId);
+      return;
+    }
+    if (!retry && !hasChatContent(text, atts.length, docs.length)) return;
     if (!localStorage.getItem('sc.groq.key')) {
       toast('Add your Groq key first: Settings → Groq AI');
       return;
     }
+    const active = activeChat(storeRef.current);
+    if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)) {
+      toast('This chat changed. Your draft was kept.');
+      return;
+    }
+    const prior = editingMessageId ? chat.messages.findIndex((m) => m.id === editingMessageId) : -1;
+    if (!retry && editingMessageId && prior < 0) {
+      setEditingMessageId(null);
+      toast('That message changed on another device. Your text is still in the draft.');
+      return;
+    }
+    if (listening || micDesiredRef.current || recRef.current) void stopMic(false);
+    void stopSpeaking();
 
-    let history: AiMsg[];
-    let lastUser: AiMsg | null = null;
-    let mode: ChatMode = 'answer';
-    let approvedPlan: PendingPlan | null = null;
-
-    if (opts?.reuse) {
-      const msgs = chat.messages;
-      lastUser = msgs.length && msgs[msgs.length - 1].role === 'user' ? msgs[msgs.length - 1] : null;
-      if (!lastUser) return;
-      history = msgs;
-    } else {
-      const text = (opts?.text ?? input).trim();
-      if (!text && atts.length === 0) return;
-      lastUser = {
-        id: msgId(),
-        role: 'user',
-        text,
-        images: atts.length ? [...atts] : undefined,
-        docs: docs.length ? docs : undefined,
-        ts: Date.now(),
-      };
-      history = [...chat.messages, lastUser];
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const chatId = chat.id;
+    const lastUser: AiMsg = retry ? retry.history[retry.history.length - 1] : {
+      id: msgId(), role: 'user', text,
+      images: atts.length ? [...atts] : undefined,
+      docs: docs.length ? [...docs] : undefined,
+      ts: Date.now(),
+    };
+    const history = retry?.history ?? [...(prior < 0 ? chat.messages : chat.messages.slice(0, prior)), lastUser].slice(-200);
+    if (!retry) {
       const title = chat.title === 'New chat' ? deriveTitle(text || docs[0]?.name || 'Image') : chat.title;
-      patchChat(chat.id, (c) => ({ ...c, title, messages: history, updatedAt: Date.now() }));
+      atBottomRef.current = true;
+      setAtBottom(true);
+      patchChat(chatId, (c) => ({ ...c, title, messages: history, updatedAt: Date.now() }));
+      setEditingMessageId(null);
       setInput('');
       setAtts([]);
       setDocs([]);
-      if (taRef.current) taRef.current.style.height = 'auto';
     }
 
     setBusy(true);
     setStreamText('');
-
-    // ── step 1: classify the message (two-call flow, user-approved spec) ──
-    const approval = parseApproval(lastUser.text);
-    if (approval.approved) {
-      approvedPlan = approval.planId ? takePlan(approval.planId) : null;
-      mode = 'action';
-    } else if (lastUser.images?.length) {
-      mode = 'answer'; // images skip classification (vision path)
-    } else {
-      try {
-        const raw = await groqChat(
-          [
-            { role: 'system', content: CLASSIFIER_PROMPT },
-            { role: 'user', content: lastUser.text || '(attachment)' },
-          ],
-          { json: true, temperature: 0 },
-        );
-        mode = parseMode(raw) ?? 'answer';
-      } catch {
-        mode = 'answer'; // classification never blocks the chat
-      }
-    }
-
-    const apiMsgs: ChatMsg[] = [
-      { role: 'system', content: buildSystemPrompt({ mode, approvedPlan }) },
-      ...toApi(history),
-    ];
-
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setStreamText('');
     setStatus('Thinking');
     shownRef.current = 0;
+    streamTextRef.current = '';
     let chips: AiMsg['chips'] = [];
     let proposed: string | undefined;
     let finalText = '';
     let aborted = false;
     let failed = false;
+    const expected = retry ? chat.messages : history;
+    const matchesTurn = () => sameTranscript(storeRef.current.chats.find((c) => c.id === chatId)?.messages, expected);
+    const checkTurn = () => {
+      if (!matchesTurn()) ac.abort();
+      ac.signal.throwIfAborted();
+    };
 
     try {
-      const tools = [
-        ...(prefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
+      let mode: ChatMode = 'answer';
+      if (lastUser.text) {
+        try {
+          const raw = await groqChat([
+            { role: 'system', content: CLASSIFIER_PROMPT },
+            { role: 'user', content: lastUser.text },
+          ], { json: true, temperature: 0, signal: ac.signal });
+          mode = parseMode(raw) ?? 'answer';
+        } catch { ac.signal.throwIfAborted(); /* Unknown intent is read-only. */ }
+      }
+      const turnPrefs = loadAiPrefs();
+      const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled;
+      const tools = mode === 'chat' ? [] : [
+        ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
         ...READ_TOOLS,
-        ...(prefs.controlEnabled ? APP_TOOLS : []),
-        ...(prefs.controlEnabled ? [PROPOSE_ACTION_TOOL] : []),
+        ...(canWrite ? APP_TOOLS : []),
       ];
+      const allowedCalls = new Set(tools.flatMap((tool) => tool.function ? [tool.function.name] : []));
+      const apiMsgs: ChatMsg[] = [
+        { role: 'system', content: buildSystemPrompt({ mode: retry && mode === 'action' ? 'answer' : mode }) },
+        ...toApi(history),
+      ];
+      let completed = false;
       for (let round = 0; round < 6; round++) {
-        const { text, toolCalls } = await groqStream(apiMsgs, {
+        checkTurn();
+        const { text: response, toolCalls } = await groqStream(apiMsgs, {
           signal: ac.signal,
-          tools: tools.length ? tools : undefined,
-          onDelta: (t) => setStreamText(t),
+          tools,
+          onDelta: (value) => { streamTextRef.current = value; setStreamText(value); },
         });
-        if (!toolCalls.length) {
-          finalText = text;
-          break;
-        }
-        apiMsgs.push({ role: 'assistant', content: text, tool_calls: toolCalls });
+        checkTurn();
+        if (!toolCalls.length) { finalText = response; completed = true; break; }
+        apiMsgs.push({ role: 'assistant', content: response, tool_calls: toolCalls });
         for (const tc of toolCalls) {
-          let args: Record<string, unknown> = {};
-          try { args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>; } catch { /* bad json */ }
-          if (tc.function.name === 'propose_action') {
-            const planId = newPlanId();
-            const steps = Array.isArray(args.steps) ? args.steps.map(String).slice(0, 5) : [];
-            const summary = String(args.summary ?? 'Action plan');
-            addPlan({ id: planId, chatId: chat.id, summary, steps, createdAt: Date.now() });
-            chips = [...(chips ?? []), {
-              label: `Needs approval: ${summary}. ${steps.join(' ')}`,
-              ok: true,
-              detail: steps.join(' → '),
-            }];
-            proposed = planId;
-            apiMsgs.push({
-              role: 'tool', tool_call_id: tc.id, name: 'propose_action',
-              content: JSON.stringify({ ok: true, plan_id: planId }),
-            });
+          checkTurn();
+          const name = tc.function.name;
+          let args: Record<string, unknown> | undefined;
+          try {
+            const value: unknown = JSON.parse(tc.function.arguments || '{}');
+            if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
+          } catch { /* Invalid arguments are never executed. */ }
+          if (!args || !allowedCalls.has(name)) {
+            apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: 'This tool or its arguments are not allowed for this reply.' }) });
             continue;
           }
-          setStatus(tc.function.name.startsWith('read') ? 'Checking your app' : 'Working on it');
-          const res = await executeTool(tc.function.name, args, {
-            images: lastUser?.images,
-            approved: Boolean(approvedPlan),
-            controlEnabled: prefs.controlEnabled,
+          if (requiresApproval(name, args)) {
+            const plan = loadAiPrefs().controlEnabled ? prepareApproval(name, args, chatId) : null;
+            if (plan && addPlan(plan)) {
+              proposed = plan.id;
+              finalText = 'Review this change before approving it.';
+            } else {
+              failed = true;
+              finalText = 'I couldn’t prepare that change for approval. Nothing was applied for that request.';
+            }
+            break;
+          }
+          setStatus(name.startsWith('read') ? 'Checking your app' : 'Working on it');
+          const res = await executeTool(name, args, {
+            images: lastUser.images,
+            controlEnabled: canWrite && loadAiPrefs().controlEnabled,
           });
-          chips = [...(chips ?? []), { label: res.label, ok: res.ok, detail: res.detail }];
-          apiMsgs.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            name: tc.function.name,
-            content: JSON.stringify({ ok: res.ok, result: res.detail }),
-          });
+          ac.signal.throwIfAborted();
+          if (!name.startsWith('read')) chips = [...(chips ?? []), { label: res.label, ok: res.ok, detail: res.detail }];
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: res.ok, result: res.detail }) });
         }
+        if (proposed || failed) break;
         setStreamText('');
+        streamTextRef.current = '';
         setStatus('Thinking');
-        finalText = text;
+      }
+      if (!completed && !proposed && !failed) {
+        failed = true;
+        finalText = 'I reached the limit for checking the app. Try a more specific request.';
       }
       // let the typing finish before the reply is saved (never longer than 4 s)
       const until = Date.now() + 4000;
-      while (shownRef.current < finalText.length && Date.now() < until && !document.hidden && !ac.signal.aborted) {
+      while (!proposed && !failed && streamTextRef.current === finalText && shownRef.current < finalText.length
+        && Date.now() < until && !document.hidden && !ac.signal.aborted) {
         await new Promise((r) => setTimeout(r, 50));
       }
+      ac.signal.throwIfAborted();
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
         aborted = true;
         finalText = streamTextRef.current || finalText;
         if (finalText) finalText += ' (stopped)';
@@ -373,13 +389,26 @@ export default function AiChat() {
       }
     } finally {
       abortRef.current = null;
-      setBusy(false);
-      setStreamText(null);
+      if (mountedRef.current) {
+        setBusy(false);
+        setStreamText(null);
+      }
       streamTextRef.current = '';
     }
 
-    if (!finalText && !chips?.length) finalText = aborted ? '' : 'Empty reply. Try again.';
+    if (!mountedRef.current || !matchesTurn()) {
+      if (proposed) takePlan(proposed);
+      if (mountedRef.current) toast('This chat changed elsewhere. The unfinished reply was not saved.');
+      return;
+    }
+    if (!finalText.trim() && !chips?.length) finalText = aborted ? '' : 'Empty reply. Try again.';
     if (finalText === 'Empty reply. Try again.') failed = true;
+    if (retry && (failed || aborted)) {
+      toast(retry.replaceId
+        ? (aborted ? 'Stopped. The original reply was kept.' : 'Could not retry. The original reply was kept.')
+        : (aborted ? 'Reply stopped.' : 'Could not get a reply. Try again.'));
+      return;
+    }
 
     if (finalText || chips?.length) {
       const assistant: AiMsg = {
@@ -391,51 +420,81 @@ export default function AiChat() {
         planId: proposed,
         error: failed,
       };
-      const next = patchChat(chat.id, (c) => ({
+      patchChat(chatId, (c) => ({
         ...c,
-        messages: [...c.messages, assistant].slice(-200),
+        messages: retry?.replaceId
+          ? c.messages.map((m) => m.id === retry.replaceId ? assistant : m)
+          : [...c.messages, assistant].slice(-200),
         updatedAt: Date.now(),
       }));
-      void next;
-      if (prefs.readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
+      if (loadAiPrefs().readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
         lastSpokenRef.current = assistant.text;
         void speak(assistant.text).then((ok) => { if (!ok) toast('Read aloud is not available on this device'); });
       }
-      requestAnimationFrame(() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(true); });
     }
   };
 
-  // live stream text kept in a ref so abort can capture it
   const streamTextRef = useRef('');
-  useEffect(() => { streamTextRef.current = streamText ?? ''; }, [streamText]);
-
   const stop = () => abortRef.current?.abort();
 
-  const cancelPlan = (messageId: string, planId: string) => {
-    takePlan(planId);
+  const resolvePlan = (messageId: string, result: { label: string; ok: boolean; detail?: string }, text: string) => {
     patchChat(chat.id, (c) => ({
-      ...c,
-      messages: c.messages.map((x) => (x.id === messageId
-        ? { ...x, planId: undefined, chips: [{ label: 'Cancelled. Nothing was changed.', ok: true, detail: '' }] }
-        : x)),
+      ...c, updatedAt: Date.now(),
+      messages: c.messages.map((m) => m.id === messageId
+        ? { ...m, text, planId: undefined, chips: [...(m.chips ?? []), result] }
+        : m),
     }));
   };
 
+  const approvePlan = async (messageId: string, planId: string) => {
+    if (abortRef.current || executingApproval.current) return;
+    if (!loadAiPrefs().controlEnabled) { toast('AI control is off. Nothing was changed.'); return; }
+    const plan = takePlan(planId, chat.id);
+    if (!plan?.operation) {
+      toast('This approval is no longer available. Ask again to review the exact change.');
+      return;
+    }
+    executingApproval.current = true;
+    setBusy(true);
+    try {
+      const result = await executeTool(plan.operation.name, plan.operation.args, { approval: plan, controlEnabled: true });
+      if (mountedRef.current) resolvePlan(messageId, result, result.ok ? 'The approved change was applied.' : 'The proposed change was not applied.');
+      else toast(result.label);
+    } catch {
+      toast('Could not finish applying that change. Check the app before trying again.');
+    } finally {
+      executingApproval.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const cancelPlan = (messageId: string, planId: string) => {
+    if (abortRef.current || executingApproval.current) return;
+    if (!takePlan(planId, chat.id)) { toast('This approval is no longer available.'); return; }
+    resolvePlan(messageId, { label: 'Cancelled', ok: true }, 'The proposed change was not applied.');
+  };
+
   const regenerate = () => {
-    if (busy || !chat.messages.length) return;
     const last = chat.messages[chat.messages.length - 1];
-    if (last.role !== 'assistant') return;
-    patchChat(chat.id, (c) => ({ ...c, messages: c.messages.slice(0, -1) }));
-    setTimeout(() => void send({ reuse: true }), 30);
+    if (!last || last.planId || last.chips?.length) return;
+    const history = last.role === 'assistant' ? chat.messages.slice(0, -1) : chat.messages;
+    const source = history[history.length - 1];
+    if (source?.role !== 'user') return;
+    if (source.hadImages && !source.images?.length) {
+      toast('The original image is not saved. Attach it again and send a new message.');
+      return;
+    }
+    void send({ history, replaceId: last.role === 'assistant' ? last.id : undefined });
   };
 
   const editMsg = (m: AiMsg) => {
     if (m.role !== 'user' || busy) return;
-    const idx = chat.messages.findIndex((x) => x.id === m.id);
-    patchChat(chat.id, (c) => ({ ...c, messages: c.messages.slice(0, idx) }));
+    if (input.trim() || atts.length || docs.length) { toast('Send or clear your current draft before editing another message.'); return; }
+    setEditingMessageId(m.id);
     setInput(m.text);
-    setTimeout(grow, 0);
-    toast('Editing — press send to update');
+    setAtts(m.images ?? []);
+    setDocs(m.docs ?? []);
+    taRef.current?.focus();
   };
 
   const copyMsg = (m: AiMsg) => {
@@ -447,8 +506,11 @@ export default function AiChat() {
     if (!files) return;
     const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
     if (!imgs.length) { toast('Only images can be attached'); return; }
+    const targetId = chat.id;
     try {
       const urls = await Promise.all(imgs.slice(0, MAX_ATTS - atts.length).map(fileToDataUrl));
+      if (!mountedRef.current) return;
+      if (storeRef.current.activeId !== targetId) { toast('Chat changed. Select the images again in the original chat.'); return; }
       setAtts((a) => [...a, ...urls].slice(0, MAX_ATTS));
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not read image');
@@ -469,13 +531,16 @@ export default function AiChat() {
   };
 
   const pickDocs = async (files: File[]) => {
+    const targetId = chat.id;
     try {
       const out: { name: string; text: string }[] = [];
       for (const f of files.slice(0, 4 - docs.length)) {
         out.push({ name: f.name, text: await extractDocText(f) });
       }
       if (!out.length) { toast('Attachment limit reached'); return; }
-      setDocs((d) => [...d, ...out]);
+      if (!mountedRef.current) return;
+      if (storeRef.current.activeId !== targetId) { toast('Chat changed. Select the files again in the original chat.'); return; }
+      setDocs((d) => [...d, ...out].slice(0, 4));
       toast(out.length === 1 ? `Attached ${out[0].name}` : `Attached ${out.length} files`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Couldn't read that file");
@@ -483,41 +548,67 @@ export default function AiChat() {
   };
 
   // ── chat list ops ──────────────────────────────────────────────
-  const startNewChat = () => {
-    const c = newChat();
-    persist({ chats: [c, ...store.chats].slice(0, 40), activeId: c.id });
-    setListOpen(false);
-  };
-
-  const switchChat = (id: string) => {
-    persist({ ...store, activeId: id });
+  const closeSidebar = () => {
     setListOpen(false);
     setConfirmDel(null);
     setEditingId(null);
+    setChatMenuId(null);
+  };
+
+  const restoreDraft = (id: string) => {
+    if (listening || micDesiredRef.current || recRef.current) void stopMic(false);
+    void stopSpeaking();
+    drafts.current.set(chat.id, { text: input, images: atts, docs, editId: editingMessageId });
+    const draft = drafts.current.get(id);
+    setInput(draft?.text ?? '');
+    setAtts(draft?.images ?? []);
+    setDocs(draft?.docs ?? []);
+    setEditingMessageId(draft?.editId ?? null);
+  };
+
+  const startNewChat = () => {
+    if (abortRef.current || executingApproval.current) return;
+    const c = newChat();
+    restoreDraft(c.id);
+    persist({ chats: [c, ...storeRef.current.chats].slice(0, 40), activeId: c.id }, c.id);
+    closeSidebar();
+  };
+
+  const switchChat = (id: string) => {
+    if (abortRef.current || executingApproval.current) return;
+    if (id !== chat.id) {
+      restoreDraft(id);
+      persist({ ...storeRef.current, activeId: id });
+    }
+    closeSidebar();
   };
 
   const togglePin = (id: string) => {
-    const next: AiStore = { ...store, chats: store.chats.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)) };
-    persist(next);
+    patchChat(id, (c) => ({ ...c, pinned: !c.pinned, updatedAt: Date.now() }));
+    setChatMenuId(null);
   };
 
   const saveTitle = (id: string) => {
     const t = editTitle.trim();
     if (t) {
-      const next: AiStore = { ...store, chats: store.chats.map((c) => (c.id === id ? { ...c, title: t.slice(0, 60) } : c)) };
-      persist(next);
+      patchChat(id, (c) => ({ ...c, title: t.slice(0, 60), updatedAt: Date.now() }));
     }
     setEditingId(null);
   };
 
   const deleteChat = (id: string) => {
+    if (abortRef.current || executingApproval.current) return;
     if (confirmDel !== id) { setConfirmDel(id); return; }
-    let chats = store.chats.filter((c) => c.id !== id);
+    const current = storeRef.current;
+    let chats = current.chats.filter((c) => c.id !== id);
     if (!chats.length) chats = [newChat()];
-    const activeId = store.activeId === id ? chats[0].id : store.activeId;
+    const activeId = current.activeId === id ? chats[0].id : current.activeId;
+    if (activeId !== current.activeId) restoreDraft(activeId);
+    drafts.current.delete(id);
     persist({ chats, activeId });
     void pushChatDelete(id);
     setConfirmDel(null);
+    setChatMenuId(null);
     toast('Chat deleted');
   };
 
@@ -560,7 +651,9 @@ export default function AiChat() {
       micKeepRef.current = false;
       await removeNativeListeners();
     } else {
-      recRef.current?.stop();
+      const rec = recRef.current;
+      if (!keepLastWords) recRef.current = null; // Ignore late results after a send or chat switch.
+      try { rec?.stop(); } catch { /* already stopped */ }
     }
     setListening(false);
   };
@@ -675,7 +768,7 @@ export default function AiChat() {
   useEffect(() => {
     const onHide = () => {
       if (!document.hidden) return;
-      if (micDesiredRef.current) void stopMic(false);
+      if (micDesiredRef.current || recRef.current) void stopMic(false);
       void stopSpeaking();
     };
     document.addEventListener('visibilitychange', onHide);
@@ -692,6 +785,10 @@ export default function AiChat() {
     if (Capacitor.isNativePlatform()) {
       try { void SpeechRecognition.stop(); } catch { /* gone */ }
       void removeNativeListeners();
+    } else {
+      const rec = recRef.current;
+      recRef.current = null;
+      try { rec?.stop(); } catch { /* already stopped */ }
     }
   }, []);
 
@@ -741,13 +838,14 @@ export default function AiChat() {
       rec.continuous = false;
       const base = input ? `${input} ` : '';
       rec.onresult = (e) => {
+        if (recRef.current !== rec) return;
         let txt = '';
         for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
         setInput(base + txt);
         setTimeout(grow, 0);
       };
-      rec.onend = () => { setListening(false); recRef.current = null; };
-      rec.onerror = (ev) => { setListening(false); toast(`Mic: ${ev.error}`); };
+      rec.onend = () => { if (recRef.current === rec) { setListening(false); recRef.current = null; } };
+      rec.onerror = (ev) => { if (recRef.current === rec) { recRef.current = null; setListening(false); toast(`Mic: ${ev.error}`); } };
       rec.start();
       recRef.current = rec;
       setListening(true);
@@ -770,17 +868,18 @@ export default function AiChat() {
   };
 
   const visibleChats = filterChats(sortChats(store.chats), query);
-  const isVision = showVision;
-
-  // ── Claude-style home: fresh install / only an empty chat → greeting screen ──
+  const plansById = new Map(loadPlans().filter((p) => p.chatId === chat.id && p.operation).map((p) => [p.id, p]));
   const isHome = chat.messages.length === 0 && streamText === null;
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  useLayoutEffect(grow, [input]);
 
   const composerEl = (
       <div className="ai-composer">
-        {docs.length > 0 && (
-          <div className="flex gap-2 mb-2 flex-wrap">
+        {editingMessageId && <div className="flex items-center justify-between px-2 text-xs text-muted">
+          <span>Editing a message. Sending replaces the conversation after it.</span>
+          <button className="ai-icon" aria-label="Cancel edit" onClick={() => { setEditingMessageId(null); setInput(''); setAtts([]); setDocs([]); }}><X size={15} /></button>
+        </div>}
+        {(docs.length > 0 || atts.length > 0) && (
+          <div className="ai-composer-files">
             {docs.map((d, j) => (
               <div key={j} className="relative">
                 <div className="ai-doc-chip"><FileText size={13} /> {d.name}</div>
@@ -791,10 +890,6 @@ export default function AiChat() {
                 ><X size={11} /></button>
               </div>
             ))}
-          </div>
-        )}
-        {atts.length > 0 && (
-          <div className="flex gap-2 mb-2 flex-wrap">
             {atts.map((u, j) => (
               <div key={j} className="relative">
                 <img src={u} alt="attachment" className="w-16 h-16 object-cover rounded-lg border border-green/50" />
@@ -816,17 +911,17 @@ export default function AiChat() {
             hidden
             onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }}
           />
-          <button className="ai-icon" onClick={() => fileRef.current?.click()} title="Attach image or document" disabled={atts.length >= MAX_ATTS && docs.length >= 4}>
+          <button className="ai-icon" onClick={() => fileRef.current?.click()} aria-label="Attach image or document" title="Attach image or document" disabled={atts.length >= MAX_ATTS && docs.length >= 4}>
             <Paperclip size={18} />
           </button>
           <textarea
             ref={taRef}
             className="ai-textarea"
             rows={1}
-            placeholder={isHome ? 'How can I help your sprint?' : isVision ? 'Ask about the image…' : `Message ${ASSISTANT_NAME}`}
+            placeholder={atts.length ? 'Ask about the image…' : `Message ${ASSISTANT_NAME}`}
+            aria-label={`Message ${ASSISTANT_NAME}`}
             value={input}
-            onChange={(e) => { setInput(e.target.value); grow(); }}
-            onFocus={() => { atBottomRef.current = true; setAtBottom(true); requestAnimationFrame(() => scrollToEnd()); }}
+            onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData?.files ?? []);
               if (files.some((f) => f.type.startsWith('image/') || isDocFile(f))) {
@@ -835,18 +930,18 @@ export default function AiChat() {
               }
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
             }}
           />
-          <button className={`ai-icon ${listening ? 'text-danger' : ''}`} onClick={mic} title="Voice input">
+          <button className={`ai-icon ${listening ? 'text-danger' : ''}`} onClick={mic} aria-pressed={listening} aria-label="Voice input" title="Voice input">
             {listening ? <MicOff size={18} /> : <Mic size={18} />}
           </button>
           {busy ? (
-            <button className="ai-send" onClick={stop} aria-label="Stop"><Square size={13} /></button>
+            <button className="ai-send" disabled={streamText === null} onClick={stop} aria-label={streamText === null ? 'Applying approved change' : 'Stop reply'}><Square size={13} /></button>
           ) : (
             <button
               className="ai-send"
-              disabled={!input.trim() && atts.length === 0 && docs.length === 0}
+              disabled={!hasChatContent(input, atts.length, docs.length)}
               onClick={() => void send()}
               aria-label="Send"
             ><ArrowUp size={17} /></button>
@@ -855,198 +950,89 @@ export default function AiChat() {
       </div>
   );
 
-  const drawerEl = (
-      <Drawer open={listOpen} title="Chats" onClose={() => { setListOpen(false); setConfirmDel(null); setEditingId(null); }}>
-        <input
-          className="input mb-2"
-          placeholder="Search chats…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button className="btn btn-primary w-full mb-2" onClick={startNewChat}>
-          <Plus size={14} /> New chat
-        </button>
-        <div className="flex flex-col gap-1.5 max-h-[46vh] overflow-y-auto pr-1">
-          {visibleChats.map((c) => (
-            <div
-              key={c.id}
-              className={`rounded-xl border px-3 py-2.5 flex items-center gap-2 ${
-                c.id === store.activeId ? 'border-green/60 bg-green-deep/10' : 'border-line bg-surface-2'
-              }`}
-            >
-              <button className="flex-1 min-w-0 text-left" onClick={() => switchChat(c.id)}>
-                {editingId === c.id ? (
-                  <input
-                    className="input !py-1 w-full"
-                    value={editTitle}
-                    autoFocus
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(c.id); if (e.key === 'Escape') setEditingId(null); }}
-                    onBlur={() => saveTitle(c.id)}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                ) : (
-                  <>
-                    <div className="text-[13.5px] font-medium truncate">
-                      {c.pinned && <Pin size={12} className="inline mr-1" />}{c.title}
-                    </div>
-                    <div className="text-[11px] font-mono text-muted">
-                      {c.messages.length} msg{s(c.messages.length)} · {new Date(c.updatedAt).toLocaleDateString()}
-                    </div>
-                  </>
-                )}
-              </button>
-              <button className="ai-icon !p-1.5" onClick={() => togglePin(c.id)} title={c.pinned ? 'Unpin' : 'Pin'}>
-                {c.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-              </button>
-              <button
-                className="ai-icon !p-1.5"
-                onClick={() => { setEditingId(c.id); setEditTitle(c.title); }}
-                title="Rename"
-              ><Pencil size={14} /></button>
-              <button
-                className={`ai-icon !p-1.5 ${confirmDel === c.id ? 'text-danger' : ''}`}
-                onClick={() => deleteChat(c.id)}
-                title={confirmDel === c.id ? 'Tap again to delete' : 'Delete'}
-              ><Trash2 size={14} /></button>
-            </div>
-          ))}
-          {visibleChats.length === 0 && (
-            <p className="text-[13px] text-muted text-center py-4">No chats match “{query}”</p>
+  const chatGroup = (label: string, pinned: boolean) => {
+    const chats = visibleChats.filter((c) => Boolean(c.pinned) === pinned);
+    if (!chats.length) return null;
+    return <section aria-label={label} className="mb-3">
+      <h3 className="px-2 py-1.5 text-xs font-semibold text-muted">{label}</h3>
+      {chats.map((c) => <div key={c.id}>
+        <div className="ai-sidebar-row" data-active={c.id === store.activeId ? '' : undefined}>
+          {editingId === c.id ? (
+            <form className="min-w-0 flex-1 p-1" onSubmit={(event) => { event.preventDefault(); saveTitle(c.id); }}>
+              <input className="input w-full" value={editTitle} autoFocus aria-label="Chat title" maxLength={60}
+                onChange={(event) => setEditTitle(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setEditingId(null); } }} />
+              <div className="flex gap-1 mt-1">
+                <button className="btn" type="submit">Save</button>
+                <button className="btn" type="button" onClick={() => setEditingId(null)}>Cancel</button>
+              </div>
+            </form>
+          ) : (
+            <button disabled={busy} onClick={() => switchChat(c.id)} aria-current={c.id === store.activeId ? 'true' : undefined}>
+              <span className="flex items-center gap-2 text-sm">
+                {c.pinned && <Pin size={13} className="shrink-0 text-muted" aria-hidden="true" />}
+                <span className="truncate">{c.title}</span>
+              </span>
+            </button>
           )}
+          <button className="ai-icon" disabled={busy} aria-label={`Options for ${c.title}`} aria-expanded={chatMenuId === c.id}
+            onClick={() => { setChatMenuId(chatMenuId === c.id ? null : c.id); setConfirmDel(null); }}><MoreHorizontal size={18} /></button>
         </div>
-      </Drawer>
-  );
+        {chatMenuId === c.id && <div className="flex flex-wrap gap-1 px-2 pb-2">
+          <button className="btn" onClick={() => { setEditingId(c.id); setEditTitle(c.title); setChatMenuId(null); }}>Rename</button>
+          <button className="btn" onClick={() => togglePin(c.id)}>{c.pinned ? 'Unpin' : 'Pin'}</button>
+          <button className="btn text-danger" onClick={() => deleteChat(c.id)}>{confirmDel === c.id ? 'Confirm delete' : 'Delete'}</button>
+        </div>}
+      </div>)}
+    </section>;
+  };
 
-  if (isHome) {
-    const recent = sortChats(store.chats).filter((c) => c.messages.length > 0).slice(0, 5);
-    return (
-      <div className="ai-page ai-home">
-        <div className="ai-home-bar">
-          <button className="ai-icon" onClick={() => setListOpen(true)} title="Chats"><List size={17} /></button>
-          <span className="ai-home-pill">Day {selectedDay} of 84</span>
-          <button
-            className="ai-icon"
-            onClick={toggleResearch}
-            title={prefs.researchMode ? 'Web research: ON — tap to disable' : 'Web research: OFF — tap to enable'}
-            aria-pressed={prefs.researchMode}
-          >
-            <Globe size={17} className={prefs.researchMode ? 'text-green' : ''} />
-          </button>
-        </div>
-
-        <div className="ai-home-center">
-          <FlameLogo className="w-14 h-14" />
-          <h1 className="ai-home-h1">{greeting}, David</h1>
-          <p className="text-muted text-[13px] mt-1">{ASSISTANT_NAME} is here</p>
-          <div className="ai-home-pill2">
-            {GROQ_MODEL.replace('openai/', '')} · {prefs.controlEnabled ? 'control ON' : 'control OFF'} · {prefs.researchMode ? 'web ON' : 'web OFF'}
-          </div>
-          {!hasKey && (
-            <p className="text-amber text-[12.5px] mt-4 max-w-[320px]">
-              No Groq key yet — add it in <b>Settings → Groq AI</b> (free at console.groq.com).
-            </p>
-          )}
-        </div>
-
-        <div className="ai-home-bottom">
-          {composerEl}
-          {recent.length > 0 && (
-            <div className="ai-home-recents">
-              <div className="ai-home-recents-t">Recent chats</div>
-              {recent.map((c) => (
-                <button key={c.id} className="ai-home-row" onClick={() => switchChat(c.id)}>
-                  <span className="truncate flex-1 text-left">{c.title}</span>
-                  <span className="text-[10.5px] font-mono text-muted shrink-0">{hhmm(c.updatedAt)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {drawerEl}
-      </div>
-    );
-  }
+  const drawerEl = <ChatSidebar open={listOpen} onClose={closeSidebar}>
+    <button className="btn btn-primary w-full min-h-11 mb-2" onClick={startNewChat} disabled={busy}><Plus size={17} /> New chat</button>
+    <label className="relative block">
+      <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
+      <input type="search" className="input w-full !pl-9" placeholder="Search chats…" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
+    </label>
+    <div className="ai-sidebar-list">
+      {busy && <p className="px-2 py-1 text-xs text-muted">Wait for the current reply or stop it before switching chats.</p>}
+      {chatGroup('Pinned', true)}
+      {chatGroup('Recent chats', false)}
+      {visibleChats.length === 0 && <p className="p-3 text-sm text-muted">No matching chats.</p>}
+    </div>
+    <details className="ai-sidebar-options" open>
+      <summary className="text-sm font-medium">Chat options</summary>
+      <button className="ai-sidebar-toggle rounded-lg" onClick={toggleResearch} aria-pressed={prefs.researchMode}><span className="flex items-center gap-2"><Globe size={16} /> Web research</span><span className="text-xs text-muted">{prefs.researchMode ? 'On' : 'Off'}</span></button>
+      <button className="ai-sidebar-toggle rounded-lg" onClick={toggleReadAloud} aria-pressed={prefs.readAloud}><span className="flex items-center gap-2"><Volume2 size={16} /> Read aloud</span><span className="text-xs text-muted">{prefs.readAloud ? 'On' : 'Off'}</span></button>
+      <Link to="/settings" onClick={closeSidebar} className="ai-sidebar-toggle rounded-lg">AI control <span className="text-xs text-muted">{prefs.controlEnabled ? 'On' : 'Off'}</span></Link>
+      <p className="px-2 py-2 text-xs text-muted break-words">Day {selectedDay} of 84 · {atts.length ? GROQ_VISION_MODEL : GROQ_MODEL}</p>
+    </details>
+  </ChatSidebar>;
 
   return (
     <div className="ai-page">
-      {/* header */}
-      <div className="ai-head">
-        <button className="c-back" onClick={() => navigate('/')} aria-label="Back"><ChevronLeft size={16} /></button>
-        <button className="ai-icon !p-1.5" onClick={() => setListOpen(true)} title="Chats"><List size={17} /></button>
-        <FlameLogo className="w-6 h-6 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="font-display font-bold text-[15px] leading-tight truncate">
-            {chat.title}
-          </div>
-          <div className="text-[10.5px] font-mono text-muted truncate">
-            {[
-              GROQ_MODEL.replace('openai/', ''),
-              isVision ? 'vision' : '',
-            ].filter(Boolean).join(' · ')}
-          </div>
-        </div>
-        <span
-          className="ai-icon"
-          title={`AI control ${prefs.controlEnabled ? 'ON — from Settings' : 'OFF — from Settings'}`}
-          aria-label={`AI control ${prefs.controlEnabled ? 'on' : 'off'}`}
-        >
-          <Bot size={15} className={prefs.controlEnabled ? 'text-green' : 'text-muted'} />
-        </span>
-        <button
-          className="ai-icon"
-          onClick={toggleResearch}
-          title={prefs.researchMode ? 'Web research: ON — tap to disable' : 'Web research: OFF — tap to enable'}
-          aria-pressed={prefs.researchMode}
-        >
-          <Globe size={17} className={prefs.researchMode ? 'text-green' : ''} />
-        </button>
-        <button className="ai-icon" onClick={toggleReadAloud} title="Read replies aloud">
-          {prefs.readAloud ? <Volume2 size={17} className="text-green" /> : <VolumeX size={17} />}
-        </button>
-        <button className="c-pill" onClick={startNewChat} title="New chat"><Plus size={13} /> New</button>
-      </div>
+      <header className="ai-head">
+        <button className="ai-icon" onClick={() => setListOpen(true)} aria-label="Open chats" aria-haspopup="dialog" aria-expanded={listOpen}><Menu size={22} /></button>
+        <h1 className="min-w-0 flex-1 truncate font-display text-base font-semibold">{isHome ? ASSISTANT_NAME : chat.title}</h1>
+      </header>
 
-      {/* messages */}
-      <div className="ai-scroll" ref={scrollRef} onScroll={onScroll}>
-        {chat.messages.length === 0 && streamText === null && (
+      <div className="ai-transcript">
+      <div className="ai-scroll" ref={scrollRef} onScroll={onScroll} aria-label="Conversation">
+        {isHome && (
           <div className="ai-empty">
             <FlameLogo className="w-12 h-12 mx-auto" />
-            <h2 className="font-display font-bold text-[22px] mt-3">I'm {ASSISTANT_NAME}. How can I help?</h2>
-            <p className="text-[13px] text-muted mt-1 max-w-[380px] mx-auto">
-              I know your day, tasks and money goal — and with control ON I can mark tasks done,
-              log touches, and file your photos to the right Evidence slot.
-            </p>
-            <div className="grid gap-2 mt-5 max-w-[440px] mx-auto w-full">
-              {SUGGESTIONS.map((s) => (
-                <button key={s} className="ai-chip" onClick={() => void send({ text: s })}>{s}</button>
-              ))}
-            </div>
-            {!hasKey && (
-              <p className="text-[12px] text-amber mt-4">
-                No Groq key yet — add it in <b>Settings → Groq AI</b> (free at console.groq.com).
-              </p>
-            )}
+            <h2 className="font-display text-[22px] font-semibold mt-4">How can I help with your sprint?</h2>
+            <p className="text-sm text-muted mt-2">Ask about your tasks, guides, or progress.</p>
+            {!hasKey && <p className="text-sm text-amber mt-4">Add your Groq key in <Link to="/settings" className="underline">Settings → Groq AI</Link> to start chatting.</p>}
           </div>
         )}
 
-        {chat.messages.map((m, i) => (
-          <div key={m.id} className={m.role === 'user' ? 'ai-row-user' : 'ai-row-ai'}>
+        {chat.messages.map((m, i) => {
+          const pending = m.planId ? plansById.get(m.planId) : undefined;
+          return <div key={m.id} className={m.role === 'user' ? 'ai-row-user' : 'ai-row-ai'}>
             {m.role === 'user' ? (
-              <div className="ai-bubble-user">
-                {m.images && m.images.length > 0 && (
-                  <div className="flex gap-1.5 flex-wrap mb-1.5">
-                    {m.images.map((u, j) => (
-                      <img key={j} src={u} alt="attached" className="w-24 h-24 object-cover rounded-lg border border-line" />
-                    ))}
-                  </div>
-                )}
-                {m.text && <span className="whitespace-pre-wrap">{/^APPROVED p\w+$/.test(m.text) ? 'Approved' : m.text}</span>}
-                <div className="ai-meta">
-                  {hhmm(m.ts)}
-                  <button onClick={() => editMsg(m)} title="Edit"><Pencil size={11} /></button>
-                </div>
+              <div className="flex flex-col items-end w-full">
+                <UserChatMessage message={m} time={hhmm(m.ts)} onEdit={() => editMsg(m)} busy={busy} />
+                {!busy && i === chat.messages.length - 1 && <button className="btn" onClick={regenerate}>Retry reply</button>}
               </div>
             ) : (
               <div className="ai-assistant">
@@ -1065,24 +1051,28 @@ export default function AiChat() {
                   </div>
                 )}
                 {m.text && <RenderMd text={m.text} />}
-                {m.planId && loadPlans().some((x) => x.id === m.planId) && (
-                  <div className="flex gap-2 mt-2" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}>
-                    <button className="btn btn-primary" disabled={busy} onClick={() => void send({ text: `APPROVED ${m.planId}` })}>Approve</button>
-                    <button className="btn" disabled={busy} onClick={() => cancelPlan(m.id, m.planId!)}>Cancel</button>
+                {pending ? (
+                  <div className="card mt-3 whitespace-pre-wrap">
+                    <strong>{pending.summary}</strong>
+                    <ul className="list-disc pl-5 mt-1 space-y-1">{pending.steps.map((step, j) => <li key={j}>{step}</li>)}</ul>
+                    <div className="flex gap-2 mt-3">
+                      <button className="btn btn-primary min-h-10" disabled={busy} onClick={() => void approvePlan(m.id, pending.id)}>Approve</button>
+                      <button className="btn min-h-10" disabled={busy} onClick={() => cancelPlan(m.id, pending.id)}>Cancel</button>
+                    </div>
                   </div>
-                )}
+                ) : m.planId ? <p className="text-sm text-muted mt-2">This approval is no longer available. Ask again to review the exact change.</p> : null}
                 {m.text && <ArtifactCards text={m.text} onOpen={setArtifact} />}
                 <div className="ai-meta">
                   {hhmm(m.ts)}
-                  <button onClick={() => copyMsg(m)} title="Copy"><Copy size={11} /></button>
-                  {i === chat.messages.length - 1 && chat.messages[i - 1]?.role === 'user' && (
-                    <button onClick={regenerate} title="Regenerate"><RefreshCw size={11} /></button>
+                  {m.text && <button onClick={() => copyMsg(m)} aria-label="Copy reply" title="Copy reply"><Copy size={13} /></button>}
+                  {!m.planId && !m.chips?.length && i === chat.messages.length - 1 && chat.messages[i - 1]?.role === 'user' && (
+                    <button onClick={regenerate} disabled={busy} aria-label="Regenerate reply" title="Regenerate reply"><RefreshCw size={13} /></button>
                   )}
                 </div>
               </div>
             )}
-          </div>
-        ))}
+          </div>;
+        })}
 
         {streamText !== null && (
           <div className="ai-row-ai">
@@ -1098,9 +1088,10 @@ export default function AiChat() {
           </div>
         )}
 
+      </div>
         {!atBottom && (
-          <button className="ai-jump" onClick={() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(true); }} aria-label="Jump to latest">
-            <ArrowDown size={16} />
+          <button className="ai-jump" onClick={() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(); }} aria-label="Jump to latest" title="Jump to latest">
+            <ArrowDown size={18} />
           </button>
         )}
       </div>
@@ -1112,8 +1103,4 @@ export default function AiChat() {
       {artifact && <ArtifactView artifact={artifact} onClose={() => setArtifact(null)} />}
     </div>
   );
-}
-
-function s(n: number): string {
-  return n === 1 ? '' : 's';
 }

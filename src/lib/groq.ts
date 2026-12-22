@@ -60,7 +60,7 @@ function hasImage(messages: ChatMsg[]): boolean {
 /** One chat completion. Throws an Error with a human message on failure. */
 export async function groqChat(
   messages: ChatMsg[],
-  opts: { json?: boolean; temperature?: number } = {},
+  opts: { json?: boolean; temperature?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
   const key = getGroqKey();
   if (!key) throw new Error('No Groq key yet — add it in Settings → Groq AI.');
@@ -78,6 +78,7 @@ export async function groqChat(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify(body),
+      signal: opts.signal,
     });
 
   let res: Response;
@@ -85,11 +86,14 @@ export async function groqChat(
     try {
       res = await doFetch();
     } catch {
+      opts.signal?.throwIfAborted();
       // transient blip — wait briefly and try once more before giving up
       await new Promise((r) => setTimeout(r, 1200));
+      opts.signal?.throwIfAborted();
       res = await doFetch();
     }
   } catch (e) {
+    opts.signal?.throwIfAborted();
     const cause =
       e instanceof Error && e.cause
         ? String((e.cause as { message?: string; code?: string }).message ?? e.cause)

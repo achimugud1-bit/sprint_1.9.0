@@ -28,7 +28,7 @@ jobs:
         run: "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install 'platforms;android-34' 'build-tools;34.0.0'"
       - name: Install JavaScript dependencies
         run: npm ci --no-audit --no-fund
-      - name: Test app logic and backups
+      - name: Test app logic, backups, keyboard sizing, and approvals
         run: npm test
       - name: Build the web app and sync Android assets
         run: |
@@ -42,10 +42,10 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
-          grep -F "versionCode='16' versionName='1.9.0'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "versionCode='17' versionName='1.9.1'" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: sprint-command-1.9.0-unsigned
+          name: sprint-command-1.9.1-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 3

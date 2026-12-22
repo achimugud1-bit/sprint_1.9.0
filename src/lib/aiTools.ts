@@ -4,14 +4,18 @@
  */
 import { useStore } from '../store/useStore';
 import { DAYS, currentDayNumber, dayByN } from '../data/days';
-import { checkpointAnswer, countsForWeek, tasksForScenario } from './compute';
+import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from './compute';
 import { CHECKPOINTS } from '../data/checkpoints';
 import { taskLines } from './situation';
 import { CHANNELS, MONEY_STATUSES, TOUCH_STATUSES } from '../data/planConstants';
-import { localIso } from './compute';
-import { newId } from './db';
+import { db, enqueue, newId, type GuideRow } from './db';
 import { saveEvidence } from './fileQueue';
 import { guideText } from './guideEdit';
+import { attachTaskIds, splitGuide } from './guideSplit';
+import { isConfigured } from './supabase';
+import { feePctFor, netOf } from './fees';
+import { loadAiPrefs } from './aiPrefs';
+import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from './plans';
 import type { ToolDef } from './groq';
 
 export interface ToolResult {
@@ -22,7 +26,7 @@ export interface ToolResult {
 
 export interface ToolCtx {
   images?: string[]; // data-URL attachments from the latest user message
-  approved?: boolean; // the user typed APPROVED for a high-risk plan
+  approval?: PendingPlan; // exact object returned by a scoped takePlan
   controlEnabled?: boolean;
 }
 
@@ -66,19 +70,21 @@ const num = { type: 'number' };
 const bool = { type: 'boolean' };
 const def = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDef => ({
   type: 'function',
-  function: { name, description, parameters: { type: 'object', properties, required } },
+  function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
 });
 
 export const APP_TOOLS: ToolDef[] = [
-  def('update_touch', 'Edit one outreach entry. Get the id with read_app.', {
+  def('update_touch', 'Edit one outreach entry. Get the id with read_app. Supplying amount requires confirmation.', {
     id: str, reply: bool, hired: bool, received: bool, status: { type: 'string', enum: TOUCH_STATUSES },
-    target: str, observation: str, notes: str, amount: num,
+    target: str, observation: str, notes: str, amount: { type: ['number', 'null'] },
   }, ['id']),
-  def('update_money', 'Edit one job. Changing gross or platform is high risk and needs an approved plan.', {
-    id: str, job: str, status: { type: 'string', enum: MONEY_STATUSES }, deliveredDate: str, receivedDate: str,
+  def('update_money', 'Edit one job. Supplying gross or platform requires confirmation.', {
+    id: str, job: str, status: { type: 'string', enum: MONEY_STATUSES },
+    deliveredDate: { type: ['string', 'null'], description: 'YYYY-MM-DD, or null to clear' },
+    receivedDate: { type: ['string', 'null'], description: 'YYYY-MM-DD, or null to clear' },
     notes: str, gross: num, platform: str,
   }, ['id']),
-  def('delete_entry', 'Delete an outreach entry or a job. High risk: needs an approved plan.', {
+  def('delete_entry', 'Delete one outreach entry or job. Requires confirmation.', {
     kind: { type: 'string', enum: ['outreach', 'money'] }, id: str,
   }, ['kind', 'id']),
   def('save_ritual', 'Save the Sunday ritual answers for a week. Counts are filled from the logs.', {
@@ -169,7 +175,7 @@ export const APP_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'save_guide',
-      description: 'Save a guide. With taskId, only that task changes. Without taskId, the WHOLE day guide is replaced.',
+      description: 'Save a guide. With taskId, only that task changes. Saving the whole day without taskId requires confirmation.',
       parameters: {
         type: 'object',
         properties: {
@@ -194,6 +200,139 @@ export const APP_TOOLS: ToolDef[] = [
     },
   },
 ];
+
+type AppState = ReturnType<typeof useStore.getState>;
+type ScalarArgs = Record<string, JsonScalar>;
+type Rule = (value: JsonScalar) => boolean;
+const has = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+const text: Rule = (v) => typeof v === 'string';
+const nonblank: Rule = (v) => typeof v === 'string' && !!v.trim();
+const number: Rule = (v) => typeof v === 'number';
+const boolean: Rule = (v) => typeof v === 'boolean';
+const enumOf = (values: readonly string[]): Rule => (v) => typeof v === 'string' && values.includes(v);
+const nullableDate: Rule = (v) => {
+  if (v === null) return true;
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const date = new Date(`${v}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === v;
+};
+
+const rules: Record<ApprovalTool, { required: string[]; fields: Record<string, Rule> }> = {
+  delete_entry: { required: ['id', 'kind'], fields: { id: nonblank, kind: enumOf(['outreach', 'money']) } },
+  update_money: { required: ['id'], fields: {
+    id: nonblank, job: nonblank, status: enumOf(MONEY_STATUSES), deliveredDate: nullableDate,
+    receivedDate: nullableDate, notes: text,
+    gross: (v) => typeof v === 'number' && Number.isFinite(netOf(v, 0)),
+    platform: (v) => typeof v === 'string' && !!v.trim() && Number.isFinite(feePctFor(v)),
+  } },
+  update_touch: { required: ['id'], fields: {
+    id: nonblank, reply: boolean, hired: boolean, received: boolean, status: enumOf(TOUCH_STATUSES),
+    target: nonblank, observation: text, notes: text, amount: (v) => v === null || number(v),
+  } },
+  save_guide: { required: ['raw'], fields: {
+    raw: nonblank, taskId: nonblank, dayN: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 84,
+  } },
+};
+
+function validateArgs(name: ApprovalTool, args: Record<string, unknown>): ScalarArgs | null {
+  if (!args || typeof args !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(args))) return null;
+  const { required, fields } = rules[name];
+  if (!required.every((key) => has(args, key))) return null;
+  const entries: [string, JsonScalar][] = [];
+  for (const key of Reflect.ownKeys(args)) {
+    if (typeof key !== 'string' || !has(fields, key)) return null;
+    const property = Object.getOwnPropertyDescriptor(args, key);
+    const value: unknown = property?.value;
+    if (!property?.enumerable || !isJsonScalar(value) || !fields[key](value)) return null;
+    entries.push([key, value]);
+  }
+  if ((name === 'update_money' || name === 'update_touch') && entries.length < 2) return null;
+  return Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** Classify conservatively, even if the target is missing or the call is malformed. */
+export function requiresApproval(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'save_guide') return !nonblank(args && Object.getOwnPropertyDescriptor(args, 'taskId')?.value);
+  return name === 'delete_entry' ||
+    (name === 'update_money' && !!args && (has(args, 'gross') || has(args, 'platform'))) ||
+    (name === 'update_touch' && !!args && has(args, 'amount'));
+}
+
+function displayValue(key: string, value: JsonScalar | undefined): string {
+  if (value === null || value === undefined) return '(not set)';
+  if (typeof value === 'number' && ['amount', 'gross', 'net'].includes(key)) return `$${value}`;
+  return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
+function targetFor(name: ApprovalTool, args: ScalarArgs, st: AppState) {
+  if (name === 'save_guide') {
+    const dayN = Number(args.dayN);
+    const old = st.guides[dayN];
+    return {
+      updatedAt: old?.updatedAt ?? null,
+      snapshot: JSON.stringify([st.settings.scenario, old ?? null]),
+      summary: `${old ? 'Replace' : 'Save'} the whole guide for Day ${dayN}`,
+      steps: [
+        `Current guide:\n${old ? guideText(old.sections, undefined, Infinity) || old.raw : '(none)'}`,
+        `Proposed guide:\n${args.raw}`,
+      ],
+    };
+  }
+
+  const isMoney = name === 'update_money' || (name === 'delete_entry' && args.kind === 'money');
+  const row = isMoney ? st.money.find((r) => r.id === args.id) : st.touches.find((r) => r.id === args.id);
+  if (!row || !Number.isFinite(row.updatedAt)) return null;
+  const before = row as unknown as ScalarArgs;
+  const label = isMoney
+    ? `job ${displayValue('job', before.job)} (${before.platform})`
+    : `outreach to ${displayValue('target', before.target)} (${before.channel}, ${before.date})`;
+  const steps = name === 'delete_entry'
+    ? [`Remove this record (ID ${row.id}; ${isMoney ? 'gross ' + displayValue('gross', before.gross) : 'amount ' + displayValue('amount', before.amount)}).`]
+    : [`Record ID: ${row.id}`, ...Object.entries(args).filter(([key]) => key !== 'id')
+      .map(([key, value]) => `${key}: ${displayValue(key, before[key])} → ${displayValue(key, value)}`)];
+  if (name === 'update_money') {
+    const feePct = typeof args.platform === 'string' ? feePctFor(args.platform) : Number(before.feePct);
+    const net = netOf(Number(args.gross ?? before.gross), feePct);
+    if (feePct !== before.feePct) steps.push(`Fee: ${before.feePct}% → ${feePct}%`);
+    if (net !== before.net) steps.push(`Net: ${displayValue('net', before.net)} → ${displayValue('net', net)}`);
+  }
+  return {
+    updatedAt: row.updatedAt,
+    snapshot: JSON.stringify(row),
+    summary: `${name === 'delete_entry' ? 'Delete' : 'Update'} ${label}`,
+    steps,
+  };
+}
+
+/** Bind one valid tool call to a chat, the exact approved args, and the current target version. */
+export function prepareApproval(name: string, args: Record<string, unknown>, chatId: string): PendingPlan | null {
+  if (typeof chatId !== 'string' || !chatId.trim() || !loadAiPrefs().controlEnabled ||
+      !isApprovalTool(name) || !requiresApproval(name, args)) return null;
+  const checked = validateArgs(name, args);
+  if (!checked) return null;
+  const st = useStore.getState();
+  // A later change to the screen's selected day must not change which guide is written.
+  if (name === 'save_guide' && checked.dayN === undefined) checked.dayN = st.selectedDay;
+  const target = targetFor(name, checked, st);
+  if (!target) return null;
+  const { summary, steps, updatedAt, snapshot } = target;
+  return {
+    id: newPlanId(), chatId, createdAt: Date.now(), summary, steps,
+    operation: { name, args: checked, updatedAt, snapshot },
+  };
+}
+
+/** Approved guide text is parsed locally, never sent to the optional model-based arranger. */
+async function saveApprovedGuide(st: AppState, dayN: number, raw: string): Promise<number> {
+  const tasks = tasksForScenario(dayByN(dayN), st.settings.scenario);
+  const split = splitGuide(raw, tasks.map((task) => task.title));
+  const sections = attachTaskIds(split.sections, tasks.map((task) => task.id));
+  const row: GuideRow = { dayN, title: split.title, raw, sections, updatedAt: Date.now() };
+  await db.guides.put(row);
+  if (isConfigured()) await enqueue('guides', 'upsert', String(dayN), row);
+  useStore.setState((s) => ({ guides: { ...s.guides, [dayN]: row } }));
+  return sections.length;
+}
 
 function fail(detail: string): ToolResult {
   return { label: detail, ok: false, detail };
@@ -249,13 +388,34 @@ function page(rows: string[], offset: number, max = 5000): string {
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolCtx): Promise<ToolResult> {
   const st = useStore.getState();
   const readOnly = name === 'read_app' || name === 'read_guide';
-  if (!readOnly && ctx.controlEnabled === false) return fail('App control is off. Turn it on in Settings.');
-  const needsApproval = (): ToolResult => ({
-    label: 'Needs your approval first. Nothing was changed.',
-    ok: false,
-    detail: 'High risk: call propose_action and wait for APPROVED. Nothing was changed.',
-  });
+  const approval = ctx.approval;
+  const taken = approval ? consumePlanApproval(approval) : false;
+  if (!readOnly && (ctx.controlEnabled === false || !loadAiPrefs().controlEnabled)) {
+    return fail('App control is off. Turn it on in Settings.');
+  }
   try {
+    const sensitive = requiresApproval(name, args);
+    if (isApprovalTool(name)) {
+      const checked = validateArgs(name, args);
+      if (!checked) return fail(`Invalid arguments for ${name}. Nothing was changed.`);
+      args = checked;
+      if (approval) {
+        const op = approval.operation;
+        if (!taken || !sensitive || !op || op.name !== name ||
+            Object.keys(checked).length !== Object.keys(op.args).length ||
+            !Object.entries(checked).every(([key, value]) => has(op.args, key) && op.args[key] === value)) {
+          return fail('This call does not match an active approval. Nothing was changed.');
+        }
+        const live = targetFor(name, checked, st);
+        if (!live || live.updatedAt !== op.updatedAt || live.snapshot !== op.snapshot) {
+          return fail('The record changed or was removed. Request a new approval. Nothing was changed.');
+        }
+      } else if (sensitive) {
+        return fail('Needs your approval first. Nothing was changed.');
+      }
+    } else if (approval) {
+      return fail('This call does not match an active approval. Nothing was changed.');
+    }
     switch (name) {
       case 'read_app': {
         const area = String(args.area ?? '');
@@ -282,33 +442,19 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 
       case 'update_touch':
       case 'update_money': {
-        const id = String(args.id ?? '');
+        const { id, ...patch } = args as ScalarArgs & { id: string };
         const isMoney = name === 'update_money';
         const old = isMoney ? st.money.find((r) => r.id === id) : st.touches.find((r) => r.id === id);
         if (!old) return fail(`No entry with id "${id}"`);
-        const allowed = isMoney
-          ? ['job', 'status', 'deliveredDate', 'receivedDate', 'notes', 'gross', 'platform']
-          : ['reply', 'hired', 'received', 'status', 'target', 'observation', 'notes', 'amount'];
-        const patch: Record<string, unknown> = {};
-        for (const key of allowed) if (args[key] !== undefined) patch[key] = args[key];
-        if (!Object.keys(patch).length) return fail('Nothing to change');
-        for (const key of ['gross', 'amount']) {
-          if (patch[key] !== undefined && !Number.isFinite(patch[key])) return fail(`${key} must be a number`);
-        }
-        const list = isMoney ? MONEY_STATUSES : TOUCH_STATUSES;
-        if (patch.status !== undefined && !list.includes(String(patch.status))) return fail('Unknown status');
-        const before = old as unknown as Record<string, unknown>;
-        const moneyChange = ['gross', 'platform', 'amount'].some((k) => patch[k] !== undefined && patch[k] !== before[k] && before[k] !== null);
-        if (moneyChange && !ctx.approved) return needsApproval();
         if (isMoney) await st.updateMoney(id, patch);
         else await st.updateTouch(id, patch);
-        const changes = Object.entries(patch).map(([k, v]) => `${k}: ${String(before[k])} → ${String(v)}`).join(', ');
+        const before = old as unknown as ScalarArgs;
+        const changes = Object.entries(patch).map(([k, v]) => `${k}: ${displayValue(k, before[k])} → ${displayValue(k, v)}`).join(', ');
         return { label: `Updated · ${changes}`, ok: true, detail: changes };
       }
 
       case 'delete_entry': {
-        if (!ctx.approved) return needsApproval();
-        const id = String(args.id ?? '');
+        const id = String(args.id);
         if (args.kind === 'money') {
           const row = st.money.find((r) => r.id === id);
           if (!row) return fail('No such job');
@@ -468,14 +614,15 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       }
 
       case 'save_guide': {
-        const dayN = Number(args.dayN) || st.selectedDay;
-        const raw = String(args.raw ?? '');
-        if (!raw.trim()) return fail('save_guide needs the guide text');
-        if (typeof args.taskId === 'string' && args.taskId) {
+        const dayN = Number(args.dayN ?? st.selectedDay);
+        const raw = String(args.raw);
+        if (typeof args.taskId === 'string') {
           await st.saveTaskGuide(dayN, args.taskId, raw);
           return { label: `Guide saved · ${args.taskId}`, ok: true, detail: `Day ${dayN}` };
         }
-        const sections = await st.saveGuide(dayN, raw);
+        // Whole-day saves must use the explicit day bound to a validated approval.
+        if (!approval || typeof args.dayN !== 'number') return fail('The approval needs a specific guide day.');
+        const sections = await saveApprovedGuide(st, dayN, raw);
         return { label: `Guide saved · Day ${dayN} (${sections} sections)`, ok: true, detail: `Day ${dayN}` };
       }
 

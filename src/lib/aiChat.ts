@@ -14,6 +14,7 @@ export interface AiMsg {
   role: 'user' | 'assistant';
   text: string;
   images?: string[]; // data-URLs — memory only, stripped on persist
+  hadImages?: boolean; // Retain the fact of attachment so a retry doesn't silently omit it.
   ts: number;
   planId?: string; // a high-risk plan waiting for Approve or Cancel
   chips?: AiToolChip[]; // app-control actions executed for this reply
@@ -77,7 +78,7 @@ export function stripForPersist(store: AiStore): AiStore {
     activeId: store.activeId,
     chats: store.chats.slice(0, MAX_CHATS).map((c) => ({
       ...c,
-      messages: c.messages.slice(-MAX_MSGS).map(({ images, ...rest }) => rest),
+      messages: c.messages.slice(-MAX_MSGS).map(stripMessageImages),
     })),
   };
 }
@@ -136,8 +137,21 @@ export function activeChat(store: AiStore): AiChat {
 export function stripChatForSync(chat: AiChat): AiChat {
   return {
     ...chat,
-    messages: chat.messages.slice(-MAX_MSGS).map(({ images, ...rest }) => rest),
+    messages: chat.messages.slice(-MAX_MSGS).map(stripMessageImages),
   };
+}
+
+function stripMessageImages({ images, ...message }: AiMsg): AiMsg {
+  return images?.length ? { ...message, hadImages: true } : message;
+}
+
+export function hasChatContent(text: string, images: number, documents: number): boolean {
+  return Boolean(text.trim()) || images > 0 || documents > 0;
+}
+
+export function sameTranscript(current: AiMsg[] | undefined, expected: AiMsg[]): boolean {
+  return !!current && current.length === expected.length
+    && current.every((m, i) => m.id === expected[i].id && m.text === expected[i].text);
 }
 
 /** Notify listeners (the AI screen) that localStorage changed remotely. */
