@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
+import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
@@ -8,7 +9,12 @@ const MAX_BODY_BYTES = 16_000;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_ELEMENTS = 80;
 const MAX_PAGE_CHARS = 12_000;
-const sessionsEndpoint = 'https://api.browserbase.com/v1/sessions';
+const hyperApi = 'https://api.hyperbrowser.ai';
+const sessionEndpoint = `${hyperApi}/api/session`;
+
+function hyperHeaders(extra = {}) {
+  return { 'x-api-key': process.env.HYPERBROWSER_API_KEY, ...extra };
+}
 
 function send(res, status, value, origin) {
   const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
@@ -22,11 +28,11 @@ function send(res, status, value, origin) {
   res.end(status === 204 ? '' : JSON.stringify(value));
 }
 
-async function bodyJson(req) {
+async function bodyJson(req, maxBytes = MAX_BODY_BYTES) {
   let body = '';
   for await (const chunk of req) {
     body += chunk;
-    if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw Object.assign(new Error('Request is too large.'), { status: 413 });
+    if (Buffer.byteLength(body) > maxBytes) throw Object.assign(new Error('Request is too large.'), { status: 413 });
   }
   if (!body) return {};
   try { return JSON.parse(body); } catch { throw Object.assign(new Error('Request JSON is invalid.'), { status: 400 }); }
@@ -69,6 +75,68 @@ async function browserPage(state) {
   return pages.at(-1) ?? state.context.newPage();
 }
 
+async function configureDownloads(state, page) {
+  const cdp = await state.context.newCDPSession(page);
+  try {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp/downloads', eventsEnabled: true });
+  } finally { await cdp.detach().catch(() => {}); }
+}
+
+async function uploadWorkspaceFile(state, payload) {
+  const file = decodeWorkspaceUpload(payload);
+  const page = await browserPage(state);
+  const fileInputs = await page.locator('input[type="file"]').count();
+  if (file.inputIndex >= fileInputs) throw new Error('That file input is no longer on the page. Inspect the page and try again.');
+
+  const form = new FormData();
+  form.append('file', new Blob([file.bytes], { type: file.mimeType }), file.name);
+  const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(state.id)}/uploads`, {
+    method: 'POST', headers: hyperHeaders(), body: form, signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) throw new Error('The file could not be transferred to the hosted browser. Check Hyperbrowser upload limits and try again.');
+  const uploaded = await response.json().catch(() => ({}));
+  const remoteFilePath = typeof uploaded.filePath === 'string' ? uploaded.filePath : `/tmp/uploads/${file.name}`;
+
+  const cdp = await state.context.newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument');
+    const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'input[type="file"]' });
+    const nodeId = nodeIds[file.inputIndex];
+    if (!nodeId) throw new Error('The file input changed before the upload could be attached.');
+    await cdp.send('DOM.setFileInputFiles', { files: [remoteFilePath], nodeId });
+  } finally { await cdp.detach().catch(() => {}); }
+  return { page: await inspectPage(page), fileName: file.name };
+}
+
+async function listDownloads(sessionId) {
+  const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(sessionId)}/downloads-url`, {
+    headers: hyperHeaders(), signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) throw new Error('Could not check files downloaded in this browser session.');
+  const result = await response.json();
+  if (result.status !== 'completed' || typeof result.downloadsUrl !== 'string') {
+    return { status: result.status ?? 'pending', downloads: [] };
+  }
+  return { status: 'completed', downloads: [{
+    id: 'downloads-zip', filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', size: 0, tooLarge: false,
+  }] };
+}
+
+async function getDownload(sessionId, downloadId) {
+  if (downloadId !== 'downloads-zip') throw Object.assign(new Error('That download is not part of this browser session.'), { status: 404 });
+  const status = await fetch(`${sessionEndpoint}/${encodeURIComponent(sessionId)}/downloads-url`, {
+    headers: hyperHeaders(), signal: AbortSignal.timeout(12_000),
+  });
+  if (!status.ok) throw new Error('Could not retrieve the downloaded archive.');
+  const result = await status.json();
+  if (result.status !== 'completed' || typeof result.downloadsUrl !== 'string') throw new Error('The download archive is not ready yet. Try again shortly.');
+  const archive = await fetch(result.downloadsUrl, { signal: AbortSignal.timeout(30_000) });
+  if (!archive.ok) throw new Error('Could not download the browser archive.');
+  const bytes = Buffer.from(await archive.arrayBuffer());
+  if (bytes.length > MAX_BROWSER_TRANSFER_BYTES) throw new Error('The download archive exceeds the 25 MB workspace limit.');
+  return { filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', base64: bytes.toString('base64') };
+}
+
 async function inspectPage(page) {
   const elements = await page.locator('a,button,input,textarea,select,[role="button"],[contenteditable="true"]').evaluateAll((nodes, limit) => nodes.slice(0, limit).map((el, index) => {
     const tag = el.tagName.toLowerCase();
@@ -88,42 +156,38 @@ async function createSession(userId) {
   const previousStart = lastSessionStart.get(userId) ?? 0;
   if (Date.now() - previousStart < 5000) throw Object.assign(new Error('Wait a few seconds before starting another browser session.'), { status: 429 });
   for (const [id, state] of sessions) if (state.userId === userId) await endSession(id, state);
-  const created = await fetch(sessionsEndpoint, {
+  const created = await fetch(sessionEndpoint, {
     method: 'POST',
-    headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY, 'content-type': 'application/json' },
+    headers: hyperHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({
-      timeout: 1800,
-      keepAlive: false,
-      browserSettings: { viewport: { width: 1440, height: 900 }, blockAds: true },
+      timeoutMinutes: 30,
+      saveDownloads: true,
+      viewOnlyLiveView: false,
+      adblock: true,
+      screen: { width: 1440, height: 900 },
     }),
     signal: AbortSignal.timeout(20_000),
   });
-  if (!created.ok) throw new Error('Could not start the hosted browser. Check Browserbase service setup and usage limits.');
+  if (!created.ok) throw new Error('Could not start the hosted browser. Check Hyperbrowser service setup and usage limits.');
   const session = await created.json();
-  if (!session.id || !session.connectUrl) throw new Error('The hosted browser returned an incomplete session.');
+  if (!session.id || !session.wsEndpoint || !session.liveUrl) throw new Error('The hosted browser returned an incomplete session.');
   lastSessionStart.set(userId, Date.now());
   let state;
   try {
     const { chromium } = await import('playwright-core');
-    const browser = await chromium.connectOverCDP(session.connectUrl, { timeout: 20_000 });
+    const keepAliveUrl = `${session.wsEndpoint}${session.wsEndpoint.includes('?') ? '&' : '?'}keepAlive=true`;
+    const browser = await chromium.connectOverCDP(keepAliveUrl, { timeout: 20_000 });
     const context = browser.contexts()[0];
     if (!context) throw new Error('The hosted browser is not ready yet.');
     state = { id: session.id, userId, browser, context };
     sessions.set(session.id, state);
-    const [live, page] = await Promise.all([
-      fetch(`${sessionsEndpoint}/${encodeURIComponent(session.id)}/debug`, {
-        headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY }, signal: AbortSignal.timeout(8000),
-      }).then(async (res) => {
-        if (!res.ok) throw new Error('Could not get the live browser view.');
-        return res.json();
-      }),
-      browserPage(state),
-    ]);
-    return { sessionId: session.id, liveViewUrl: live.debuggerFullscreenUrl, page: await inspectPage(page) };
+    const page = await browserPage(state);
+    await configureDownloads(state, page);
+    return { sessionId: session.id, liveViewUrl: session.liveUrl, page: await inspectPage(page) };
   } catch (error) {
     if (state) await endSession(session.id, state);
-    else await fetch(`${sessionsEndpoint}/${encodeURIComponent(session.id)}`, {
-      method: 'DELETE', headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY },
+    else await fetch(`${sessionEndpoint}/${encodeURIComponent(session.id)}/stop`, {
+      method: 'PUT', headers: hyperHeaders(),
     }).catch(() => {});
     if (error?.message?.includes('playwright-core')) throw new Error('Browser service dependency is missing. Redeploy browser-service dependencies.');
     throw error;
@@ -134,8 +198,8 @@ async function endSession(id, state = sessions.get(id)) {
   if (!state) return;
   sessions.delete(id);
   try { await state.browser.close(); } catch { /* session may already have ended */ }
-  await fetch(`${sessionsEndpoint}/${encodeURIComponent(id)}`, {
-    method: 'DELETE', headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY }, signal: AbortSignal.timeout(8000),
+  await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+    method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
   }).catch(() => {});
 }
 
@@ -182,14 +246,30 @@ export function createBrowserService() {
     const corsOrigin = allowedOrigin(origin);
     if (req.method === 'OPTIONS') return send(res, corsOrigin ? 204 : 403, {}, corsOrigin);
     if (req.url === '/health' && req.method === 'GET') return send(res, 200, { ok: true });
-    if (!corsOrigin) return send(res, 403, { error: 'Origin not allowed.' });
-    if (!process.env.BROWSERBASE_API_KEY) return send(res, 503, { error: 'Browser service is not configured.' }, corsOrigin);
+    if (!corsOrigin) return send(res, 403, { error: 'Origin not allowed.' }, corsOrigin);
+    if (!process.env.HYPERBROWSER_API_KEY) return send(res, 503, { error: 'Browser service is not configured.' }, corsOrigin);
     try {
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'POST' && url.pathname === '/api/browser/sessions') {
         const identity = await authenticate(req);
         const session = await createSession(identity.userId);
         return send(res, 201, session, corsOrigin);
+      }
+      const uploadMatch = url.pathname.match(/^\/api\/browser\/sessions\/([a-zA-Z0-9_-]+)\/upload$/);
+      if (req.method === 'POST' && uploadMatch) {
+        const identity = await authenticate(req);
+        const state = sessions.get(uploadMatch[1]);
+        if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found.' }, corsOrigin);
+        const uploaded = await uploadWorkspaceFile(state, await bodyJson(req, MAX_UPLOAD_BODY_BYTES));
+        return send(res, 200, uploaded, corsOrigin);
+      }
+      const downloadsMatch = url.pathname.match(/^\/api\/browser\/sessions\/([a-zA-Z0-9_-]+)\/downloads(?:\/([a-zA-Z0-9_-]+))?$/);
+      if (req.method === 'GET' && downloadsMatch) {
+        const identity = await authenticate(req);
+        const state = sessions.get(downloadsMatch[1]);
+        if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found.' }, corsOrigin);
+        if (!downloadsMatch[2]) return send(res, 200, await listDownloads(state.id), corsOrigin);
+        return send(res, 200, await getDownload(state.id, downloadsMatch[2]), corsOrigin);
       }
       const match = url.pathname.match(/^\/api\/browser\/sessions\/([a-zA-Z0-9_-]+)(?:\/(action))?$/);
       if (!match) return send(res, 404, { error: 'Not found.' }, corsOrigin);
@@ -198,16 +278,13 @@ export function createBrowserService() {
       const state = sessions.get(id);
       if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found. Start a new one.' }, corsOrigin);
       if (req.method === 'GET' && !match[2]) {
-        const [live, page] = await Promise.all([
-          fetch(`${sessionsEndpoint}/${encodeURIComponent(id)}/debug`, {
-            headers: { 'x-bb-api-key': process.env.BROWSERBASE_API_KEY }, signal: AbortSignal.timeout(8000),
-          }).then(async (response) => {
-            if (!response.ok) throw new Error('Could not get the live browser view.');
-            return response.json();
-          }),
-          browserPage(state),
-        ]);
-        return send(res, 200, { sessionId: id, liveViewUrl: live.debuggerFullscreenUrl, page: await inspectPage(page) }, corsOrigin);
+        const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}?liveViewTtlSeconds=86400`, {
+          headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error('Could not get the live browser view.');
+        const live = await response.json();
+        if (live.status !== 'active' || typeof live.liveUrl !== 'string') throw new Error('The browser session is no longer active. Start a new one.');
+        return send(res, 200, { sessionId: id, liveViewUrl: live.liveUrl, page: await inspectPage(await browserPage(state)) }, corsOrigin);
       }
       if (req.method === 'DELETE' && !match[2]) {
         await endSession(id, state);

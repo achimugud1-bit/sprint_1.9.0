@@ -32,7 +32,7 @@ const { outputFiles } = await build({
 });
 const {
   addPlan, loadPlans, takePlan, prepareApproval, requiresApproval, executeTool, saveAiPrefs,
-  DEFAULT_AI_PREFS, buildSystemPrompt, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
+  DEFAULT_AI_PREFS, buildSystemPrompt, CLASSIFIER_PROMPT, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
 
 const outreach = { id: 't1', target: 'Private contact', channel: 'Email', date: '2026-12-01', notes: '', amount: null, updatedAt: 11 };
@@ -245,4 +245,10 @@ test('the prompt only offers browser use for an active session and keeps sensiti
   assert.match(buildSystemPrompt({ browserAvailable: true }), /visible hosted browser is open/);
   assert.match(buildSystemPrompt({ browserAvailable: true }), /Do not enter credentials, upload files, submit forms/);
   assert.match(buildSystemPrompt({ browserAvailable: false }), /hosted browser is not open/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /answer yes/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /use the browser tools/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /origin the user explicitly allowed/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: false }), /enable AI control/);
+  assert.match(CLASSIFIER_PROMPT, /operate the active hosted browser/);
+  assert.match(CLASSIFIER_PROMPT, /yes, build it for me/);
 });

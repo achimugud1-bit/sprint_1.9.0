@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Copy, FolderOpen, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
@@ -103,7 +103,19 @@ export default function AiChat() {
   const [artifact, setArtifact] = useState<Artifact | null>(null);
   const [listening, setListening] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceFullView, setWorkspaceFullView] = useState(false);
   const [browserSession, setBrowserSession] = useState<BrowserSession | null>(null);
+  const [chatColumnPercent, setChatColumnPercent] = useState(() => {
+    const saved = Number(localStorage.getItem('sc.aiWorkspace.chatPercent'));
+    return Number.isFinite(saved) && saved >= 25 && saved <= 55 ? saved : 35;
+  });
+  const workspaceDrag = useRef<{ x: number; percent: number; width: number } | null>(null);
+
+  const setChatColumn = (percent: number) => {
+    const value = Math.max(25, Math.min(55, percent));
+    setChatColumnPercent(value);
+    try { localStorage.setItem('sc.aiWorkspace.chatPercent', String(value)); } catch { /* keep the in-memory layout */ }
+  };
   const inputRef = useRef('');
   const drafts = useRef(new Map<string, { text: string; images: string[]; docs: typeof docs; editId: string | null }>());
 
@@ -373,6 +385,7 @@ export default function AiChat() {
           readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
           webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
           browserAvailable: browserEnabled,
+          browserActionsAvailable: browserEnabled && canWrite,
         }) },
         ...conversation,
       ];
@@ -1085,7 +1098,8 @@ export default function AiChat() {
   </ChatSidebar>;
 
   return (
-    <div className={`ai-page${workspaceOpen ? ' ai-workspace-open' : ''}`}>
+    <div className={`ai-page${workspaceOpen ? ' ai-workspace-open' : ''}${workspaceFullView ? ' ai-browser-full' : ''}`}
+      style={{ '--ai-chat-width': `${chatColumnPercent}%` } as CSSProperties}>
       <header className="ai-head">
         <button className="ai-icon" onClick={() => setListOpen(true)} aria-label="Open chats" aria-haspopup="dialog" aria-expanded={listOpen}><Menu size={22} /></button>
         <h1 className="min-w-0 flex-1 truncate font-display text-base font-semibold">{isHome ? ASSISTANT_NAME : chat.title}</h1>
@@ -1172,8 +1186,32 @@ export default function AiChat() {
       {composerEl}
       </div>
 
+      {workspaceOpen && !Capacitor.isNativePlatform() && <div
+        className="ai-resize-divider ai-chat-resize"
+        role="separator" aria-label="Resize chat and workspace" aria-orientation="vertical"
+        aria-valuemin={25} aria-valuemax={55} aria-valuenow={Math.round(chatColumnPercent)}
+        aria-valuetext={`${Math.round(chatColumnPercent)} percent for chat`} tabIndex={0}
+        onPointerDown={(event) => {
+          const width = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 0;
+          workspaceDrag.current = { x: event.clientX, percent: chatColumnPercent, width };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const drag = workspaceDrag.current;
+          if (drag && drag.width) setChatColumn(drag.percent + (event.clientX - drag.x) / drag.width * 100);
+        }}
+        onPointerUp={() => { workspaceDrag.current = null; }}
+        onPointerCancel={() => { workspaceDrag.current = null; }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          setChatColumn(chatColumnPercent + (event.key === 'ArrowLeft' ? -5 : 5));
+        }}
+      />}
+
       {workspaceOpen && !Capacitor.isNativePlatform() && <AiWorkspace session={browserSession} onSession={setBrowserSession}
-        onAttach={(file) => pickFiles([file])} onClose={() => setWorkspaceOpen(false)} />}
+        fullView={workspaceFullView} onToggleFullView={() => setWorkspaceFullView((value) => !value)}
+        onAttach={(file) => pickFiles([file])} onClose={() => { setWorkspaceOpen(false); setWorkspaceFullView(false); }} />}
 
       {drawerEl}
 

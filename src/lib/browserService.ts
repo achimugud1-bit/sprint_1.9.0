@@ -1,4 +1,5 @@
 import { getBrowserServiceCredential } from './supabase';
+import { browserOrigin, isBrowserSiteTrusted, recordBrowserActivity, type BrowserActionName } from './browserPreferences';
 
 export interface BrowserPageState {
   url: string;
@@ -11,6 +12,14 @@ export interface BrowserSession {
   sessionId: string;
   liveViewUrl: string;
   page: BrowserPageState;
+}
+
+export interface BrowserDownload {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  tooLarge: boolean;
 }
 
 export type BrowserAction =
@@ -99,12 +108,73 @@ export async function runBrowserAction(sessionId: string, action: BrowserAction)
   return result;
 }
 
+function fileBase64(file: File): Promise<string> {
+  return file.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const blockSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += blockSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + blockSize, bytes.length)));
+    }
+    return btoa(binary);
+  });
+}
+
+export async function uploadWorkspaceFileToBrowser(sessionId: string, file: File, inputIndex: number): Promise<BrowserPageState> {
+  const base64 = await fileBase64(file);
+  const { result } = await request<{ page: BrowserPageState }>(`/api/browser/sessions/${encodeURIComponent(sessionId)}/upload`, {
+    method: 'POST', body: JSON.stringify({ name: file.name, mimeType: file.type, base64, inputIndex }),
+  });
+  return result.page;
+}
+
+export async function listBrowserDownloads(sessionId: string): Promise<BrowserDownload[]> {
+  const { result } = await request<{ downloads: BrowserDownload[] }>(
+    `/api/browser/sessions/${encodeURIComponent(sessionId)}/downloads`,
+  );
+  return result.downloads;
+}
+
+export async function getBrowserDownload(sessionId: string, downloadId: string): Promise<File> {
+  const { result } = await request<{ filename: string; mimeType: string; base64: string }>(
+    `/api/browser/sessions/${encodeURIComponent(sessionId)}/downloads/${encodeURIComponent(downloadId)}`,
+  );
+  const decoded = atob(result.base64);
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index);
+  return new File([bytes], result.filename, { type: result.mimeType || 'application/octet-stream' });
+}
+
 export async function runActiveBrowserAction(action: BrowserAction): Promise<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }> {
   const sessionId = await activeBrowserSessionId();
   if (!sessionId) throw new Error('Start a browser session in the workspace before asking Thiã to browse.');
-  const result = await runBrowserAction(sessionId, action);
-  if (result.page) window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId, page: result.page } }));
-  return result;
+  let page: BrowserPageState | undefined;
+  try {
+    if (action.action === 'click' || action.action === 'type') {
+      const inspected = await runBrowserAction(sessionId, { action: 'inspect' });
+      page = inspected.page;
+      const origin = page ? browserOrigin(page.url) : null;
+      if (!origin || !isBrowserSiteTrusted(origin)) {
+        if (page) window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId, page } }));
+        recordBrowserActivity({ sessionId, action: action.action, site: origin ?? '', result: 'needs-you' });
+        return { needsHuman: true, reason: `Allow Thiã to use ordinary controls on ${origin ?? 'this site'} in the workspace before it can continue. Sensitive actions still require you.` };
+      }
+    }
+    const result = await runBrowserAction(sessionId, action);
+    page = result.page ?? page;
+    if (page) window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId, page } }));
+    recordBrowserActivity({
+      sessionId, action: action.action as BrowserActionName,
+      site: page ? browserOrigin(page.url) ?? '' : '', result: result.needsHuman ? 'needs-you' : 'done',
+    });
+    return result;
+  } catch (error) {
+    recordBrowserActivity({
+      sessionId, action: action.action as BrowserActionName,
+      site: page ? browserOrigin(page.url) ?? '' : '', result: 'failed',
+    });
+    throw error;
+  }
 }
 
 export async function stopBrowserSession(sessionId: string): Promise<void> {

@@ -19,8 +19,8 @@
 .ai-workspace-head { justify-content: space-between; }
 .ai-workspace-head h2 { font-size: 14px; font-weight: 650; }
 .ai-workspace-head p { color: var(--muted); font-size: 11px; }
-.ai-workspace-body { display: grid; grid-template-columns: minmax(190px, 0.32fr) minmax(0, 0.68fr); flex: 1; min-height: 0; }
-.ai-workspace-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.ai-workspace-body { display: grid; grid-template-columns: minmax(120px, var(--ai-files-width, 25%)) 8px minmax(0, 1fr); flex: 1; min-height: 0; }
+.ai-workspace-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ai-workspace-section-head h3 { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; }
 .ai-workspace-section-head h3 span { color: var(--muted); font: 11px "IBM Plex Mono", monospace; margin-left: 4px; }
 .ai-workspace-file-list { overflow: auto; min-height: 0; }
@@ -38,6 +38,10 @@
 .ai-workspace-preview pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; font: 10px/1.5 "IBM Plex Mono", monospace; }
 .ai-workspace-browser { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--ink); }
 .ai-workspace-browser-head { justify-content: space-between; background: var(--surface); }
+.ai-workspace-browser-actions { display: flex; align-items: center; gap: 5px; }
+.ai-workspace-body[data-files-collapsed] { grid-template-columns: 0 0 minmax(0, 1fr); }
+.ai-workspace-body[data-files-collapsed] > .ai-workspace-files,
+.ai-workspace-body[data-files-collapsed] > .ai-files-resize { display: none; }
 .ai-workspace-browser-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
 .ai-workspace-browser-title span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ai-workspace-address { display: flex; gap: 4px; align-items: center; min-height: 42px; padding: 4px 8px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
@@ -45,6 +49,28 @@
 .ai-workspace-live { flex: 1; width: 100%; min-height: 220px; border: 0; background: #fff; }
 .ai-workspace-page-info { display: flex; justify-content: space-between; gap: 8px; padding: 6px 9px; color: var(--muted); background: var(--surface); font: 10px "IBM Plex Mono", monospace; }
 .ai-workspace-page-info strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.ai-workspace-site-permission { padding: 5px 9px; color: var(--muted); background: var(--surface); font-size: 10px; overflow-wrap: anywhere; }
+.ai-workspace-upload, .ai-workspace-downloads { padding: 8px 10px; border-top: 1px solid var(--line); background: var(--surface); }
+.ai-workspace-upload > label, .ai-workspace-downloads h3 { display: block; margin-bottom: 5px; font-size: 11px; font-weight: 600; }
+.ai-workspace-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
+.ai-workspace-upload-row select { min-width: 130px; max-width: 220px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); color: var(--cream); font-size: 11px; }
+.ai-workspace-upload small { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
+.ai-workspace-downloads ul { display: grid; gap: 5px; max-height: 150px; overflow: auto; }
+.ai-workspace-downloads li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.ai-workspace-downloads li > span { display: grid; min-width: 0; }
+.ai-workspace-downloads li strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; }
+.ai-workspace-downloads li small, .ai-workspace-downloads > p { color: var(--muted); font-size: 10px; }
+.ai-workspace-downloads .ai-workspace-section-head { min-height: 28px; padding: 0; border: 0; }
+.ai-workspace-downloads .ai-workspace-section-head h3 { margin: 0; }
+.ai-workspace-activity { border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 10px; }
+.ai-workspace-activity summary { min-height: 30px; padding: 7px 9px; cursor: pointer; font-weight: 600; }
+.ai-workspace-activity > p { padding: 0 9px 6px; }
+.ai-workspace-activity ol { display: grid; gap: 4px; max-height: 125px; overflow: auto; padding: 0 9px 8px; }
+.ai-workspace-activity li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.ai-workspace-activity li strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ai-workspace-activity li small { grid-column: 1 / -1; }
+.ai-workspace-activity li[data-result="needs-you"] small { color: var(--amber); }
+.ai-workspace-activity li[data-result="failed"] small { color: var(--danger); }
 .ai-workspace-browser-empty { display: grid; align-content: center; justify-items: center; gap: 9px; flex: 1; min-height: 220px; padding: 24px; text-align: center; color: var(--muted); }
 .ai-workspace-browser-empty h3 { color: var(--cream); font: 600 16px "Fraunces", serif; }
 .ai-workspace-browser-empty p { max-width: 34ch; font-size: 12px; }
@@ -53,20 +79,31 @@
 .ai-chat-stack { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .ai-chat-stack > .ai-transcript { flex: 1; min-height: 0; }
 .ai-chat-stack > .ai-composer { flex: none; }
-.ai-page.ai-workspace-open { display: grid; grid-template-columns: minmax(320px, 0.8fr) minmax(560px, 1.2fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
+.ai-resize-divider { position: relative; z-index: 2; min-width: 8px; background: transparent; touch-action: none; cursor: col-resize; outline: none; }
+.ai-resize-divider::after { content: ''; position: absolute; inset-block: 0; left: 3px; width: 2px; background: var(--line); transition: background-color 120ms ease, width 120ms ease; }
+.ai-resize-divider:hover::after, .ai-resize-divider:focus-visible::after, .ai-resize-divider:active::after { left: 2px; width: 4px; background: var(--green-deep); }
+.ai-page.ai-workspace-open { display: grid; grid-template-columns: minmax(280px, var(--ai-chat-width, 35%)) 8px minmax(480px, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 0; }
 .ai-page.ai-workspace-open > .ai-head { grid-column: 1 / -1; }
 .ai-page.ai-workspace-open > .ai-chat-stack { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .ai-page.ai-workspace-open > .ai-chat-stack > .ai-transcript { flex: 1; min-height: 0; }
 .ai-page.ai-workspace-open > .ai-chat-stack > .ai-composer { flex: none; }
+.ai-page.ai-workspace-open > .ai-chat-resize { grid-column: 2; grid-row: 2; }
+.ai-page.ai-workspace-open > .ai-workspace { grid-column: 3; grid-row: 2; }
+.ai-page.ai-workspace-open.ai-browser-full { grid-template-columns: minmax(0, 1fr); }
+.ai-page.ai-workspace-open.ai-browser-full > .ai-head { grid-column: 1; }
+.ai-page.ai-workspace-open.ai-browser-full > .ai-chat-stack,
+.ai-page.ai-workspace-open.ai-browser-full > .ai-chat-resize { display: none; }
+.ai-page.ai-workspace-open.ai-browser-full > .ai-workspace { grid-column: 1; grid-row: 2; }
 .main-bleed:has(.ai-page.ai-workspace-open) { max-width: none; width: 100%; margin: 0; padding: 10px; }
 @media (max-width: 1023.98px) {
   .ai-page.ai-workspace-open { display: flex; gap: 0; }
   .ai-page.ai-workspace-open > .ai-chat-stack { display: none; }
+  .ai-page.ai-workspace-open > .ai-chat-resize { display: none; }
   .ai-page.ai-workspace-open > .ai-workspace { flex: 1; }
-  .ai-workspace-body { grid-template-columns: minmax(120px, 0.34fr) minmax(0, 0.66fr); }
+  .ai-workspace-body { grid-template-columns: minmax(94px, var(--ai-files-width, 25%)) 8px minmax(0, 1fr); }
 }
 @media (max-width: 520px) {
-  .ai-workspace-body { grid-template-columns: minmax(94px, 0.31fr) minmax(0, 0.69fr); }
+  .ai-workspace-body { grid-template-columns: minmax(82px, var(--ai-files-width, 25%)) 8px minmax(0, 1fr); }
   .ai-workspace-file { padding-left: 5px; }
   .ai-workspace-file > button:first-child { gap: 4px; }
   .ai-workspace-file > button:first-child > svg { width: 13px; }
