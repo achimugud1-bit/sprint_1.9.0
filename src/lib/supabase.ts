@@ -264,6 +264,26 @@ export async function getCloudSyncContext(): Promise<CloudSyncContext | null> {
   }
 }
 
+export async function getBrowserServiceCredential(): Promise<{
+  userId: string; projectUrl: string; anonKey: string; accessToken: string;
+}> {
+  const context = await getCloudSyncContext();
+  const current = connection;
+  if (!context || !current) throw new CloudSyncError('session', 'Sign in to cloud sync before opening the browser.');
+  assertCloudSyncContextCurrent(context);
+  const { data: { session }, error } = await context.client.auth.getSession();
+  assertCloudSyncContextCurrent(context);
+  if (error || !session || session.user.id !== context.uid) {
+    throw new CloudSyncError('session', 'Your cloud session could not be verified. Sign in again.');
+  }
+  return {
+    userId: context.uid,
+    projectUrl: current.config.url,
+    anonKey: current.config.key,
+    accessToken: session.access_token,
+  };
+}
+
 /** Check an operation is still authorized before issuing a request or applying its result. */
 export function assertCloudSyncContextCurrent(context: CloudSyncContext): void {
   const current = connection;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Copy, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, FolderOpen, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../lib/aiPrompt';
 import {
@@ -10,7 +10,7 @@ import {
 import { parseApproval, parseMode, type ChatMode } from '../lib/artifacts';
 import { addPlan, loadPlans, takePlan, type PendingPlan } from '../lib/plans';
 import { speak, stopSpeaking } from '../lib/speech';
-import { APP_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
+import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import {
   activeChat, buildChatContext, classifierInput, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
@@ -29,6 +29,8 @@ import StreamingReply from '../components/StreamingReply';
 import { ASSISTANT_NAME } from '../lib/assistant';
 import ChatSidebar from '../components/ChatSidebar';
 import UserChatMessage from '../components/UserChatMessage';
+import AiWorkspace from '../components/AiWorkspace';
+import type { BrowserSession } from '../lib/browserService';
 
 const MAX_ATTS = MAX_CHAT_IMAGES;
 
@@ -100,6 +102,8 @@ export default function AiChat() {
   const [atBottom, setAtBottom] = useState(true);
   const [artifact, setArtifact] = useState<Artifact | null>(null);
   const [listening, setListening] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [browserSession, setBrowserSession] = useState<BrowserSession | null>(null);
   const inputRef = useRef('');
   const drafts = useRef(new Map<string, { text: string; images: string[]; docs: typeof docs; editId: string | null }>());
 
@@ -353,19 +357,22 @@ export default function AiChat() {
         } catch { ac.signal.throwIfAborted(); /* Unknown intent is read-only. */ }
       }
       const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
+      const browserEnabled = !Capacitor.isNativePlatform() && Boolean(browserSession);
       const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
         ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
         ...READ_TOOLS,
-        ...(canWrite ? APP_TOOLS : []),
+        ...(browserEnabled ? BROWSER_READ_TOOLS : []),
+        ...(canWrite ? [...APP_TOOLS, ...(browserEnabled ? BROWSER_ACTION_TOOLS : [])] : []),
       ]);
       const allowedCalls = new Set(tools.flatMap((tool) => tool.function ? [tool.function.name] : []));
-      const readCalls = new Set(READ_TOOLS.map((tool) => tool.function?.name));
+      const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
       const apiMsgs: ChatMsg[] = [
         { role: 'system', content: buildSystemPrompt({
           mode: !canWrite && mode === 'action' ? 'answer' : mode,
           writeToolsAvailable: canWrite,
           readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
           webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
+          browserAvailable: browserEnabled,
         }) },
         ...conversation,
       ];
@@ -1078,12 +1085,14 @@ export default function AiChat() {
   </ChatSidebar>;
 
   return (
-    <div className="ai-page">
+    <div className={`ai-page${workspaceOpen ? ' ai-workspace-open' : ''}`}>
       <header className="ai-head">
         <button className="ai-icon" onClick={() => setListOpen(true)} aria-label="Open chats" aria-haspopup="dialog" aria-expanded={listOpen}><Menu size={22} /></button>
         <h1 className="min-w-0 flex-1 truncate font-display text-base font-semibold">{isHome ? ASSISTANT_NAME : chat.title}</h1>
+        {!Capacitor.isNativePlatform() && <button className="ai-icon" onClick={() => setWorkspaceOpen((open) => !open)} aria-label={workspaceOpen ? 'Return to chat' : 'Open AI workspace'} aria-pressed={workspaceOpen} title={workspaceOpen ? 'Return to chat' : 'AI workspace'}><FolderOpen size={19} /></button>}
       </header>
 
+      <div className="ai-chat-stack">
       <div className="ai-transcript">
       <div className="ai-scroll" ref={scrollRef} onScroll={onScroll} aria-label="Conversation">
         {isHome && (
@@ -1161,6 +1170,10 @@ export default function AiChat() {
       </div>
 
       {composerEl}
+      </div>
+
+      {workspaceOpen && !Capacitor.isNativePlatform() && <AiWorkspace session={browserSession} onSession={setBrowserSession}
+        onAttach={(file) => pickFiles([file])} onClose={() => setWorkspaceOpen(false)} />}
 
       {drawerEl}
 

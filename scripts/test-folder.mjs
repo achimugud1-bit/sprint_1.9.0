@@ -9,7 +9,7 @@ const stubs = {
   './db': 'export const { db, enqueue } = globalThis.folderTest; export const newId = () => crypto.randomUUID();',
   '../store/useStore': 'export const useStore = { getState: () => globalThis.folderTest.store };',
   './aiPrefs': 'export const loadAiPrefs = () => ({ controlEnabled: true });',
-  './supabase': 'export const { getCloudSyncContext, assertCloudSyncContextCurrent } = globalThis.folderTest;',
+  './supabase': 'export const { getCloudSyncContext, assertCloudSyncContextCurrent, getBrowserServiceCredential } = globalThis.folderTest;',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => globalThis.folderTest.native };',
   '@capacitor/filesystem': 'export const Directory = { Cache: "Cache" }; export const Encoding = { UTF8: "utf8" }; export const { Filesystem } = globalThis.folderTest;',
   '@capacitor/share': 'export const { Share } = globalThis.folderTest;',
@@ -63,6 +63,7 @@ globalThis.folderTest = {
     if (!mockCloud) throw new Error('Unexpected cloud access');
     return mockCloud;
   },
+  getBrowserServiceCredential: async () => { throw new Error('Unexpected browser session'); },
   assertCloudSyncContextCurrent: (ctx) => { if (ctx !== mockCloud) throw new Error('Cloud account changed'); },
   Filesystem: {
     writeFile: async (options) => { nativeWrites.push(options); await afterNativeWrite?.(); },

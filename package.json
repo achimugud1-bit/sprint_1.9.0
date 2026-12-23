@@ -11,7 +11,7 @@
     "cap:sync": "vite build && cap sync android",
     "cap:apk": "vite build && cap sync android && cd android && ./gradlew assembleRelease",
     "verify": "node scripts/verify-plan.mjs",
-    "test": "npm run verify && node --test scripts/test-*.mjs",
+    "test": "npm run verify && node --test scripts/test-*.mjs browser-service/*.test.mjs",
     "apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {

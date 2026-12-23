@@ -31,6 +31,8 @@ jobs:
       - name: Test app logic, backups, chat, sync, sign-in, and filing
         run: npm test
       - name: Build and verify the web app
+        env:
+          VITE_BROWSER_SERVICE_URL: ${{ vars.VITE_BROWSER_SERVICE_URL }}
         run: |
           npm run build
           node scripts/verify-web-build.mjs

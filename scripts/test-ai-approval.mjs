@@ -15,6 +15,9 @@ const mocks = {
     export const enqueue = async (...args) => globalThis.testQueue.push(args);
     export const newId = () => 'new-id';`,
   './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
+  './browserService': `export const runActiveBrowserAction = async (action) => {
+    globalThis.browserActions.push(action); return globalThis.browserResult;
+  };`,
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
@@ -23,13 +26,13 @@ const { outputFiles } = await build({
     export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false,
   plugins: [{ name: 'mock-app', setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
 const {
   addPlan, loadPlans, takePlan, prepareApproval, requiresApproval, executeTool, saveAiPrefs,
-  DEFAULT_AI_PREFS, buildSystemPrompt,
+  DEFAULT_AI_PREFS, buildSystemPrompt, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
 
 const outreach = { id: 't1', target: 'Private contact', channel: 'Email', date: '2026-12-01', notes: '', amount: null, updatedAt: 11 };
@@ -43,6 +46,8 @@ beforeEach(() => {
   } });
   globalThis.testWrites = [];
   globalThis.testQueue = [];
+  globalThis.browserActions = [];
+  globalThis.browserResult = { page: { url: 'https://example.test', title: 'Example', text: 'Public page', elements: [] } };
   globalThis.testApp = {
     selectedDay: 1,
     settings: { scenario: 'A', clearance: false },
@@ -197,6 +202,22 @@ test('low-risk updates and single-task guide edits still work without a plan', a
   assert.deepEqual(testWrites, [['touch', 't1', { notes: 'Follow-up' }], ['task guide', 1, 'd01-t2', 'New task guide']]);
 });
 
+test('browser inspection is read-only while browser actions require enabled app control', async () => {
+  assert.deepEqual(BROWSER_READ_TOOLS.map((tool) => tool.function.name), ['browser_inspect']);
+  assert.deepEqual(BROWSER_ACTION_TOOLS.map((tool) => tool.function.name), ['browser_navigate', 'browser_click', 'browser_type']);
+  const inspected = await executeTool('browser_inspect', {}, { controlEnabled: false });
+  assert.equal(inspected.ok, true);
+  assert.match(inspected.detail, /Public page/);
+  assert.match((await executeTool('browser_navigate', { url: 'https://example.test' }, { controlEnabled: false })).detail, /control is off/);
+  assert.deepEqual(browserActions, [{ action: 'inspect' }]);
+  browserResult = { needsHuman: true, reason: 'Finish this in the live view.' };
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: true });
+  const guarded = await executeTool('browser_click', { index: 4 }, { controlEnabled: true });
+  assert.equal(guarded.ok, false);
+  assert.match(guarded.detail, /live view/);
+  assert.deepEqual(browserActions.at(-1), { action: 'click', index: 4 });
+});
+
 test('the prompt distinguishes general questions from app facts without injecting contact or job labels', () => {
   const prompt = buildSystemPrompt({ mode: 'answer' });
   assert.match(prompt, /general questions from general knowledge/);
@@ -218,4 +239,10 @@ test('the prompt mentions browser_search only when the tool is available for thi
   assert.doesNotMatch(withoutSearch, /browser_search/);
   assert.match(withoutSearch, /Web search is unavailable/);
   assert.match(buildSystemPrompt({ mode: 'answer', webSearchAvailable: true }), /Use browser_search/);
+});
+
+test('the prompt only offers browser use for an active session and keeps sensitive actions human-operated', () => {
+  assert.match(buildSystemPrompt({ browserAvailable: true }), /visible hosted browser is open/);
+  assert.match(buildSystemPrompt({ browserAvailable: true }), /Do not enter credentials, upload files, submit forms/);
+  assert.match(buildSystemPrompt({ browserAvailable: false }), /hosted browser is not open/);
 });
