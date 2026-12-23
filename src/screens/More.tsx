@@ -3,7 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { BookOpen, Download, RefreshCw, Upload } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { dayByN } from '../data/days';
-import { backupNow, importBackup, lastBackupAt } from '../lib/backup';
+import { backupNow, importBackup, lastAutoBackupIssue, lastBackupAt } from '../lib/backup';
+import { MAX_BACKUP_BYTES } from '../lib/backupFormat';
 import { pickFile } from '../lib/fileQueue';
 import { CloudSyncError, clearSupabase, getSupabaseConfigurationError, getSupabaseProjectUrl, isConfigured, saveSupabase, signOutNow } from '../lib/supabase';
 import { getSyncStatus, runSync, subscribeSyncStatus } from '../lib/sync';
@@ -22,6 +23,9 @@ export default function More() {
 
   const [lastBackup, setLastBackup] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [autoBackupIssue, setAutoBackupIssue] = useState<string | null>(null);
+  const [restoreSummary, setRestoreSummary] = useState<string[]>([]);
   const [supOpen, setSupOpen] = useState(false);
   const [supUrl, setSupUrl] = useState('');
   const [supKey, setSupKey] = useState('');
@@ -29,12 +33,21 @@ export default function More() {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
-  const refresh = async () => { setLastBackup(await lastBackupAt()); setLoaded(true); };
+  const refresh = async () => {
+    try {
+      const [last, issue] = await Promise.all([lastBackupAt(), lastAutoBackupIssue()]);
+      setLastBackup(last);
+      setAutoBackupIssue(issue);
+    } catch {
+      setAutoBackupIssue('Could not verify backup status on this device.');
+    } finally {
+      setLoaded(true);
+    }
+  };
   useEffect(() => { void refresh(); }, []);
 
   const week = dayByN(selectedDay).week;
   const ritualSaved = rituals.some((r) => r.week === week);
-  const pending = evidence.filter((e) => !e.filed).length;
   const configured = isConfigured();
   const configError = getSupabaseConfigurationError();
   const syncing = report.state === 'syncing';
@@ -52,7 +65,12 @@ export default function More() {
         ? `Last backup ${Math.max(1, Math.round((Date.now() - lastBackup) / 86400000))} days ago — make a new one.`
         : `Backup from ${new Date(lastBackup).toLocaleString()} ✓`;
 
-  const doExport = async () => { await backupNow(); await refresh(); };
+  const doExport = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try { await backupNow(); await refresh(); }
+    finally { setBackupBusy(false); }
+  };
 
   const openSetup = () => {
     setSupUrl(getSupabaseProjectUrl());
@@ -85,14 +103,30 @@ export default function More() {
   };
 
   const doImport = async () => {
-    const f = await pickFile('application/json,.json');
-    if (!f) return;
+    if (backupBusy) return;
+    setRestoreSummary([]);
+    setBackupBusy(true);
     try {
-      const res = await importBackup(await f.text());
-      if (res.ok) toast(`Restored ${res.imported} item(s), skipped ${res.skipped} that were already up to date`);
-      else toast(res.error);
+      const file = await pickFile('application/json,.json');
+      if (!file) return;
+      if (file.size > MAX_BACKUP_BYTES) {
+        toast('That backup is too large to import safely on this device. Keep the original file.');
+        return;
+      }
+      const result = await importBackup(await file.text());
+      if (!result.ok) { toast(result.error); return; }
+      const details = [`Restored ${result.imported} records. Skipped ${result.skipped} that were already up to date.`];
+      if (result.restoredFiles) details.push(`Restored ${result.restoredFiles} evidence files.`);
+      if (result.missingFiles) details.push(`${result.missingFiles} evidence files were not in this backup. Check your synced or separately saved copies.`);
+      if (result.chatsImported) details.push(`Restored ${result.chatsImported} Thiã chats.`);
+      if (result.chatsSkipped) details.push(`Skipped ${result.chatsSkipped} Thiã chats. Existing chats were kept.`);
+      if (result.warning) details.push(result.warning);
+      setRestoreSummary(details);
+      toast(result.missingFiles ? 'Backup imported; some evidence files were not available.' : 'Backup imported');
     } catch (e) {
       toast(`Import failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -118,7 +152,7 @@ export default function More() {
         <Link to="/evidence" className="c-row !no-underline !text-inherit">
           <div className="c-t">
             <b>Evidence</b>
-            <small>{pending > 0 ? `${pending} file${pending > 1 ? 's' : ''} waiting to be filed` : 'Nothing waiting to be filed'}</small>
+            <small>{evidence.length ? `${evidence.length} evidence ${evidence.length === 1 ? 'record' : 'records'} · see filing status` : 'No evidence attached'}</small>
           </div>
           <span className="c-chev">›</span>
         </Link>
@@ -147,16 +181,23 @@ export default function More() {
           {backupLine}
         </div>
         <p className="text-[12px] text-muted mb-2.5">
-          The phone app also saves a copy once a day in Documents/SprintCommand.
+          The backup includes sprint records, Thiã chats as text, and evidence files still saved in the app.
+          It does not include chat images, sign-in keys, or folder links. Cloud-only files and older backups may contain records without files.
+          The phone tries to save a daily copy in Documents/SprintCommand; export manually before switching devices.
         </p>
         <div className="c-two">
-          <button className="c-btn p" onClick={() => void doExport()}>
+          <button className="c-btn p" disabled={backupBusy} onClick={() => void doExport()}>
             <span className="inline-flex items-center gap-1.5 justify-center"><Download size={14} /> Export backup</span>
           </button>
-          <button className="c-btn" onClick={() => void doImport()}>
+          <button className="c-btn" disabled={backupBusy} onClick={() => void doImport()}>
             <span className="inline-flex items-center gap-1.5 justify-center"><Upload size={14} /> Import backup</span>
           </button>
         </div>
+        {autoBackupIssue && <p role="status" className="mt-2 text-xs text-amber">{autoBackupIssue}</p>}
+        {backupBusy && <p role="status" className="mt-2 text-xs text-muted">Working with your backup…</p>}
+        {!!restoreSummary.length && <div role="status" className="mt-2 text-xs text-muted">
+          {restoreSummary.map((line) => <p key={line}>{line}</p>)}
+        </div>}
       </div>
 
       {/* cloud sync */}

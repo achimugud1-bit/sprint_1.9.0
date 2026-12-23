@@ -1,9 +1,11 @@
-/** How much of a streaming reply to show on the next tick. Pure, unit-tested. */
+export const TYPING_TICK_MS = 50;
+
+/** Two code points per 50ms tick (~40/sec); do not accelerate after a large chunk. */
 export function nextLength(shown: number, text: string): number {
-  if (shown >= text.length) return text.length;
-  // type faster when far behind, so it never lags long after the model finishes
-  let n = Math.min(text.length, shown + Math.max(2, Math.ceil((text.length - shown) / 14)));
-  const code = text.charCodeAt(n - 1);
-  if (code >= 0xd800 && code <= 0xdbff) n += 1; // do not cut a character in half
-  return Math.min(n, text.length);
+  let i = Math.min(shown, text.length);
+  for (let step = 0; step < 2 && i < text.length; step++) {
+    const code = text.codePointAt(i)!;
+    i += code > 0xffff ? 2 : 1;
+  }
+  return i;
 }

@@ -1,13 +1,15 @@
 // AI chat preferences persisted at `sc.ai.prefs`.
-// controlEnabled: app-control tool block in the system prompt (Settings kill-switch)
+// controlEnabled: Settings kill switch for app-control tools
 // readAloud: read assistant replies aloud on generation end
-// researchMode: web search available to the model + sourced-answer instructions
+// researchMode: allow web search on supported models
+// deepThinking: opt in to high reasoning effort on the text model
 // customInstructions: user's own always-on instruction appended to the prompt
 
 export type AiPrefs = {
   controlEnabled: boolean;
   readAloud: boolean;
   researchMode: boolean;
+  deepThinking: boolean;
   customInstructions: string;
 };
 
@@ -17,6 +19,7 @@ export const DEFAULT_AI_PREFS: AiPrefs = {
   controlEnabled: true,
   readAloud: false,
   researchMode: true,
+  deepThinking: false,
   customInstructions: '',
 };
 

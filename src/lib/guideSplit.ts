@@ -38,98 +38,101 @@ function tokens(s: string): Set<string> {
  * When taskTitles is given, each section is matched to a plan task (greedy, unique).
  */
 export function splitGuide(raw: string, taskTitles: string[] = []): SplitResult {
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
   let title = 'Guide';
+  let seenTitle = false;
   const intro: string[] = [];
   const sections: GuideSection[] = [];
-  let current: { id: string; title: string; body: string[] } | null = null;
-  let seenTask = false;
+  const explicit = new Map<GuideSection, number>();
+  const checklists = new Set<GuideSection>();
+  const ids = new Set<string>();
+  let current: { section: GuideSection; lines: string[] } | undefined;
+  let fence: string | undefined;
 
+  const bodyText = (body: string[]) => body.join('\n').replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, '');
   const pushCurrent = () => {
     if (current) {
-      sections.push({ id: current.id, title: current.title, body: current.body.join('\n').trim() });
-      current = null;
+      current.section.body = bodyText(current.lines);
+      sections.push(current.section);
+      current = undefined;
     }
   };
 
   for (const line of lines) {
-    const h3 = /^###\s+(.*)$/.exec(line);
-    const h2 = /^##\s+(.*)$/.exec(line);
-    if (h3) {
-      pushCurrent();
-      seenTask = true;
-      const t = h3[1].trim();
-      const num = /task\s*(\d+)/i.exec(t);
-      current = {
-        id: /checklist/i.test(t) ? 'checklist' : num ? `s${num[1]}` : `s${sections.length + 1}`,
-        title: t,
-        body: [],
-      };
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      (current?.lines ?? intro).push(line);
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
       continue;
     }
-    if (h2) {
-      const t = h2[1].trim();
-      if (/checklist/i.test(t)) {
-        pushCurrent();
-        current = { id: 'checklist', title: t, body: [] };
-        continue;
-      }
-      if (!seenTask && sections.length === 0 && !current) {
-        title = t; // day header before any task
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      (current?.lines ?? intro).push(line);
+      continue;
+    }
+
+    const heading = /^ {0,3}(#{2,3})[ \t]+(.+?)\s*$/.exec(line);
+    const bareTask = /^ {0,3}(task[ \t]+\d+)\s*$/i.exec(line);
+    if (heading || bareTask) {
+      const text = (heading?.[2] ?? bareTask![1]).replace(/[ \t]+#+$/, '').trim();
+      const num = /^task[ \t]*(\d+)\b/i.exec(text);
+      const taskNumber = num ? Number(num[1]) : undefined;
+      const checklist = !num && /\bchecklist\b/i.test(text);
+      if (!num && !checklist && heading?.[1] === '##' && !seenTitle && !current && !sections.length) {
+        title = text;
+        seenTitle = true;
         continue;
       }
       pushCurrent();
-      current = { id: `s${sections.length + 1}`, title: t, body: [] };
+      const baseId = checklist ? 'checklist' : `s${taskNumber ?? sections.length + 1}`;
+      let id = baseId;
+      for (let n = 2; ids.has(id); n++) id = `${baseId}-${n}`;
+      ids.add(id);
+      const section = { id, title: text, body: '' };
+      if (taskNumber !== undefined) explicit.set(section, taskNumber - 1);
+      if (checklist) checklists.add(section);
+      current = { section, lines: [] };
       continue;
     }
-    if (current) current.body.push(line);
-    else if (title !== 'Guide' || intro.length > 0 || line.trim()) intro.push(line);
+    (current?.lines ?? intro).push(line);
   }
   pushCurrent();
 
-  if (sections.length === 0) {
-    // no headings at all → one section with everything (minus a leading ## title line)
-    const body = lines.filter((l, i) => !(i === 0 && /^##\s/.test(l))).join('\n').trim();
-    return { title, sections: [{ id: 's1', title, body }] };
-  }
+  const introText = bodyText(intro);
+  if (!sections.length) return { title, sections: [{ id: 's1', title, body: introText }] };
 
-  // leading intro (text before the first ###, minus title lines and --- separators)
-  const introText = intro.join('\n')
-    .replace(/^##\s+.*$/gm, '')
-    .replace(/^-{3,}\s*$/gm, '')
-    .trim();
-  const out: GuideSection[] = [];
-  if (introText && introText.length > 10) {
-    out.push({ id: 'intro', title: 'Before you start', body: introText });
+  // Reserve numbered tasks before title matching so an earlier guess can't claim one.
+  const used = new Set<number>();
+  for (const [section, index] of explicit) {
+    if (index >= 0 && index < taskTitles.length && !used.has(index)) {
+      section.taskIndex = index;
+      used.add(index);
+    }
   }
-  out.push(...sections);
-
-  // link sections to plan tasks by title (greedy, unique)
-  if (taskTitles.length > 0) {
-    const used = new Set<number>();
-    for (const sec of out) {
-      if (sec.id === 'checklist') continue;
-      const a = tokens(sec.title);
-      const secNorm = norm(sec.title);
-      let best = -1;
-      let bestScore = 0;
-      for (let i = 0; i < taskTitles.length; i++) {
-        if (used.has(i)) continue;
-        const tNorm = norm(taskTitles[i]);
-        const b = tokens(taskTitles[i]);
-        let score = 0;
-        for (const w of a) if (b.has(w)) score++;
-        if ((tNorm.length > 8 && secNorm.includes(tNorm)) || (secNorm.length > 8 && tNorm.includes(secNorm))) score += 3;
-        if (score > bestScore) { bestScore = score; best = i; }
-      }
-      if (best >= 0 && bestScore >= 2) {
-        sec.taskIndex = best;
-        used.add(best);
-      }
+  const taskMatches = taskTitles.map((text) => ({ text: norm(text), words: tokens(text) }));
+  for (const section of sections) {
+    if (checklists.has(section) || explicit.has(section)) continue;
+    const text = norm(section.title);
+    const words = tokens(section.title);
+    let best = -1;
+    let bestScore = 1;
+    for (let i = 0; i < taskMatches.length; i++) {
+      if (used.has(i)) continue;
+      const match = taskMatches[i];
+      if (text && text === match.text) { best = i; break; }
+      let score = 0;
+      for (const word of words) if (match.words.has(word)) score++;
+      if ((match.text.length > 8 && text.includes(match.text)) || (text.length > 8 && match.text.includes(text))) score += 3;
+      if (score > bestScore) { bestScore = score; best = i; }
+    }
+    if (best >= 0) {
+      section.taskIndex = best;
+      used.add(best);
     }
   }
 
-  return { title, sections: out };
+  if (introText.trim()) sections.unshift({ id: 'intro', title: 'Before you start', body: introText });
+  return { title, sections };
 }
 
 /** Replace temporary taskIndex markers with real task ids; drop unmatched markers. */

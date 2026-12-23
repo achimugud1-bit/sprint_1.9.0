@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Check, Zap, Lock, BookOpen } from 'lucide-react';
 import type { Day, Task } from '../data/types';
 import { useStore } from '../store/useStore';
@@ -36,6 +36,7 @@ export default function TaskRow({ task, day, variant = 'row' }: Props) {
   const clearance = useStore((s) => s.settings.clearance);
   const toast = useStore((s) => s.toast);
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
 
   const [guideOpen, setGuideOpen] = useState(false);
 
@@ -57,9 +58,11 @@ export default function TaskRow({ task, day, variant = 'row' }: Props) {
 
   const chk = (
     <button
-      aria-label={done ? 'Mark not done' : 'Mark done'}
+      type="button"
+      aria-label={`${done ? 'Mark not done' : 'Mark done'}: ${task.title}`}
+      aria-disabled={locked || ticking}
       className={`c-chk ${done ? 'done' : ''} ${locked ? 'opacity-40 cursor-not-allowed' : ''}`}
-      onClick={(e) => { e.stopPropagation(); onTick(); }}
+      onClick={onTick}
     >
       <Check size={13} strokeWidth={3} />
     </button>
@@ -134,29 +137,31 @@ export default function TaskRow({ task, day, variant = 'row' }: Props) {
 
   return (
     <div className="c-item">
-      <div
-        className="c-row"
-        role="button"
-        tabIndex={0}
-        onClick={() => setExpanded((v) => !v)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpanded((v) => !v); } }}
-      >
+      <div className="c-row !py-0 !cursor-default">
         {chk}
-        <div className="c-t">
-          <b className={`c-strike ${done ? 'on' : ''}`}>{task.title}</b>
-          <small className="font-mono">{meta}</small>
-        </div>
-        {evCount > 0 ? (
-          <span className="c-pill s">{evCount} file{evCount > 1 ? 's' : ''}</span>
-        ) : locked ? (
-          <span className="c-pill a">locked</span>
-        ) : (
-          <span className={`c-chev ${expanded ? 'open' : ''}`}>›</span>
-        )}
+        <button
+          type="button"
+          className="flex flex-1 min-w-0 items-center gap-3 min-h-[53px] py-2.5 text-left cursor-pointer"
+          aria-expanded={expanded}
+          aria-controls={expanded ? detailsId : undefined}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span className="c-t">
+            <b className={`c-strike ${done ? 'on' : ''}`}>{task.title}</b>
+            <small className="font-mono">{meta}</small>
+          </span>
+          {evCount > 0 ? (
+            <span className="c-pill s">{evCount} file{evCount > 1 ? 's' : ''}</span>
+          ) : locked ? (
+            <span className="c-pill a">locked</span>
+          ) : (
+            <span aria-hidden="true" className={`c-chev ${expanded ? 'open' : ''}`}>›</span>
+          )}
+        </button>
       </div>
 
       {expanded && (
-        <div className="c-row-body c-reveal">
+        <div className="c-row-body c-reveal" id={detailsId}>
           {task.detail && (
             <p className="text-[13px] text-muted leading-relaxed">{task.detail}</p>
           )}

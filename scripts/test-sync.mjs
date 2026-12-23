@@ -177,6 +177,18 @@ test('another device pulls the uploaded version and keeps its own folder names',
   assert.equal((await db.kv.get('settings')).value.scenario, 'C');
 });
 
+test('a metadata-only restore can recover an existing cloud file without seeding an empty upload', async () => {
+  await db.evidence.put(fixture);
+  const storagePath = 'account/1/d01-t4-e1/object-1/proof.pdf';
+  rowsFor('evidence').set(fixture.id, { ...toCloudRecord('evidence', { ...fixture, storagePath }, 0), user_id: 'account' });
+  const report = await runSync();
+  assert.equal(report.state, 'ok');
+  assert.equal(report.pending, 0);
+  assert.equal(uploads.length, 0);
+  assert.equal(writes.length, 0);
+  assert.equal((await db.evidence.get(fixture.id)).storagePath, storagePath);
+});
+
 test('missing migration does not send queued data or show sync as successful', async () => {
   await queueFile();
   failRead = 'sync_tombstones';

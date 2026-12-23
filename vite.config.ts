@@ -28,15 +28,10 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,ico}'],
-        globIgnores: ['**/pdf-*.js'], // pdfjs loads on demand; AI needs network anyway
+        globIgnores: ['**/pdf-*.js'], // The bundled PDF parser and worker load on demand.
         navigateFallback: 'index.html',
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/.*/,
-            handler: 'NetworkFirst',
-            options: { cacheName: 'supabase-rest', expiration: { maxEntries: 64, maxAgeSeconds: 86400 } },
-          },
-        ],
+        navigateFallbackDenylist: [/^\/rest\/v1(?:[/?]|$)/],
+        importScripts: ['remove-legacy-rest-cache.js'],
       },
     }),
   ],

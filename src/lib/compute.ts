@@ -3,6 +3,11 @@ import type { Day, Task } from '../data/types';
 import { CHECKPOINTS } from '../data/checkpoints';
 import { FOLLOWUP_DAYS, INVOICE_CHASE_DAYS, OUTREACH_FLOOR } from '../data/planConstants';
 import type { MoneyRow, RitualRow, TouchRow } from './db';
+import { isIsoCalendarDate, isoDateUtc } from './recordDates';
+
+const DAY_MS = 86400000;
+const WEEK_MS = 7 * DAY_MS;
+const SPRINT_START = Date.UTC(2026, 11, 21);
 
 // ---------------------------------------------------------------------------
 // AUTO slots (computed from logs — never hardcoded names)
@@ -10,26 +15,21 @@ import type { MoneyRow, RitualRow, TouchRow } from './db';
 
 /** Touches sent N days ago with no reply → due for follow-up today. */
 export function followupsDue(touches: TouchRow[], today = new Date()): TouchRow[] {
-  const dayMs = 86400000;
   const t0 = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
   return touches.filter((t) => {
     if (!t.sent || t.reply || t.hired) return false;
-    const [y, m, d] = t.date.split('-').map(Number);
-    const sent = Date.UTC(y, m - 1, d);
-    const age = Math.round((t0 - sent) / dayMs);
-    return FOLLOWUP_DAYS.includes(age);
+    const sent = isoDateUtc(t.date);
+    return sent !== null && FOLLOWUP_DAYS.includes((t0 - sent) / DAY_MS);
   });
 }
 
 /** Money delivered ≥3 days ago, not received → invoice chase. */
 export function invoicesDue(money: MoneyRow[], today = new Date()): MoneyRow[] {
-  const dayMs = 86400000;
   const t0 = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
   return money.filter((m) => {
-    if (m.status !== 'delivered' || !m.deliveredDate) return false;
-    const [y, mo, d] = m.deliveredDate.split('-').map(Number);
-    const age = Math.round((t0 - Date.UTC(y, mo - 1, d)) / dayMs);
-    return age >= INVOICE_CHASE_DAYS;
+    if (m.status !== 'delivered') return false;
+    const date = isoDateUtc(m.deliveredDate);
+    return date !== null && (t0 - date) / DAY_MS >= INVOICE_CHASE_DAYS;
   });
 }
 
@@ -37,27 +37,20 @@ export function invoicesDue(money: MoneyRow[], today = new Date()): MoneyRow[] {
 // Counts (ritual autofill + checkpoints)
 // ---------------------------------------------------------------------------
 
-export function weekOfDate(iso: string): number {
-  const [y, m, d] = iso.split('-').map(Number);
-  const anchor = Date.UTC(2026, 11, 21);
-  const t = Date.UTC(y, m - 1, d);
-  return Math.min(12, Math.max(1, Math.floor((t - anchor) / (7 * 86400000)) + 1));
+export function weekOfDate(iso: unknown): number | null {
+  const time = isoDateUtc(iso);
+  if (time === null) return null;
+  const week = Math.floor((time - SPRINT_START) / WEEK_MS) + 1;
+  return week >= 1 && week <= 12 ? week : null;
 }
 
 export function countsForWeek(touches: TouchRow[], money: MoneyRow[], week: number) {
-  const from = new Date(Date.UTC(2026, 11, 21) + (week - 1) * 7 * 86400000);
-  const to = new Date(from.getTime() + 7 * 86400000);
-  const inWeek = (iso: string) => {
-    const [y, m, d] = iso.split('-').map(Number);
-    const t = Date.UTC(y, m - 1, d);
-    return t >= from.getTime() && t < to.getTime();
-  };
-  const wkTouches = touches.filter((t) => inWeek(t.date));
+  const wkTouches = touches.filter((t) => weekOfDate(t.date) === week);
   const received = money
-    .filter((m) => m.status === 'received' && m.receivedDate && inWeek(m.receivedDate))
+    .filter((m) => m.status === 'received' && weekOfDate(m.receivedDate) === week)
     .reduce((a, m) => a + m.net, 0);
   return {
-    touches: wkTouches.length,
+    touches: totalTouchesSent(wkTouches),
     replies: wkTouches.filter((t) => t.reply).length,
     hires: wkTouches.filter((t) => t.hired).length,
     received: Math.round(received * 100) / 100,
@@ -97,6 +90,7 @@ export function checkpointAnswer(
   money: MoneyRow[],
   rituals: RitualRow[],
   today = new Date(),
+  completion: Readonly<Record<string, { done: boolean } | undefined>> = {},
 ): Answer {
   const cp = CHECKPOINTS.find((c) => c.day === dayN);
   const day = dayByN(dayN);
@@ -111,8 +105,13 @@ export function checkpointAnswer(
   switch (dayN) {
     case 7: {
       const n = totalTouchesSent(touches);
-      const ok = n >= 10;
-      return { state: ok ? 'PASS' : 'NOT YET', detail: `${n}/10 messages sent. Remaining gate items are manual ticks (portfolio, payout, Fiverr, email).` };
+      const confirmed = Boolean(completion['d07-t2']?.done);
+      return {
+        state: n >= 10 && confirmed ? 'PASS' : 'NOT YET',
+        detail: `${n}/10 messages sent. ${confirmed
+          ? 'Manual gate marked complete.'
+          : 'Confirm portfolio, payout, Fiverr and support email on the Day 7 gate task.'}`,
+      };
     }
     case 14: {
       const n = totalTouchesSent(touches);
@@ -124,12 +123,12 @@ export function checkpointAnswer(
       return { state: done ? 'PASS' : 'NOT YET', detail: done ? 'Channel mix recorded for week 3.' : 'Channel comparison not recorded — do it now, before week 4.' };
     }
     case 28: {
-      const replies = totalReplies(touches);
+      const replies = touches.filter((t) => t.reply || t.status === 'replied' || t.status === 'chat' || t.hired).length;
       const hires = touches.filter((t) => t.hired).length;
-      const chats = touches.filter((t) => t.status === 'chat').length;
+      const chats = touches.some((t) => t.status === 'chat');
       if (replies === 0) return { state: 'NOT YET', detail: 'Zero replies.', branch: 'Zero replies' };
+      if (hires === 0 && chats) return { state: 'NOT YET', detail: 'Chats but no closes.', branch: 'Chats but no closes' };
       if (hires === 0) return { state: 'NOT YET', detail: `${replies} replies, no hires.`, branch: 'Replies but no hires' };
-      if (chats > 0 && hires === 0) return { state: 'NOT YET', detail: 'Chats but no closes.', branch: 'Chats but no closes' };
       return { state: 'PASS', detail: `${replies} replies, ${hires} hire(s).` };
     }
     case 42: {
@@ -145,11 +144,14 @@ export function checkpointAnswer(
       return { state: round2 >= 150 ? 'PASS' : 'NOT YET', detail: `$${round2} received (need $150+).` };
     case 70: {
       const open = money.filter(
-        (r) => r.platform === 'Fiverr' && (r.status === 'active' || (r.status === 'delivered' && (r.deliveredDate || '') > '2027-02-28')),
+        (r) => r.platform === 'Fiverr' && r.status !== 'conversation'
+          && (r.status === 'active' || !isIsoCalendarDate(r.deliveredDate) || r.deliveredDate > day.date),
       );
       return {
         state: open.length === 0 ? 'PASS' : 'NOT YET',
-        detail: open.length === 0 ? 'No open Fiverr deliveries.' : `${open.length} Fiverr job(s) still open or delivered after Feb 28.`,
+        detail: open.length === 0
+          ? 'Every logged Fiverr job was delivered by Feb 28 (excluding conversations).'
+          : `${open.length} Fiverr job(s) still open, missing a valid delivery date, or delivered after Feb 28.`,
         branch: open.length === 0 ? undefined : 'NO',
       };
     }
@@ -192,27 +194,32 @@ export function tasksForScenario(day: Day, scenario: 'A' | 'B' | 'C'): Task[] {
     );
   }
 
-  // Scenario C — the 4-hour Season-1 template
+  // Keep canonical tasks (and all their attachments) in their original order.
+  // The additional work block must never inherit a canonical ID, gate, or evidence.
+  if (!day.tasks.length) return day.tasks;
+  const dayId = `d${String(day.n).padStart(2, '0')}`;
   const floor = day.tasks.find((t) => t.cat === 'outreach' && t.device === 'laptop');
-  const proposal = day.tasks.find((t) => t.cat === 'proposal');
-  const client = day.tasks.find((t) => t.cat === 'client');
-  const phone = day.tasks.find((t) => t.device === 'phone');
-  const out: Task[] = [];
-  out.push({ ...(floor ?? day.tasks[0]), minutes: 60, title: 'H1: 3 new messages + AUTO follow-ups.', auto: 'followups' });
-  if (proposal) {
-    out.push({ ...(client ?? proposal), minutes: 60, title: client ? client.title : 'H2: client work.', gated: true });
-    out.push({ ...proposal, minutes: 60, title: proposal.title });
-  } else if (client) {
-    out.push({ ...client, minutes: 60 });
-    out.push({ ...client, id: client.id + '-c2', minutes: 60, title: 'H3: client work or proposal prep.' });
-  }
+  const proposal = day.tasks.find((t) => t.cat === 'proposal' && t.device !== 'phone');
+  const client = day.tasks.find((t) => t.cat === 'client' && t.device !== 'phone');
+  const extraWork = (block: 'h2' | 'h3'): Task => ({
+    id: `${dayId}-c-${block}-work`,
+    title: block === 'h2' ? 'H2: client work.' : 'H3: client work or proposal prep.',
+    detail: 'Extra work time in Scenario C.',
+    device: 'laptop', cat: 'client', minutes: 60, gated: true,
+    fallback: block === 'h2' ? 'Outreach + portfolio.' : 'Proposal prep, outreach or portfolio.',
+  });
+  const out = day.tasks.filter((t) => t.device !== 'phone').flatMap((t): Task[] => {
+    if (t === floor) return [{ ...t, minutes: 60, title: 'H1: 3 new messages + AUTO follow-ups.', auto: 'followups' }];
+    if (t === proposal) return client ? [{ ...t, minutes: 60 }] : [extraWork('h2'), { ...t, minutes: 60 }];
+    if (t === client) return proposal ? [{ ...t, minutes: 60 }] : [{ ...t, minutes: 60 }, extraWork('h3')];
+    return [t];
+  });
   out.push({
-    id: day.tasks[0].id.replace(/-t\d+$/, '') + '-study',
+    id: `${dayId}-study`, // existing, unambiguous Scenario C ID
     title: 'H4: study (1h cap) or polish (30m cap).', detail: 'Scenario C restores the study hour.',
     device: 'either', cat: 'study', minutes: 60,
   });
-  if (phone) out.push(phone);
-  return out;
+  return [...out, ...day.tasks.filter((t) => t.device === 'phone')];
 }
 
 export function hoursForScenario(day: Day, scenario: 'A' | 'B' | 'C'): string {

@@ -1,6 +1,8 @@
 // File → text for AI attachments (wave 2). CSV/TXT/MD/JSON/LOG/YAML read
-// directly; PDFs extracted client-side with pdfjs (lazy chunk, no worker).
+// directly; PDFs are extracted client-side with PDF.js and its bundled worker.
 // Groq's Files API is batch-only, so nothing is uploaded — text goes inline.
+
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 export const DOC_EXTS = ['pdf', 'csv', 'tsv', 'txt', 'md', 'markdown', 'json', 'log', 'yaml', 'yml'];
 export const DOC_MIMES = [
@@ -29,22 +31,27 @@ export async function extractDocText(file: File): Promise<string> {
   if (isPdfFile(file)) {
     const data = new Uint8Array(await file.arrayBuffer());
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const doc = await pdfjs.getDocument({
+    pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    const loading = pdfjs.getDocument({
       data,
       useWorkerFetch: false,
       isEvalSupported: false,
       disableAutoFetch: true,
-    }).promise;
-    let out = '';
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i);
-      const content = await page.getTextContent();
-      out += content.items.map((it) => ('str' in it ? it.str : '')).join(' ') + '\n';
-      if (out.length > DOC_CHAR_LIMIT * 2) break; // enough to clamp later
+    });
+    try {
+      const doc = await loading.promise;
+      let out = '';
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const content = await page.getTextContent();
+        out += content.items.map((it) => ('str' in it ? it.str : '')).join(' ') + '\n';
+        if (out.length > DOC_CHAR_LIMIT * 2) break; // enough to clamp later
+      }
+      if (!out.trim()) throw new Error('No extractable text (scanned/image PDF?)');
+      return clamp(out);
+    } finally {
+      await loading.destroy();
     }
-    await doc.destroy();
-    if (!out.trim()) throw new Error('No extractable text (scanned/image PDF?)');
-    return clamp(out);
   }
   return clamp(await file.text());
 }

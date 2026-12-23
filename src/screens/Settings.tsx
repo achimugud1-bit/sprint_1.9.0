@@ -1,6 +1,6 @@
 import { ASSISTANT_NAME } from '../lib/assistant';
 import { stopSpeaking } from '../lib/speech';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucide-react';
 import { useStore } from '../store/useStore';
@@ -11,6 +11,17 @@ import { resolveFolderMap } from '../lib/folderPaths';
 import { autoFilePendingUploads } from '../lib/fileQueue';
 import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../lib/groq';
 import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
+import { getInstallState, requestInstall, subscribeInstall } from '../lib/pwaInstall';
+
+const installHint: Record<ReturnType<typeof getInstallState>, string> = {
+  unavailable: 'Install is not available here. Check your browser menu for installation options.',
+  ready: 'Install Sprint Command on this device for offline access.',
+  prompting: 'Follow the browser’s installation prompt.',
+  accepted: 'Installation accepted by your browser.',
+  dismissed: 'Installation dismissed. Check your browser menu if you change your mind.',
+  installed: 'The web app is installed.',
+  failed: 'The install prompt could not open. Try your browser menu.',
+};
 
 export default function SettingsScreen() {
   const navigate = useNavigate();
@@ -69,13 +80,7 @@ export default function SettingsScreen() {
     setAiPrefsState(next);
     saveAiPrefs(next);
   };
-  const [deferred, setDeferred] = useState<{ prompt: () => void } | null>(null);
-
-  useEffect(() => {
-    const h = (e: Event) => { e.preventDefault(); setDeferred(e as unknown as { prompt: () => void }); };
-    window.addEventListener('beforeinstallprompt', h);
-    return () => window.removeEventListener('beforeinstallprompt', h);
-  }, []);
+  const installState = useSyncExternalStore(subscribeInstall, getInstallState);
 
   return (
     <div className="flex flex-col gap-4 max-w-2xl">
@@ -179,9 +184,9 @@ export default function SettingsScreen() {
       <div className="card flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[200px]">
           <div className="font-semibold text-sm flex items-center gap-1.5"><Zap size={14} className="text-green" /> Install app</div>
-          <div className="text-xs text-muted">PWA installs offline; the Android APK is sideloaded from the deliverables folder.</div>
+          <div className="text-xs text-muted" role="status">{installHint[installState]}</div>
         </div>
-        <button className="btn btn-primary" disabled={!deferred} onClick={() => { deferred?.prompt(); }}>Install</button>
+        <button className="btn btn-primary" disabled={installState !== 'ready'} onClick={() => void requestInstall()}>Install</button>
       </div>
 
       {/* Appearance */}

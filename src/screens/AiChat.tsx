@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Copy, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../lib/aiPrompt';
 import {
-  BROWSER_SEARCH_TOOL, GROQ_MODEL, GROQ_VISION_MODEL, groqChat, groqStream,
-  type ChatMsg, type ContentPart,
+  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, groqChat, groqStream, modelForGroq, toolsForGroq,
+  type ChatMsg,
 } from '../lib/groq';
 import { parseApproval, parseMode, type ChatMode } from '../lib/artifacts';
 import { addPlan, loadPlans, takePlan, type PendingPlan } from '../lib/plans';
@@ -13,8 +13,9 @@ import { speak, stopSpeaking } from '../lib/speech';
 import { APP_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import {
-  activeChat, deriveTitle, filterChats, hasChatContent, loadAiStore, msgId, newChat,
-  onAiChatsChanged, sameTranscript, saveAiStore, sortChats, type AiMsg, type AiStore,
+  activeChat, buildChatContext, classifierInput, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
+  historyBeforeDraft, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
+  retrySource, sameTranscript, saveAiStore, sortChats, updateChatTranscript, type AiMsg, type AiStore, type AiToolChip,
 } from '../lib/aiChat';
 import { pushChat, pushChatDelete } from '../lib/aiSync';
 import { Capacitor } from '@capacitor/core';
@@ -29,7 +30,9 @@ import { ASSISTANT_NAME } from '../lib/assistant';
 import ChatSidebar from '../components/ChatSidebar';
 import UserChatMessage from '../components/UserChatMessage';
 
-const MAX_ATTS = 3;
+const MAX_ATTS = MAX_CHAT_IMAGES;
+
+type LiveReply = { chatId: string; message: AiMsg; replaceId?: string; model: string; researchPaused: boolean };
 
 /** Downscale images for Groq (20 MB / token limits). */
 function fileToDataUrl(file: File): Promise<string> {
@@ -38,34 +41,27 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error('Could not read the image.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => resolve(String(reader.result));
+      img.onerror = () => reject(new Error('Could not decode this image. Try JPEG, PNG, or WebP.'));
       img.onload = () => {
         const max = 1568;
+        const original = String(reader.result);
         const scale = Math.min(1, max / Math.max(img.width, img.height));
-        if (scale === 1 && file.size < 900_000) { resolve(String(reader.result)); return; }
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        if (scale === 1 && file.size < 900_000 && isGroqImage(original)) { resolve(original); return; }
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const context = canvas.getContext('2d');
+          if (!context) throw new Error('No canvas context');
+          context.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const converted = canvas.toDataURL('image/jpeg', 0.82);
+          if (!isGroqImage(converted)) throw new Error('Unsupported image');
+          resolve(converted);
+        } catch { reject(new Error('Could not prepare this image. Try a smaller JPEG, PNG, or WebP.')); }
       };
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
-  });
-}
-
-function toApi(msgs: AiMsg[]): ChatMsg[] {
-  return msgs.map((m) => {
-    const docBlock = m.docs?.length
-      ? '\n\n' + m.docs.map((d) => `---\nAttached file: ${d.name}\n${d.text}`).join('\n\n')
-      : '';
-    if (!m.images || m.images.length === 0) return { role: m.role, content: m.text + docBlock };
-    const parts: ContentPart[] = [
-      { type: 'text', text: (m.text || 'Please analyse this image.') + docBlock },
-    ];
-    for (const url of m.images) parts.push({ type: 'image_url', image_url: { url } });
-    return { role: m.role, content: parts };
   });
 }
 
@@ -87,9 +83,12 @@ export default function AiChat() {
   const [atts, setAtts] = useState<string[]>([]);
   const [docs, setDocs] = useState<{ name: string; text: string }[]>([]);
   const [busy, setBusy] = useState(false);
-  const [streamText, setStreamText] = useState<string | null>(null);
+  const [streamText, setStreamText] = useState('');
   const [status, setStatus] = useState('Thinking');
-  const shownRef = useRef(0);
+  const [liveReply, setLiveReply] = useState<LiveReply | null>(null);
+  const [pacedReplyId, setPacedReplyId] = useState<string | null>(null);
+  const [segment, setSegment] = useState(0);
+  const pickingFiles = useRef(0);
   const [listOpen, setListOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -120,12 +119,27 @@ export default function AiChat() {
   const storeRef = useRef(store);
 
   const persist = (next: AiStore, changedId?: string) => {
-    if (!mountedRef.current) return;
-    storeRef.current = next;
-    setStore(next);
-    saveAiStore(next);
+    if (mountedRef.current) {
+      storeRef.current = next;
+      setStore(next);
+    }
+    const saved = saveAiStore(next);
     const changed = next.chats.find((x) => x.id === changedId);
-    if (changed) void pushChat(changed);
+    if (changed) void pushChat(changed).catch(() => {});
+    if (!mountedRef.current && saved) emitAiChatsChanged();
+    return saved;
+  };
+
+  const latestStore = () => mountedRef.current ? storeRef.current : loadAiStore();
+  const saveTranscript = (chatId: string, expected: readonly AiMsg[], update: (messages: AiMsg[]) => AiMsg[]) => {
+    const next = updateChatTranscript(latestStore(), chatId, expected, update);
+    if (!next) return null;
+    const saved = persist(next, chatId);
+    return { saved, messages: next.chats.find((c) => c.id === chatId)!.messages };
+  };
+
+  const reportUnsavedReceipt = (receipt: AiToolChip) => {
+    toast(`${receipt.ok ? 'App action result' : 'App action did not complete'}: ${receipt.label}. Receipt not saved in this chat.`);
   };
 
   const patchChat = (id: string, fn: (c: typeof chat) => typeof chat) => {
@@ -173,7 +187,8 @@ export default function AiChat() {
     }
     if (next.activeId !== storeRef.current.activeId) {
       abortRef.current?.abort();
-      if (micDesiredRef.current || recRef.current) void stopMic(false);
+      setPacedReplyId(null);
+      if (micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
       drafts.current.clear();
       setEditingMessageId(null);
       setInput('');
@@ -229,14 +244,25 @@ export default function AiChat() {
   };
 
   // ── send (streaming + tool loop) ───────────────────────────────
-  const send = async (retry?: { history: AiMsg[]; replaceId?: string }) => {
+  const send = async (retry?: NonNullable<ReturnType<typeof retrySource>>) => {
     if (abortRef.current || executingApproval.current) return;
     const text = input.trim();
-    const approval = retry ? null : parseApproval(text);
-    if (approval?.approved && approval.planId) {
-      const message = chat.messages.find((m) => m.planId === approval.planId);
+    const active = activeChat(storeRef.current);
+    if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)) {
+      toast('This chat changed. Your draft was kept.');
+      return;
+    }
+    const pending = useStore.getState();
+    const hasAttachments = !!(atts.length || docs.length || pending.pendingImages.length || pending.pendingDocs.length || pickingFiles.current);
+    const approval = !retry && !editingMessageId ? parseApproval(input, hasAttachments) : null;
+    if (approval?.planId) {
+      const message = active.messages.find((m) => m.planId === approval.planId);
       if (!message) { toast('No pending approval in this chat.'); return; }
-      await approvePlan(message.id, approval.planId);
+      await approvePlan(message.id, approval.planId, true);
+      return;
+    }
+    if (!retry && hasAttachments && parseApproval(input).approved) {
+      toast('Remove draft attachments before typing an approval, or use the Approve button.');
       return;
     }
     if (!retry && !hasChatContent(text, atts.length, docs.length)) return;
@@ -244,18 +270,12 @@ export default function AiChat() {
       toast('Add your Groq key first: Settings → Groq AI');
       return;
     }
-    const active = activeChat(storeRef.current);
-    if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)) {
-      toast('This chat changed. Your draft was kept.');
-      return;
-    }
-    const prior = editingMessageId ? chat.messages.findIndex((m) => m.id === editingMessageId) : -1;
-    if (!retry && editingMessageId && prior < 0) {
+    if (!retry && editingMessageId && !active.messages.some((m) => m.id === editingMessageId)) {
       setEditingMessageId(null);
       toast('That message changed on another device. Your text is still in the draft.');
       return;
     }
-    if (listening || micDesiredRef.current || recRef.current) void stopMic(false);
+    if (listening || micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
     void stopSpeaking();
 
     const ac = new AbortController();
@@ -265,14 +285,20 @@ export default function AiChat() {
       id: msgId(), role: 'user', text,
       images: atts.length ? [...atts] : undefined,
       docs: docs.length ? [...docs] : undefined,
+      // When editing, an unavailable image is still part of the user's reference.
+      hadImages: active.messages.find((m) => m.id === editingMessageId && !m.images?.length)?.hadImages,
       ts: Date.now(),
     };
-    const history = retry?.history ?? [...(prior < 0 ? chat.messages : chat.messages.slice(0, prior)), lastUser].slice(-200);
+    const history = retry?.history ?? [...historyBeforeDraft(active.messages, editingMessageId), lastUser].slice(-MAX_MSGS);
+    const turnPrefs = loadAiPrefs();
+    const conversation = buildChatContext(history);
+    const model = modelForGroq(conversation);
+    const draftReply: AiMsg = { id: msgId(), role: 'assistant', text: '', ts: Date.now() };
     if (!retry) {
       const title = chat.title === 'New chat' ? deriveTitle(text || docs[0]?.name || 'Image') : chat.title;
       atBottomRef.current = true;
       setAtBottom(true);
-      patchChat(chatId, (c) => ({ ...c, title, messages: history, updatedAt: Date.now() }));
+      patchChat(chatId, (c) => ({ ...c, title, messages: history, updatedAt: Math.max(Date.now(), c.updatedAt + 1) }));
       setEditingMessageId(null);
       setInput('');
       setAtts([]);
@@ -280,20 +306,39 @@ export default function AiChat() {
     }
 
     setBusy(true);
+    setLiveReply({ chatId, message: draftReply, replaceId: retry?.replaceId, model, researchPaused: turnPrefs.researchMode && model === GROQ_VISION_MODEL });
+    setPacedReplyId(draftReply.id);
+    setSegment(0);
     setStreamText('');
-    setStatus('Thinking');
-    shownRef.current = 0;
-    streamTextRef.current = '';
-    let chips: AiMsg['chips'] = [];
+    setStatus(turnPrefs.deepThinking && model !== GROQ_VISION_MODEL ? 'Thinking deeply' : 'Thinking');
+    const chips: AiToolChip[] = [];
     let proposed: string | undefined;
     let finalText = '';
+    let partial = '';
     let aborted = false;
     let failed = false;
-    const expected = retry ? chat.messages : history;
-    const matchesTurn = () => sameTranscript(storeRef.current.chats.find((c) => c.id === chatId)?.messages, expected);
+    let expected = retry ? active.messages : history;
+    const matchesTurn = () => sameTranscript(latestStore().chats.find((c) => c.id === chatId)?.messages, expected);
     const checkTurn = () => {
-      if (!matchesTurn()) ac.abort();
+      if (!mountedRef.current || storeRef.current.activeId !== chatId || !matchesTurn()) ac.abort();
       ac.signal.throwIfAborted();
+    };
+    const saveReply = (reply: AiMsg) => {
+      const commit = saveTranscript(chatId, expected, (messages) => {
+        const replaceId = retry?.replaceId ?? reply.id;
+        return messages.some((m) => m.id === replaceId)
+          ? messages.map((m) => m.id === replaceId ? reply : m)
+          : [...messages, reply];
+      });
+      if (commit) expected = commit.messages;
+      return commit;
+    };
+    const recordAction = (receipt: AiToolChip) => {
+      chips.push(receipt);
+      // A write that's already begun cannot safely be cancelled. Save what it actually did
+      // before honoring Stop, even if the screen has since unmounted. Never overwrite a newer turn.
+      const commit = saveReply({ ...draftReply, text: 'See the app action results.', chips: [...chips] });
+      if (!commit?.saved) reportUnsavedReceipt(receipt);
     };
 
     try {
@@ -302,22 +347,27 @@ export default function AiChat() {
         try {
           const raw = await groqChat([
             { role: 'system', content: CLASSIFIER_PROMPT },
-            { role: 'user', content: lastUser.text },
+            { role: 'user', content: classifierInput(history) },
           ], { json: true, temperature: 0, signal: ac.signal });
-          mode = parseMode(raw) ?? 'answer';
+          mode = parseMode(raw, true) ?? 'answer';
         } catch { ac.signal.throwIfAborted(); /* Unknown intent is read-only. */ }
       }
-      const turnPrefs = loadAiPrefs();
-      const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled;
-      const tools = mode === 'chat' ? [] : [
+      const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
+      const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
         ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
         ...READ_TOOLS,
         ...(canWrite ? APP_TOOLS : []),
-      ];
+      ]);
       const allowedCalls = new Set(tools.flatMap((tool) => tool.function ? [tool.function.name] : []));
+      const readCalls = new Set(READ_TOOLS.map((tool) => tool.function?.name));
       const apiMsgs: ChatMsg[] = [
-        { role: 'system', content: buildSystemPrompt({ mode: retry && mode === 'action' ? 'answer' : mode }) },
-        ...toApi(history),
+        { role: 'system', content: buildSystemPrompt({
+          mode: !canWrite && mode === 'action' ? 'answer' : mode,
+          writeToolsAvailable: canWrite,
+          readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
+          webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
+        }) },
+        ...conversation,
       ];
       let completed = false;
       for (let round = 0; round < 6; round++) {
@@ -325,7 +375,12 @@ export default function AiChat() {
         const { text: response, toolCalls } = await groqStream(apiMsgs, {
           signal: ac.signal,
           tools,
-          onDelta: (value) => { streamTextRef.current = value; setStreamText(value); },
+          deepThinking: turnPrefs.deepThinking,
+          onDelta: (value) => {
+            checkTurn();
+            partial = value;
+            setStreamText(value);
+          },
         });
         checkTurn();
         if (!toolCalls.length) { finalText = response; completed = true; break; }
@@ -333,12 +388,13 @@ export default function AiChat() {
         for (const tc of toolCalls) {
           checkTurn();
           const name = tc.function.name;
+          const write = !readCalls.has(name);
           let args: Record<string, unknown> | undefined;
           try {
-            const value: unknown = JSON.parse(tc.function.arguments || '{}');
+            const value: unknown = JSON.parse(tc.function.arguments);
             if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
           } catch { /* Invalid arguments are never executed. */ }
-          if (!args || !allowedCalls.has(name)) {
+          if (!args || !allowedCalls.has(name) || (write && !canWrite)) {
             apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: 'This tool or its arguments are not allowed for this reply.' }) });
             continue;
           }
@@ -353,113 +409,105 @@ export default function AiChat() {
             }
             break;
           }
-          setStatus(name.startsWith('read') ? 'Checking your app' : 'Working on it');
-          const res = await executeTool(name, args, {
+          setStatus(write ? 'Working on it' : 'Checking your app');
+          const result = await executeTool(name, args, {
             images: lastUser.images,
             controlEnabled: canWrite && loadAiPrefs().controlEnabled,
           });
-          ac.signal.throwIfAborted();
-          if (!name.startsWith('read')) chips = [...(chips ?? []), { label: res.label, ok: res.ok, detail: res.detail }];
-          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: res.ok, result: res.detail }) });
+          if (write) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
+          checkTurn();
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
         }
         if (proposed || failed) break;
+        partial = '';
         setStreamText('');
-        streamTextRef.current = '';
+        setSegment(round + 1);
         setStatus('Thinking');
       }
       if (!completed && !proposed && !failed) {
         failed = true;
         finalText = 'I reached the limit for checking the app. Try a more specific request.';
       }
-      // let the typing finish before the reply is saved (never longer than 4 s)
-      const until = Date.now() + 4000;
-      while (!proposed && !failed && streamTextRef.current === finalText && shownRef.current < finalText.length
-        && Date.now() < until && !document.hidden && !ac.signal.aborted) {
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      ac.signal.throwIfAborted();
     } catch (e) {
-      if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
-        aborted = true;
-        finalText = streamTextRef.current || finalText;
-        if (finalText) finalText += ' (stopped)';
-      } else {
+      aborted = ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+      failed = !aborted;
+      if (aborted) finalText = chips.length ? 'Reply stopped. See the recorded app action results.' : partial ? `${partial} (stopped)` : '';
+      else finalText = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+    }
+
+    try {
+      if (!mountedRef.current || storeRef.current.activeId !== chatId || !matchesTurn()) {
+        if (proposed) takePlan(proposed, chatId);
+        if (mountedRef.current) toast('This chat changed elsewhere. The unfinished reply was not saved.');
+        return;
+      }
+      if (!finalText.trim() && !chips.length && !aborted) {
         failed = true;
-        finalText = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+        finalText = 'Empty reply. Try again.';
+      }
+      if (failed || aborted || proposed) setPacedReplyId(null);
+      if (retry && (failed || aborted)) {
+        toast(retry.replaceId
+          ? (aborted ? 'Stopped. The original reply was kept.' : 'Could not retry. The original reply was kept.')
+          : (aborted ? 'Reply stopped.' : 'Could not get a reply. Try again.'));
+        return;
+      }
+
+      if (finalText || chips.length) {
+        const assistant: AiMsg = {
+          ...draftReply, text: finalText, ts: Date.now(), chips: chips.length ? [...chips] : undefined,
+          planId: proposed, error: failed || aborted,
+        };
+        const commit = saveReply(assistant);
+        if (!commit?.saved) toast('This reply could not be saved on this device.');
+        if (loadAiPrefs().readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
+          lastSpokenRef.current = assistant.text;
+          void speak(assistant.text).then((ok) => { if (!ok && mountedRef.current) toast('Read aloud is not available on this device'); });
+        }
       }
     } finally {
-      abortRef.current = null;
+      if (abortRef.current === ac) abortRef.current = null;
       if (mountedRef.current) {
         setBusy(false);
-        setStreamText(null);
-      }
-      streamTextRef.current = '';
-    }
-
-    if (!mountedRef.current || !matchesTurn()) {
-      if (proposed) takePlan(proposed);
-      if (mountedRef.current) toast('This chat changed elsewhere. The unfinished reply was not saved.');
-      return;
-    }
-    if (!finalText.trim() && !chips?.length) finalText = aborted ? '' : 'Empty reply. Try again.';
-    if (finalText === 'Empty reply. Try again.') failed = true;
-    if (retry && (failed || aborted)) {
-      toast(retry.replaceId
-        ? (aborted ? 'Stopped. The original reply was kept.' : 'Could not retry. The original reply was kept.')
-        : (aborted ? 'Reply stopped.' : 'Could not get a reply. Try again.'));
-      return;
-    }
-
-    if (finalText || chips?.length) {
-      const assistant: AiMsg = {
-        id: msgId(),
-        role: 'assistant',
-        text: finalText,
-        ts: Date.now(),
-        chips: chips?.length ? chips : undefined,
-        planId: proposed,
-        error: failed,
-      };
-      patchChat(chatId, (c) => ({
-        ...c,
-        messages: retry?.replaceId
-          ? c.messages.map((m) => m.id === retry.replaceId ? assistant : m)
-          : [...c.messages, assistant].slice(-200),
-        updatedAt: Date.now(),
-      }));
-      if (loadAiPrefs().readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
-        lastSpokenRef.current = assistant.text;
-        void speak(assistant.text).then((ok) => { if (!ok) toast('Read aloud is not available on this device'); });
+        setLiveReply(null);
+        setStreamText('');
       }
     }
   };
 
-  const streamTextRef = useRef('');
-  const stop = () => abortRef.current?.abort();
-
-  const resolvePlan = (messageId: string, result: { label: string; ok: boolean; detail?: string }, text: string) => {
-    patchChat(chat.id, (c) => ({
-      ...c, updatedAt: Date.now(),
-      messages: c.messages.map((m) => m.id === messageId
-        ? { ...m, text, planId: undefined, chips: [...(m.chips ?? []), result] }
-        : m),
-    }));
+  const stop = () => {
+    if (!abortRef.current) return;
+    setStatus('Stopping');
+    abortRef.current.abort();
   };
 
-  const approvePlan = async (messageId: string, planId: string) => {
+  const resolvePlan = (chatId: string, expected: AiMsg[], messageId: string, result: AiToolChip, text: string) => {
+    const commit = saveTranscript(chatId, expected, (messages) => messages.map((m) => m.id === messageId
+      ? { ...m, text, planId: undefined, chips: [...(m.chips ?? []), result] }
+      : m));
+    if (!commit?.saved) reportUnsavedReceipt(result);
+  };
+
+  const approvePlan = async (messageId: string, planId: string, typed = false) => {
     if (abortRef.current || executingApproval.current) return;
+    const active = activeChat(storeRef.current);
+    if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)
+      || !active.messages.some((m) => m.id === messageId && m.planId === planId)) {
+      toast('The pending approval changed. Nothing was applied.');
+      return;
+    }
     if (!loadAiPrefs().controlEnabled) { toast('AI control is off. Nothing was changed.'); return; }
-    const plan = takePlan(planId, chat.id);
+    const plan = takePlan(planId, active.id);
     if (!plan?.operation) {
       toast('This approval is no longer available. Ask again to review the exact change.');
       return;
     }
     executingApproval.current = true;
+    if (typed) setInput('');
     setBusy(true);
     try {
       const result = await executeTool(plan.operation.name, plan.operation.args, { approval: plan, controlEnabled: true });
-      if (mountedRef.current) resolvePlan(messageId, result, result.ok ? 'The approved change was applied.' : 'The proposed change was not applied.');
-      else toast(result.label);
+      resolvePlan(active.id, active.messages, messageId, result, result.ok ? 'The approved change was applied.' : 'The proposed change was not applied.');
     } catch {
       toast('Could not finish applying that change. Check the app before trying again.');
     } finally {
@@ -470,21 +518,24 @@ export default function AiChat() {
 
   const cancelPlan = (messageId: string, planId: string) => {
     if (abortRef.current || executingApproval.current) return;
-    if (!takePlan(planId, chat.id)) { toast('This approval is no longer available.'); return; }
-    resolvePlan(messageId, { label: 'Cancelled', ok: true }, 'The proposed change was not applied.');
+    const active = activeChat(storeRef.current);
+    if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)
+      || !active.messages.some((m) => m.id === messageId && m.planId === planId) || !takePlan(planId, active.id)) {
+      toast('This approval is no longer available.');
+      return;
+    }
+    resolvePlan(active.id, active.messages, messageId, { label: 'Cancelled', ok: true }, 'The proposed change was not applied.');
   };
 
   const regenerate = () => {
-    const last = chat.messages[chat.messages.length - 1];
-    if (!last || last.planId || last.chips?.length) return;
-    const history = last.role === 'assistant' ? chat.messages.slice(0, -1) : chat.messages;
-    const source = history[history.length - 1];
-    if (source?.role !== 'user') return;
-    if (source.hadImages && !source.images?.length) {
+    const retry = retrySource(chat.messages);
+    if (!retry) return;
+    const source = retry.history[retry.history.length - 1];
+    if (source.hadImages && !source.images?.some(isGroqImage)) {
       toast('The original image is not saved. Attach it again and send a new message.');
       return;
     }
-    void send({ history, replaceId: last.role === 'assistant' ? last.id : undefined });
+    void send(retry);
   };
 
   const editMsg = (m: AiMsg) => {
@@ -507,6 +558,7 @@ export default function AiChat() {
     const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
     if (!imgs.length) { toast('Only images can be attached'); return; }
     const targetId = chat.id;
+    pickingFiles.current++;
     try {
       const urls = await Promise.all(imgs.slice(0, MAX_ATTS - atts.length).map(fileToDataUrl));
       if (!mountedRef.current) return;
@@ -514,6 +566,8 @@ export default function AiChat() {
       setAtts((a) => [...a, ...urls].slice(0, MAX_ATTS));
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not read image');
+    } finally {
+      pickingFiles.current--;
     }
   };
 
@@ -532,6 +586,7 @@ export default function AiChat() {
 
   const pickDocs = async (files: File[]) => {
     const targetId = chat.id;
+    pickingFiles.current++;
     try {
       const out: { name: string; text: string }[] = [];
       for (const f of files.slice(0, 4 - docs.length)) {
@@ -544,6 +599,8 @@ export default function AiChat() {
       toast(out.length === 1 ? `Attached ${out[0].name}` : `Attached ${out.length} files`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Couldn't read that file");
+    } finally {
+      pickingFiles.current--;
     }
   };
 
@@ -556,7 +613,8 @@ export default function AiChat() {
   };
 
   const restoreDraft = (id: string) => {
-    if (listening || micDesiredRef.current || recRef.current) void stopMic(false);
+    setPacedReplyId(null);
+    if (listening || micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
     void stopSpeaking();
     drafts.current.set(chat.id, { text: input, images: atts, docs, editId: editingMessageId });
     const draft = drafts.current.get(id);
@@ -570,7 +628,7 @@ export default function AiChat() {
     if (abortRef.current || executingApproval.current) return;
     const c = newChat();
     restoreDraft(c.id);
-    persist({ chats: [c, ...storeRef.current.chats].slice(0, 40), activeId: c.id }, c.id);
+    persist({ chats: [c, ...storeRef.current.chats].slice(0, MAX_CHATS), activeId: c.id }, c.id);
     closeSidebar();
   };
 
@@ -613,183 +671,155 @@ export default function AiChat() {
   };
 
   // ── voice ──────────────────────────────────────────────────────
-  const nativeHandle = useRef<{ remove: () => Promise<unknown> } | null>(null);
-  const nativeStateHandle = useRef<{ remove: () => Promise<unknown> } | null>(null);
-  const micDesiredRef = useRef(false);   // user wants dictation running
-  const micStartingRef = useRef(false);  // start()/restart re-entry guard
-  const micBaseRef = useRef('');         // input text when the session began
-  const micHeardRef = useRef(false);     // ≥1 partial heard in this session
-  const micRestartsRef = useRef(0);      // consecutive silent auto-restarts
-  const micWeStoppedRef = useRef(false); // stop came from us (tap/send/unmount)
-  const micSessionRef = useRef(0);       // bumps on every new session
-  const micKeepRef = useRef(false);      // accept words that arrive after stop
+  type NativeHandle = { remove: () => Promise<unknown> };
+  const nativeHandles = useRef<NativeHandle[]>([]);
+  const micDesiredRef = useRef(false); // also true while awaiting permission
+  const micStartingRef = useRef(false);
+  const micBaseRef = useRef('');
+  const micHeardRef = useRef(false);
+  const micRestartsRef = useRef(0);
+  const micSessionRef = useRef(0);
+  const micKeepRef = useRef(false);
   const micPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const removeNativeListeners = async () => {
-    try { await nativeHandle.current?.remove(); } catch { /* gone */ }
-    try { await nativeStateHandle.current?.remove(); } catch { /* gone */ }
-    nativeHandle.current = null;
-    nativeStateHandle.current = null;
+  const micIsCurrent = (session: number) => mountedRef.current && session === micSessionRef.current;
+  const micIsLive = (session: number) => micIsCurrent(session) && micDesiredRef.current;
+  const removeNativeHandle = async (handle: NativeHandle) => {
+    try { await handle.remove(); } catch { /* removed */ }
   };
-
+  const detachNativeListeners = () => {
+    const handles = nativeHandles.current;
+    nativeHandles.current = [];
+    return Promise.all(handles.map(removeNativeHandle));
+  };
   const clearMicPoll = () => {
     if (micPollRef.current) { clearInterval(micPollRef.current); micPollRef.current = null; }
   };
 
   const stopMic = async (keepLastWords = true) => {
-    const session = micSessionRef.current;
+    // Invalidate every pending start/restart immediately. Suppress old callbacks after chat changes.
+    const session = keepLastWords ? micSessionRef.current : ++micSessionRef.current;
     micKeepRef.current = keepLastWords;
-    micWeStoppedRef.current = true;
     micDesiredRef.current = false;
     clearMicPoll();
+    if (mountedRef.current) setListening(false);
     if (Capacitor.isNativePlatform()) {
-      setListening(false);
+      const listeners = keepLastWords ? undefined : detachNativeListeners();
       try { await SpeechRecognition.stop(); } catch { /* already stopped */ }
-      // the final words arrive shortly after stop
-      if (keepLastWords) await new Promise((r) => setTimeout(r, 700));
-      if (session !== micSessionRef.current) return; // a new session has started
-      micKeepRef.current = false;
-      await removeNativeListeners();
+      await listeners;
+      if (keepLastWords) {
+        await new Promise((r) => setTimeout(r, 700));
+        if (session !== micSessionRef.current) return;
+        micKeepRef.current = false;
+        await detachNativeListeners();
+      }
     } else {
       const rec = recRef.current;
-      if (!keepLastWords) recRef.current = null; // Ignore late results after a send or chat switch.
+      if (!keepLastWords) recRef.current = null;
       try { rec?.stop(); } catch { /* already stopped */ }
+      micKeepRef.current = false;
     }
-    setListening(false);
   };
 
-  // Android ends the session itself (pause → onEndOfSpeech, silence/error →
-  // onError with NO event at all). Without this, the first pause killed the
-  // mic for good — "only a few words caught, then cannot turn it back on".
-  const restartNativeMic = async () => {
-    if (!micDesiredRef.current || micWeStoppedRef.current || micStartingRef.current) return;
-    if (!micHeardRef.current) micRestartsRef.current += 1;
-    if (micRestartsRef.current > 3) {
-      await stopMic();
+  const startMicPoll = (session: number) => {
+    clearMicPoll();
+    micPollRef.current = setInterval(() => {
+      if (!micIsLive(session) || micStartingRef.current) return;
+      void (async () => {
+        try {
+          const st = await SpeechRecognition.isListening();
+          if (micIsLive(session) && !st.listening) await startNativeMic(session, true);
+        } catch { /* retry next tick */ }
+      })();
+    }, 1100);
+  };
+
+  // Android stops automatically after a pause. The poll handles silent errors too.
+  const startNativeMic = async (session: number, restart = false) => {
+    if (!micIsLive(session) || micStartingRef.current) return;
+    if (restart && !micHeardRef.current && ++micRestartsRef.current > 3) {
+      void stopMic(false);
       toast('Did not hear anything — tap the mic and try again');
       return;
     }
     micStartingRef.current = true;
     try {
-      await new Promise((r) => setTimeout(r, 700));
-      if (!micDesiredRef.current || micWeStoppedRef.current) return;
-      await removeNativeListeners();
-      micBaseRef.current = inputRef.current ? `${inputRef.current} ` : '';
-      micHeardRef.current = false;
-      const opts = { language: 'en-US', maxResults: 5, prompt: 'Speak now', partialResults: true, popup: false };
-      nativeHandle.current = await SpeechRecognition.addListener('partialResults', onNativePartial);
-      nativeStateHandle.current = await SpeechRecognition.addListener('listeningState', onNativeState);
-      try {
-        await SpeechRecognition.start(opts);
-      } catch {
-        await new Promise((r) => setTimeout(r, 800));
-        await SpeechRecognition.start(opts);
-      }
-      startMicPoll();
-    } catch {
-      await stopMic();
-      toast('The mic stopped. Tap it to start again');
-    } finally {
-      micStartingRef.current = false;
-    }
-  };
-
-  const onNativePartial = (data: { matches?: string[] }) => {
-    const txt = data?.matches?.[0];
-    if (txt && (micDesiredRef.current || micKeepRef.current)) {
-      micHeardRef.current = true;
-      micRestartsRef.current = 0;
-      setInput(micBaseRef.current + txt);
-      setTimeout(grow, 0);
-    }
-  };
-
-  const onNativeState = (d: { status?: string }) => {
-    if (d?.status === 'stopped' && micDesiredRef.current && !micWeStoppedRef.current) {
-      void restartNativeMic();
-    }
-  };
-
-  // Safety net: catch silent deaths (ERROR_SPEECH_TIMEOUT / NO_MATCH / busy)
-  // that emit no listeningState event at all.
-  const startMicPoll = () => {
-    clearMicPoll();
-    micPollRef.current = setInterval(() => {
-      if (!micDesiredRef.current || micWeStoppedRef.current || micStartingRef.current) return;
-      void (async () => {
+      if (restart) {
+        await new Promise((r) => setTimeout(r, 700));
+      } else {
         try {
           const st = await SpeechRecognition.isListening();
-          if (!st.listening) await restartNativeMic();
-        } catch { /* next tick */ }
-      })();
-    }, 1100);
-  };
-
-  const startNativeMic = async () => {
-    if (micStartingRef.current) return;
-    micStartingRef.current = true;
-    try {
-      // clean slate — a leftover session makes the next start() fail
-      try {
-        const st = await SpeechRecognition.isListening();
-        if (st.listening) { await SpeechRecognition.stop(); await new Promise((r) => setTimeout(r, 400)); }
-      } catch { /* not listening */ }
-      await removeNativeListeners();
-      micWeStoppedRef.current = false;
+          if (micIsLive(session) && st.listening) {
+            await SpeechRecognition.stop();
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        } catch { /* stale native recognizer */ }
+      }
+      if (!micIsLive(session)) return;
+      await detachNativeListeners();
+      if (!micIsLive(session)) return;
       micBaseRef.current = inputRef.current ? `${inputRef.current} ` : '';
       micHeardRef.current = false;
-      micRestartsRef.current = 0;
-      micSessionRef.current += 1;
-      micKeepRef.current = false;
-      nativeHandle.current = await SpeechRecognition.addListener('partialResults', onNativePartial);
-      nativeStateHandle.current = await SpeechRecognition.addListener('listeningState', onNativeState);
+      const partialHandle = await SpeechRecognition.addListener('partialResults', (data) => {
+        const txt = data?.matches?.[0];
+        if (txt && micIsCurrent(session) && (micDesiredRef.current || micKeepRef.current)) {
+          micHeardRef.current = true;
+          micRestartsRef.current = 0;
+          setInput(micBaseRef.current + txt);
+          setTimeout(grow, 0);
+        }
+      });
+      if (!micIsLive(session)) { await removeNativeHandle(partialHandle); return; }
+      nativeHandles.current.push(partialHandle);
+      const stateHandle = await SpeechRecognition.addListener('listeningState', (data) => {
+        if (data?.status === 'stopped' && micIsLive(session)) void startNativeMic(session, true);
+      });
+      if (!micIsLive(session)) {
+        await removeNativeHandle(stateHandle);
+        await detachNativeListeners();
+        return;
+      }
+      nativeHandles.current.push(stateHandle);
       const opts = { language: 'en-US', maxResults: 5, prompt: 'Speak now', partialResults: true, popup: false };
       try {
         await SpeechRecognition.start(opts);
       } catch {
-        // recognizer still busy — stop, breathe, retry once
-        try { await SpeechRecognition.stop(); } catch { /* noop */ }
+        if (!micIsLive(session)) return;
+        try { await SpeechRecognition.stop(); } catch { /* already stopped */ }
         await new Promise((r) => setTimeout(r, 600));
+        if (!micIsLive(session)) return;
         await SpeechRecognition.start(opts);
       }
-      startMicPoll();
+      if (!micIsLive(session)) {
+        // The bridge call may have become active after our original Stop returned.
+        try { await SpeechRecognition.stop(); } catch { /* already stopped */ }
+        await detachNativeListeners();
+        return;
+      }
+      startMicPoll(session);
       setListening(true);
     } catch (e) {
-      setListening(false);
-      micDesiredRef.current = false;
-      await removeNativeListeners();
+      if (!micIsLive(session)) return;
+      void stopMic(false);
       toast(`Mic: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       micStartingRef.current = false;
     }
   };
 
-  // app sent to the background: stop listening and talking
   useEffect(() => {
     const onHide = () => {
       if (!document.hidden) return;
-      if (micDesiredRef.current || recRef.current) void stopMic(false);
+      if (micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
       void stopSpeaking();
     };
     document.addEventListener('visibilitychange', onHide);
     return () => document.removeEventListener('visibilitychange', onHide);
   }, []);
 
-  // unmount: release the recognizer
   useEffect(() => () => {
-    micWeStoppedRef.current = true;
-    micDesiredRef.current = false;
-    micKeepRef.current = false;
     void stopSpeaking();
-    clearMicPoll();
-    if (Capacitor.isNativePlatform()) {
-      try { void SpeechRecognition.stop(); } catch { /* gone */ }
-      void removeNativeListeners();
-    } else {
-      const rec = recRef.current;
-      recRef.current = null;
-      try { rec?.stop(); } catch { /* already stopped */ }
-    }
+    if (micDesiredRef.current || micKeepRef.current || nativeHandles.current.length || recRef.current) void stopMic(false);
   }, []);
 
   const mic = async () => {
@@ -797,22 +827,31 @@ export default function AiChat() {
       await stopMic();
       return;
     }
+    if (micStartingRef.current) return;
+    const session = ++micSessionRef.current;
+    micDesiredRef.current = true;
+    micKeepRef.current = false;
+    micRestartsRef.current = 0;
     await stopSpeaking(); // otherwise the mic hears the reply
+    if (!micIsLive(session)) return;
 
     // ── APK: native recognizer (WebView has no webkitSpeechRecognition) ──
     if (Capacitor.isNativePlatform()) {
       try {
         let perm = await SpeechRecognition.checkPermissions();
+        if (!micIsLive(session)) return;
         if (perm.speechRecognition !== 'granted') {
           perm = await SpeechRecognition.requestPermissions();
+          if (!micIsLive(session)) return;
         }
         if (perm.speechRecognition !== 'granted') {
+          micDesiredRef.current = false;
           toast('Microphone permission denied — allow it for Sprint Command in Android settings');
           return;
         }
-        micDesiredRef.current = true;
-        await startNativeMic();
+        await startNativeMic(session);
       } catch (e) {
+        if (!micIsLive(session)) return;
         micDesiredRef.current = false;
         setListening(false);
         toast(`Mic: ${e instanceof Error ? e.message : String(e)}`);
@@ -828,6 +867,7 @@ export default function AiChat() {
           onend: () => void; onerror: (e: { error: string }) => void })
       | undefined;
     if (!Ctor) {
+      micDesiredRef.current = false;
       toast("Voice input isn't supported in this browser — try Chrome or Brave on desktop");
       return;
     }
@@ -836,20 +876,29 @@ export default function AiChat() {
       rec.lang = 'en-US';
       rec.interimResults = true;
       rec.continuous = false;
-      const base = input ? `${input} ` : '';
+      const base = inputRef.current ? `${inputRef.current} ` : '';
       rec.onresult = (e) => {
-        if (recRef.current !== rec) return;
+        if (!micIsCurrent(session) || recRef.current !== rec) return;
         let txt = '';
         for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
         setInput(base + txt);
         setTimeout(grow, 0);
       };
-      rec.onend = () => { if (recRef.current === rec) { setListening(false); recRef.current = null; } };
-      rec.onerror = (ev) => { if (recRef.current === rec) { recRef.current = null; setListening(false); toast(`Mic: ${ev.error}`); } };
-      rec.start();
+      const ended = () => {
+        if (!micIsCurrent(session) || recRef.current !== rec) return false;
+        recRef.current = null;
+        micDesiredRef.current = false;
+        setListening(false);
+        return true;
+      };
+      rec.onend = ended;
+      rec.onerror = (ev) => { if (ended()) toast(`Mic: ${ev.error}`); };
       recRef.current = rec;
+      rec.start();
       setListening(true);
     } catch {
+      recRef.current = null;
+      micDesiredRef.current = false;
       toast('Could not start the microphone');
     }
   };
@@ -869,7 +918,24 @@ export default function AiChat() {
 
   const visibleChats = filterChats(sortChats(store.chats), query);
   const plansById = new Map(loadPlans().filter((p) => p.chatId === chat.id && p.operation).map((p) => [p.id, p]));
-  const isHome = chat.messages.length === 0 && streamText === null;
+  const currentReply = liveReply?.chatId === chat.id ? liveReply : null;
+  const isHome = chat.messages.length === 0 && !currentReply;
+  const hasDraft = hasChatContent(input, atts.length, docs.length) || !!editingMessageId;
+  const draftModel = useMemo(() => {
+    const retry = !hasDraft && retrySource(chat.messages);
+    const prefix = retry ? retry.history : historyBeforeDraft(chat.messages, editingMessageId);
+    const history: AiMsg[] = hasDraft
+      ? [...prefix, { id: 'draft', role: 'user', text: '', images: atts, ts: 0 }]
+      : [...prefix];
+    return modelForGroq(buildChatContext(history));
+  }, [atts, chat.messages, editingMessageId, hasDraft]);
+  const outgoingModel = currentReply?.model ?? draftModel;
+  const researchPaused = currentReply?.researchPaused ?? (prefs.researchMode && outgoingModel === GROQ_VISION_MODEL);
+  const messages = currentReply && !chat.messages.some((m) => m.id === currentReply.message.id)
+    ? currentReply.replaceId
+      ? chat.messages.map((m) => m.id === currentReply.replaceId ? currentReply.message : m)
+      : [...chat.messages, currentReply.message]
+    : chat.messages;
   useLayoutEffect(grow, [input]);
 
   const composerEl = (
@@ -937,7 +1003,7 @@ export default function AiChat() {
             {listening ? <MicOff size={18} /> : <Mic size={18} />}
           </button>
           {busy ? (
-            <button className="ai-send" disabled={streamText === null} onClick={stop} aria-label={streamText === null ? 'Applying approved change' : 'Stop reply'}><Square size={13} /></button>
+            <button className="ai-send" disabled={!liveReply} onClick={stop} aria-label={!liveReply ? 'Applying approved change' : 'Stop reply'}><Square size={13} /></button>
           ) : (
             <button
               className="ai-send"
@@ -1004,7 +1070,10 @@ export default function AiChat() {
       <button className="ai-sidebar-toggle rounded-lg" onClick={toggleResearch} aria-pressed={prefs.researchMode}><span className="flex items-center gap-2"><Globe size={16} /> Web research</span><span className="text-xs text-muted">{prefs.researchMode ? 'On' : 'Off'}</span></button>
       <button className="ai-sidebar-toggle rounded-lg" onClick={toggleReadAloud} aria-pressed={prefs.readAloud}><span className="flex items-center gap-2"><Volume2 size={16} /> Read aloud</span><span className="text-xs text-muted">{prefs.readAloud ? 'On' : 'Off'}</span></button>
       <Link to="/settings" onClick={closeSidebar} className="ai-sidebar-toggle rounded-lg">AI control <span className="text-xs text-muted">{prefs.controlEnabled ? 'On' : 'Off'}</span></Link>
-      <p className="px-2 py-2 text-xs text-muted break-words">Day {selectedDay} of 84 · {atts.length ? GROQ_VISION_MODEL : GROQ_MODEL}</p>
+      <button className="ai-sidebar-toggle rounded-lg" onClick={() => setPrefs({ ...prefs, deepThinking: !prefs.deepThinking })} aria-pressed={prefs.deepThinking}><span>Deep thinking</span><span className="text-xs text-muted">{prefs.deepThinking ? 'On' : 'Off'}</span></button>
+      {outgoingModel === GROQ_VISION_MODEL && prefs.deepThinking && <p className="px-2 py-1 text-xs text-muted">Image replies use balanced thinking.</p>}
+      {researchPaused && <p className="px-2 py-1 text-xs text-muted">Web research is paused for replies that use images. Use a text-only chat to search.</p>}
+      <p className="px-2 py-2 text-xs text-muted break-words">Day {selectedDay} of 84 · {outgoingModel}</p>
     </details>
   </ChatSidebar>;
 
@@ -1026,7 +1095,8 @@ export default function AiChat() {
           </div>
         )}
 
-        {chat.messages.map((m, i) => {
+        {messages.map((m, i) => {
+          const isStreaming = currentReply?.message.id === m.id;
           const pending = m.planId ? plansById.get(m.planId) : undefined;
           return <div key={m.id} className={m.role === 'user' ? 'ai-row-user' : 'ai-row-ai'}>
             {m.role === 'user' ? (
@@ -1050,7 +1120,14 @@ export default function AiChat() {
                     ))}
                   </div>
                 )}
-                {m.text && <RenderMd text={m.text} />}
+                {isStreaming || pacedReplyId === m.id ? (
+                  <StreamingReply
+                    text={isStreaming ? streamText : m.text}
+                    status={isStreaming ? status : undefined}
+                    segment={segment}
+                    onGrow={() => { if (atBottomRef.current) scrollToEnd(); }}
+                  />
+                ) : m.text && <RenderMd text={m.text} />}
                 {pending ? (
                   <div className="card mt-3 whitespace-pre-wrap">
                     <strong>{pending.summary}</strong>
@@ -1061,32 +1138,19 @@ export default function AiChat() {
                     </div>
                   </div>
                 ) : m.planId ? <p className="text-sm text-muted mt-2">This approval is no longer available. Ask again to review the exact change.</p> : null}
-                {m.text && <ArtifactCards text={m.text} onOpen={setArtifact} />}
-                <div className="ai-meta">
+                {!isStreaming && m.text && <ArtifactCards text={m.text} onOpen={setArtifact} />}
+                {!isStreaming && <div className="ai-meta">
                   {hhmm(m.ts)}
                   {m.text && <button onClick={() => copyMsg(m)} aria-label="Copy reply" title="Copy reply"><Copy size={13} /></button>}
                   {!m.planId && !m.chips?.length && i === chat.messages.length - 1 && chat.messages[i - 1]?.role === 'user' && (
                     <button onClick={regenerate} disabled={busy} aria-label="Regenerate reply" title="Regenerate reply"><RefreshCw size={13} /></button>
                   )}
-                </div>
+                </div>}
               </div>
             )}
           </div>;
         })}
 
-        {streamText !== null && (
-          <div className="ai-row-ai">
-            <div className="ai-assistant">
-              <div className="ai-name">{ASSISTANT_NAME}</div>
-              <StreamingReply
-                text={streamText}
-                status={status}
-                shownRef={shownRef}
-                onGrow={() => { if (atBottomRef.current) scrollToEnd(); }}
-              />
-            </div>
-          </div>
-        )}
 
       </div>
         {!atBottom && (

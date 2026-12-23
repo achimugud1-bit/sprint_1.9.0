@@ -39,15 +39,23 @@ function artifactTitle(lang: Artifact['lang'], code: string): string {
 }
 
 /** "APPROVED <plan_id>" is the only approval (a typed "yes" is not) (pure). */
-export function parseApproval(text: string): { approved: boolean; planId: string | null } {
-  const m = /^\s*APPROVED\s+([A-Za-z0-9_-]+)/i.exec(text);
+export function parseApproval(text: string, hasAttachments = false): { approved: boolean; planId: string | null } {
+  const m = hasAttachments ? null : /^APPROVED[ \t]+([A-Za-z0-9_-]+)$/i.exec(text.trim());
   return { approved: !!m, planId: m?.[1] ?? null };
 }
 
 export type ChatMode = 'chat' | 'answer' | 'action' | 'unclear';
 
-/** Parse the classifier's {"mode":"..."} reply — tolerant of chatter (pure). */
-export function parseMode(raw: string): ChatMode | null {
+/** The live classifier must return exactly the expected object before it can enable writes. */
+export function parseMode(raw: string, strict = false): ChatMode | null {
+  if (strict) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && Object.keys(parsed).length === 1
+        && ['chat', 'answer', 'action', 'unclear'].includes(parsed.mode)) return parsed.mode;
+    } catch { /* unrecognized */ }
+    return null;
+  }
   const m = /{"mode"\s*:\s*"(chat|answer|action|unclear)"}/i.exec(raw)
     ?? /"(chat|answer|action|unclear)"/i.exec(raw);
   return m ? (m[1].toLowerCase() as ChatMode) : null;

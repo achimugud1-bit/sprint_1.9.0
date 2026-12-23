@@ -64,7 +64,7 @@ function checkSetupError(error: { code?: string } | null): void {
 }
 
 async function seedLocalRows(): Promise<void> {
-  await db.transaction('rw', [db.taskCompletion, db.touches, db.money, db.rituals, db.evidence, db.guides, db.kv, db.outbox], async () => {
+  await db.transaction('rw', [db.taskCompletion, db.touches, db.money, db.rituals, db.evidence, db.blobs, db.guides, db.kv, db.outbox], async () => {
     const known = new Set((await db.outbox.toArray()).map(keyOf));
     const seed = async (tbl: string, id: string | number, row: unknown) => {
       if (!known.has(key(tbl, id))) await enqueue(tbl, 'upsert', String(id), row);
@@ -73,7 +73,11 @@ async function seedLocalRows(): Promise<void> {
     for (const row of await db.touches.toArray()) await seed('touches', row.id, row);
     for (const row of await db.money.toArray()) await seed('money', row.id, row);
     for (const row of await db.rituals.toArray()) await seed('rituals', row.week, row);
-    for (const row of await db.evidence.toArray()) await seed('evidence', row.id, row);
+    for (const row of await db.evidence.toArray()) {
+      // A portable backup may contain just evidence metadata. Don't seed a
+      // write for bytes we don't have: the matching account can still pull its file.
+      if (row.storagePath || matchesEvidenceVersion(row, await db.blobs.get(row.id))) await seed('evidence', row.id, row);
+    }
     for (const row of await db.guides.toArray()) await seed('guides', row.dayN, row);
     for (const row of localChatTriples()) await seed(row.tbl, row.rowId, row.row);
     const settings = await db.kv.get('settings');

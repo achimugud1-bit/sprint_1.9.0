@@ -568,12 +568,15 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         const blob = dataUrlToBlob(url);
         if (!blob) return fail('Could not read that image');
 
-        let hit = typeof args.slotId === 'string' ? SLOT_INDEX.find((x) => x.slot.id === args.slotId) : undefined;
+        const explicitSlot = typeof args.slotId === 'string' ? args.slotId : undefined;
+        let hit = explicitSlot !== undefined ? SLOT_INDEX.find((x) => x.slot.id === explicitSlot) : undefined;
+        if (explicitSlot !== undefined && !hit) return fail('No matching evidence slot.');
+        const have = new Set(st.evidence.flatMap((e) => [e.id, e.slotId]));
+        if (hit && have.has(hit.slot.id)) return fail('That evidence slot is occupied. Use Replace on the task to confirm an intentional replacement.');
         if (!hit) {
           const dayN = Number(args.dayN) || st.selectedDay;
           const day = dayByN(dayN);
           const tasks = tasksForScenario(day, st.settings.scenario);
-          const have = new Set(st.evidence.map((e) => e.id));
           outer: for (const t of tasks) {
             for (const slot of t.evidence ?? []) {
               if (!have.has(slot.id)) {

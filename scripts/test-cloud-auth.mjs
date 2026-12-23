@@ -57,9 +57,14 @@ test('runtime authorizes only verified local owners and aborts obsolete requests
     setItem: (key, value) => local.set(key, value),
     removeItem: (key) => local.delete(key),
   });
-  restore('fetch', (_input, init) => new Promise((_resolve, reject) => {
+  restore('window', { location: { origin: project } }); // The configured project can share the app origin.
+  restore('fetch', (input, init) => new Promise((_resolve, reject) => {
     assert.ok(init.signal);
     assert.equal(init.redirect, 'error');
+    const request = new Request(input, init);
+    assert.equal(new URL(request.url).origin, window.location.origin);
+    assert.equal(request.cache, 'no-store');
+    assert.equal(request.headers.get('Authorization'), 'Bearer mock-token');
     init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
   }));
   restore('__mockCloudDb', {
@@ -124,7 +129,10 @@ test('runtime authorizes only verified local owners and aborts obsolete requests
   assert.throws(() => auth.assertCloudSyncContextCurrent(initialContext), { code: 'stale' });
   await assert.rejects(transport(`${project}/rest/v1/evidence`));
   const context = await auth.getCloudSyncContext();
-  const aborts = assert.rejects(transport(`${project}/rest/v1/evidence`), { name: 'AbortError' });
+  const request = new Request(`${project}/rest/v1/evidence`, {
+    cache: 'force-cache', headers: { Authorization: 'Bearer mock-token' },
+  });
+  const aborts = assert.rejects(transport(request), { name: 'AbortError' });
   auth.saveSupabase('https://other.example', publicKey);
   await aborts;
   assert.throws(() => auth.assertCloudSyncContextCurrent(context), { code: 'stale' });

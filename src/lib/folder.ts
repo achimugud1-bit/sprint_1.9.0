@@ -156,7 +156,43 @@ async function equalBytes(a: Blob, b: Blob): Promise<boolean> {
   return true;
 }
 
-export type FolderWriteResult = { ok: true; path: string } | { ok: false; path: string; error: string };
+// Each block is hashed separately so verifying a large video does not require
+// reading it all into memory. The marker stores only the final digest.
+async function fingerprint(blob: Blob): Promise<string> {
+  const block = 1024 * 1024;
+  const digests = new Uint8Array(Math.ceil(blob.size / block) * 32);
+  for (let i = 0; i < blob.size; i += block) {
+    const bytes = await blob.slice(i, i + block).arrayBuffer();
+    digests.set(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), i / block * 32);
+  }
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', digests)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface FolderCheck { path: string; size: number; digest?: string; local?: Blob }
+
+/** Check the active destination using only existing handles. Never create entries or prompt. */
+export async function verifyFolderFiles(destinationId: string, checks: FolderCheck[]): Promise<boolean[]> {
+  if (!checks.length) return [];
+  return withFolderLock(async () => {
+    const destination = await getDestination();
+    if (!destination || destination.id !== destinationId || await queryPermission(destination.handle) !== 'granted') return checks.map(() => false);
+    const verified: boolean[] = [];
+    for (const check of checks) {
+      try {
+        const { directory, filename } = parseTargetPath(check.path);
+        const dir = await destination.handle.getDirectoryHandle(directory, { create: false });
+        const handle = await dir.getFileHandle(filename, { create: false });
+        const file = await handle.getFile();
+        verified.push(file.size === check.size && (check.digest !== undefined
+          ? await fingerprint(file) === check.digest
+          : !!check.local && await equalBytes(file, check.local)));
+      } catch { verified.push(false); }
+    }
+    return verified;
+  });
+}
+
+export type FolderWriteResult = { ok: true; path: string; digest: string } | { ok: false; path: string; error: string };
 
 /** Never intentionally open an occupied path for writing. An identical file already counts as filed. */
 export async function writeToFolder(
@@ -165,6 +201,11 @@ export async function writeToFolder(
   return withFolderLock(async () => {
     const bad = (error: string): FolderWriteResult => ({ ok: false, path: relPath, error });
     const conflict = () => bad('A different file already uses this name. Nothing was overwritten.');
+    const verified = async (): Promise<FolderWriteResult> => {
+      const digest = await fingerprint(blob);
+      await assertCurrent?.();
+      return { ok: true, path: relPath, digest };
+    };
     try {
       const { directory, filename } = parseTargetPath(relPath);
       const destination = await getDestination();
@@ -180,8 +221,7 @@ export async function writeToFolder(
       }
       if (existing) {
         if (!await equalBytes(await existing.getFile(), blob)) return conflict();
-        await assertCurrent?.();
-        return { ok: true, path: relPath };
+        return await verified();
       }
       await assertCurrent?.();
       const file = await dir.getFileHandle(filename, { create: true });
@@ -190,8 +230,7 @@ export async function writeToFolder(
       const first = await file.getFile();
       if (first.size > 0) {
         if (!await equalBytes(first, blob)) return conflict();
-        await assertCurrent?.();
-        return { ok: true, path: relPath };
+        return await verified();
       }
       const options = { mode: 'exclusive', keepExistingData: true } as const;
       const writable = await file.createWritable(options);
@@ -200,8 +239,7 @@ export async function writeToFolder(
         if (before.size > 0) {
           await writable.abort();
           if (!await equalBytes(before, blob)) return conflict();
-          await assertCurrent?.();
-          return { ok: true, path: relPath };
+          return await verified();
         }
         await assertCurrent?.();
         await writable.write(blob);
@@ -212,28 +250,16 @@ export async function writeToFolder(
           await writable.abort();
           return conflict();
         }
+        await assertCurrent?.();
         await writable.close();
       } catch (err) {
         try { await writable.abort(); } catch { /* Preserve the original write error. */ }
         throw err;
       }
       if (!await equalBytes(await file.getFile(), blob)) return bad('Could not verify the written file.');
-      await assertCurrent?.();
-      return { ok: true, path: relPath };
+      return await verified();
     } catch (err) {
       return bad(err instanceof Error ? err.message : String(err));
     }
   });
-}
-
-/** Explicit browser/WebView fallback. A download is not a confirmed folder write. */
-export function downloadInstead(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }

@@ -10,6 +10,7 @@ import { attachTaskIds, splitGuide } from '../lib/guideSplit';
 import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
 import { arrangeGuide, getGroqKey } from '../lib/groq';
 import { tasksForScenario } from '../lib/compute';
+import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
 
 export interface Settings {
@@ -60,7 +61,8 @@ interface State {
   updateMoney: (id: string, patch: Partial<MoneyRow>) => Promise<void>;
   deleteMoney: (id: string) => Promise<void>;
 
-  saveRitual: (r: RitualRow) => Promise<void>;
+  /** An explicit expected revision (or null for a new week) prevents stale edits. */
+  saveRitual: (r: RitualRow, expectedUpdatedAt?: number | null) => Promise<boolean>;
   removeEvidence: (id: string) => Promise<void>;
 
   toast: (text: string, undo?: () => void) => void;
@@ -222,16 +224,22 @@ export const useStore = create<State>((set, get) => ({
   },
 
   addTouch: async (t) => {
+    if (!isIsoCalendarDate(t.date)) throw new Error('Choose a valid outreach date.');
     const row: TouchRow = { ...t, updatedAt: Date.now() };
     await saveRow(db.touches, 'touches', row.id, row);
     set((s) => ({ touches: [row, ...s.touches] }));
   },
 
   updateTouch: async (id, patch) => {
-    const existing = get().touches.find((x) => x.id === id);
-    if (!existing) return;
-    const row: TouchRow = { ...existing, ...patch, updatedAt: Date.now() };
-    await saveRow(db.touches, 'touches', id, row);
+    const row = await db.transaction('rw', db.touches, db.outbox, async () => {
+      const current = await db.touches.get(id);
+      if (!current) throw new Error('This outreach entry is no longer available.');
+      const merged = { ...current, ...patch, id, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
+      if (!isIsoCalendarDate(merged.date)) throw new Error('Choose a valid outreach date.');
+      await db.touches.put(merged);
+      await enqueue('touches', 'upsert', id, merged);
+      return merged;
+    });
     set((s) => ({ touches: s.touches.map((x) => (x.id === id ? row : x)) }));
   },
 
@@ -241,19 +249,29 @@ export const useStore = create<State>((set, get) => ({
   },
 
   addMoney: async (m) => {
+    const dateError = moneyDateError(m);
+    if (dateError) throw new Error(dateError);
     const feePct = m.feePct ?? feePctFor(m.platform);
-    const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() } as MoneyRow;
+    const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() };
     await saveRow(db.money, 'money', row.id, row);
     set((s) => ({ money: [row, ...s.money] }));
   },
 
   updateMoney: async (id, patch) => {
-    const existing = get().money.find((x) => x.id === id);
-    if (!existing) return;
-    const merged = { ...existing, ...patch };
-    const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : existing.feePct);
-    const row: MoneyRow = { ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Date.now() };
-    await saveRow(db.money, 'money', id, row);
+    const row = await db.transaction('rw', db.money, db.outbox, async () => {
+      const current = await db.money.get(id);
+      if (!current) throw new Error('This money entry is no longer available.');
+      const merged = { ...current, ...patch, id };
+      const dateError = moneyDateError(merged);
+      if (dateError) throw new Error(dateError);
+      const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : current.feePct);
+      const row: MoneyRow = {
+        ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+      };
+      await db.money.put(row);
+      await enqueue('money', 'upsert', id, row);
+      return row;
+    });
     set((s) => ({ money: s.money.map((x) => (x.id === id ? row : x)) }));
   },
 
@@ -262,10 +280,18 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ money: s.money.filter((x) => x.id !== id) }));
   },
 
-  saveRitual: async (r) => {
-    const row: RitualRow = { ...r, updatedAt: Date.now() };
-    await saveRow(db.rituals, 'rituals', row.week, row);
+  saveRitual: async (r, expectedUpdatedAt) => {
+    const row = await db.transaction('rw', db.rituals, db.outbox, async () => {
+      const current = await db.rituals.get(r.week);
+      if (expectedUpdatedAt !== undefined && (current?.updatedAt ?? null) !== expectedUpdatedAt) return null;
+      const updated = { ...r, updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1) };
+      await db.rituals.put(updated);
+      await enqueue('rituals', 'upsert', String(updated.week), updated);
+      return updated;
+    });
+    if (!row) return false;
     set((s) => ({ rituals: [...s.rituals.filter((x) => x.week !== row.week), row] }));
+    return true;
   },
 
   removeEvidence: async (id) => {

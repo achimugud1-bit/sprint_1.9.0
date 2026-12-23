@@ -30,11 +30,13 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Test app logic, backups, chat, sync, sign-in, and filing
         run: npm test
-      - name: Build the web app
-        run: npm run build
+      - name: Build and verify the web app
+        run: |
+          npm run build
+          node scripts/verify-web-build.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: sprint-command-1.9.2-web
+          name: sprint-command-1.9.4-web
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -55,10 +57,10 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$apk"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
-          grep -F "versionCode='18' versionName='1.9.2'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.davidachimugu.sprintcommand' versionCode='20' versionName='1.9.4'" "$RUNNER_TEMP/apk-badging.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: sprint-command-1.9.2-unsigned
+          name: sprint-command-1.9.4-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 3

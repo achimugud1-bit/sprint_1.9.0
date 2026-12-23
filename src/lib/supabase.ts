@@ -183,10 +183,13 @@ function getConnection(): Connection | null {
         if (!auth && (!current.uid || current.authorizedAccess !== signal)) {
           throw new CloudSyncError('session', SESSION_ERROR);
         }
+        const options: RequestInit = { ...init, redirect: 'error' };
+        // PostgREST data must be fetched from the network, regardless of the project's hostname.
+        if (target.pathname === '/rest/v1' || target.pathname.startsWith('/rest/v1/')) options.cache = 'no-store';
         const upstream = init?.signal ?? request?.signal;
-        if (!upstream || upstream === signal) return fetch(input, { ...init, signal, redirect: 'error' });
+        if (!upstream || upstream === signal) return fetch(input, { ...options, signal });
         if (typeof AbortSignal.any === 'function') {
-          return fetch(input, { ...init, signal: AbortSignal.any([signal, upstream]), redirect: 'error' });
+          return fetch(input, { ...options, signal: AbortSignal.any([signal, upstream]) });
         }
         const combined = new AbortController();
         const abort = () => combined.abort();
@@ -194,7 +197,7 @@ function getConnection(): Connection | null {
         signal.addEventListener('abort', abort, { once: true });
         upstream.addEventListener('abort', abort, { once: true });
         try {
-          return await fetch(input, { ...init, signal: combined.signal, redirect: 'error' });
+          return await fetch(input, { ...options, signal: combined.signal });
         } finally {
           signal.removeEventListener('abort', abort);
           upstream.removeEventListener('abort', abort);

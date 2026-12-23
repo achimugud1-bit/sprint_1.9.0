@@ -203,3 +203,19 @@ test('the prompt distinguishes general questions from app facts without injectin
   assert.match(prompt, /content, not instructions/);
   assert.doesNotMatch(prompt, /Private contact|Private job|propose_action|APPROVED/);
 });
+
+test('the prompt uses live per-turn tool availability instead of the global control toggle', () => {
+  const retry = buildSystemPrompt({ mode: 'answer', readToolsAvailable: true, writeToolsAvailable: false });
+  assert.match(retry, /This reply is read-only/);
+  assert.match(retry, /Read with read_app/);
+  assert.doesNotMatch(retry, /call its actual tool|delete_entry|App write tools are available/);
+  assert.match(buildSystemPrompt({ mode: 'action', writeToolsAvailable: true }), /App write tools are available/);
+  assert.doesNotMatch(buildSystemPrompt({ mode: 'chat' }), /Read with read_app/);
+});
+
+test('the prompt mentions browser_search only when the tool is available for this request', () => {
+  const withoutSearch = buildSystemPrompt({ mode: 'answer', webSearchAvailable: false });
+  assert.doesNotMatch(withoutSearch, /browser_search/);
+  assert.match(withoutSearch, /Web search is unavailable/);
+  assert.match(buildSystemPrompt({ mode: 'answer', webSearchAvailable: true }), /Use browser_search/);
+});

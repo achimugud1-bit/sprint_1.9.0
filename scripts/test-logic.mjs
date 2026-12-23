@@ -6,7 +6,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 async function load(entry) {
-  const res = await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'error', loader: { '.md': 'text' } });
+  const res = await build({
+    entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'error', loader: { '.md': 'text' },
+    plugins: [{
+      name: 'stub-vite-pdf-worker-url',
+      setup(builder) {
+        // These logic tests check document type detection, not PDF rendering in the browser.
+        builder.onResolve({ filter: /^pdfjs-dist\/legacy\/build\/pdf\.worker\.min\.mjs\?url$/ }, () => ({
+          path: 'pdf.worker.min.mjs', namespace: 'vite-asset',
+        }));
+        builder.onLoad({ filter: /.*/, namespace: 'vite-asset' }, () => ({ contents: 'export default "/pdf.worker.min.mjs";' }));
+      },
+    }],
+  });
   const dir = mkdtempSync(join(tmpdir(), 'sc-t-'));
   const file = join(dir, 'm.mjs');
   writeFileSync(file, res.outputFiles[0].text);

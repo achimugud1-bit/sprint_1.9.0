@@ -5,6 +5,7 @@ import { CHECKPOINT_DAYS, KEY_DATES } from '../data/planConstants';
 import { checkpointAnswer, localIso, totalTouchesSent } from '../lib/compute';
 import { sumReceivedNet } from '../lib/fees';
 import { dayByN } from '../data/days';
+import { isIsoCalendarDate } from '../lib/recordDates';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -22,17 +23,21 @@ export default function Coach() {
   const touches = useStore((s) => s.touches);
   const money = useStore((s) => s.money);
   const rituals = useStore((s) => s.rituals);
+  const completion = useStore((s) => s.completion);
   const selectedDay = useStore((s) => s.selectedDay);
   const toast = useStore((s) => s.toast);
 
-  const [conflict, setConflict] = useState(false);
+  const [clearancePanel, setClearancePanel] = useState<'confirm' | 'date' | null>(null);
+  const [savingClearance, setSavingClearance] = useState(false);
   const [newDate, setNewDate] = useState('');
   const [showAll, setShowAll] = useState(false);
 
   const cpN = CHECKPOINT_DAYS.find((c) => c >= selectedDay) ?? 84;
   const cpDay = dayByN(cpN);
   const cp = CHECKPOINTS.find((c) => c.day === cpN)!;
-  const answer = checkpointAnswer(cpN, touches, money, rituals);
+  const now = new Date();
+  const answer = checkpointAnswer(cpN, touches, money, rituals, now, completion);
+  const diagnostic = cp.branches.find((b) => b.when === answer.branch)?.text;
 
   const received = sumReceivedNet(money);
   const sent = totalTouchesSent(touches);
@@ -46,9 +51,7 @@ export default function Coach() {
             : cpN === 84 ? [received, 300]
               : null;
 
-  const barPct = pair
-    ? Math.min(100, Math.round((pair[0] / pair[1]) * 100))
-    : answer.state === 'PASS' ? 100 : answer.state === 'NOT YET' ? 30 : 0;
+  const barPct = pair ? Math.min(100, Math.max(0, (pair[0] / pair[1]) * 100)) : null;
   const barColor = answer.state === 'PASS' ? 'var(--green)' : answer.state === 'NOT YET' ? 'var(--amber)' : 'var(--muted)';
 
   const statePill = answer.state === 'PASS'
@@ -57,19 +60,18 @@ export default function Coach() {
       ? { label: 'Not reached', cls: 'c-pill a' }
       : { label: 'Pending', cls: 'c-pill' };
 
-  const confirmFlip = () => {
-    if (settings.clearance) {
-      setConflict(true);
-    } else {
-      void patchSettings({ clearance: true, clearanceDate: localIso() });
-      toast('Clearance ON — client tasks unlocked');
+  const saveClearance = async (clearance: boolean, date: string) => {
+    if (savingClearance || !isIsoCalendarDate(date)) return;
+    setSavingClearance(true);
+    try {
+      await patchSettings({ clearance, clearanceDate: date });
+      setClearancePanel(null);
+      toast(clearance ? 'Clearance ON — client tasks unlocked' : 'Clearance OFF — client tasks gated again');
+    } catch (e) {
+      toast(`Could not save clearance: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSavingClearance(false);
     }
-  };
-
-  const flipOff = (keepDate: boolean) => {
-    void patchSettings({ clearance: false, clearanceDate: keepDate ? settings.clearanceDate : null });
-    setConflict(false);
-    toast('Clearance OFF — client tasks gated again');
   };
 
   // key dates: upcoming first, fall back to the full list at the end of the sprint
@@ -99,11 +101,12 @@ export default function Coach() {
           <div className="c-between">
             <h3 className="font-semibold text-[15px]">{cp.label}</h3>
             <span className="font-mono text-[12.5px] text-muted">
-              {pair ? `${Math.round(pair[0] * 100) / 100} of ${pair[1]}` : answer.state}
+              {pair ? `${Math.round(pair[0] * 100) / 100} of ${pair[1]} ${cpN <= 14 ? 'sent' : 'received'}` : answer.state}
             </span>
           </div>
-          <div className="c-bar"><i style={{ width: `${barPct}%`, background: barColor }} /></div>
+          {barPct !== null && <div className="c-bar"><i style={{ width: `${barPct}%`, background: barColor }} /></div>}
           <div className="text-[12.5px] text-muted leading-snug">{answer.detail}</div>
+          {diagnostic && <div className="text-[12.5px] text-muted mt-1">{diagnostic}</div>}
           <div className="text-[11.5px] text-green mt-2">
             {showAll ? 'Hide' : 'Show'} all 8 checkpoints {showAll ? '▴' : '▾'}
           </div>
@@ -112,7 +115,8 @@ export default function Coach() {
         {showAll && (
           <div className="grid gap-3 md:grid-cols-2 mt-3 pt-3 border-t border-line">
             {CHECKPOINTS.map((c) => {
-              const a = checkpointAnswer(c.day, touches, money, rituals);
+              const a = checkpointAnswer(c.day, touches, money, rituals, now, completion);
+              const advice = c.branches.find((b) => b.when === a.branch)?.text;
               const d = dayByN(c.day);
               const color = a.state === 'PASS' ? 'text-green' : a.state === 'NOT YET' ? 'text-amber' : 'text-muted';
               return (
@@ -124,6 +128,7 @@ export default function Coach() {
                   </div>
                   <p className="text-sm font-semibold leading-snug">{c.question}</p>
                   <p className="text-xs text-muted mt-1.5 leading-relaxed">{a.detail}</p>
+                  {advice && <p className="text-xs text-muted mt-1">{advice}</p>}
                 </div>
               );
             })}
@@ -137,39 +142,39 @@ export default function Coach() {
           <div className="c-t">
             <b>Client work clearance</b>
             <small>{settings.clearance ? 'On: client tasks unlocked' : 'Off: client tasks show a fallback'}</small>
+            {isIsoCalendarDate(settings.clearanceDate) && <small>Recorded date: {settings.clearanceDate}</small>}
           </div>
           <button
             className={`c-sw ${settings.clearance ? 'on' : ''}`}
             aria-pressed={settings.clearance}
             aria-label="Client work clearance"
-            onClick={confirmFlip}
+            disabled={savingClearance}
+            onClick={() => settings.clearance ? setClearancePanel('confirm') : void saveClearance(true, localIso())}
           />
         </div>
 
-        {conflict && (
+        {settings.clearance && clearancePanel && (
           <div className="mt-3 rounded-xl border border-danger/50 bg-danger/10 p-3 text-[13px]">
-            <div className="flex items-center gap-2 text-danger font-semibold text-[13px]">
-              Conflict detected
-            </div>
-            <p className="mt-1 text-muted text-[12.5px]">
-              You are turning clearance off. Locked client tasks will show their fallbacks again.
-            </p>
+            <div className="text-danger font-semibold">Turn clearance off?</div>
+            <p className="mt-1 text-muted text-[12.5px]">Client tasks will lock and show their fallbacks again.</p>
             <div className="flex gap-2 mt-2.5 flex-wrap">
-              <button className="btn" onClick={() => flipOff(false)}>Keep it off (records date)</button>
-              <button className="btn" onClick={() => flipOff(true)}>Keep it on</button>
-              <button className="btn" onClick={() => { setNewDate(''); setConflict(false); }}>Choose another date</button>
+              <button className="btn" disabled={savingClearance} onClick={() => setClearancePanel(null)}>Keep it on</button>
+              {clearancePanel === 'confirm' && (
+                <>
+                  <button className="btn" disabled={savingClearance} onClick={() => void saveClearance(false, localIso())}>Turn off (record today)</button>
+                  <button className="btn" onClick={() => { setNewDate(''); setClearancePanel('date'); }}>Choose another date</button>
+                </>
+              )}
             </div>
-            {newDate !== undefined && (
-              <div className="mt-2.5 flex gap-2 items-center flex-wrap">
-                <input type="date" className="input !w-auto" value={newDate} onChange={(e) => setNewDate(e.target.value)} />
-                <button
-                  className="btn"
-                  onClick={() => {
-                    void patchSettings({ clearance: false, clearanceDate: newDate || settings.clearanceDate });
-                    setConflict(false);
-                    toast('Clearance off with chosen date');
-                  }}
-                >Apply</button>
+            {clearancePanel === 'date' && (
+              <div className="mt-2.5 flex gap-2 items-end flex-wrap">
+                <label className="label">
+                  Date to record
+                  <input type="date" className="input !w-auto" value={newDate} required disabled={savingClearance}
+                    onChange={(e) => setNewDate(e.target.value)} />
+                </label>
+                <button className="btn" disabled={savingClearance || !isIsoCalendarDate(newDate)}
+                  onClick={() => void saveClearance(false, newDate)}>Turn off with this date</button>
               </div>
             )}
           </div>

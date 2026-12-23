@@ -7,7 +7,7 @@ import { FOLDER_KEYS } from '../data/planConstants';
 import {
   FOLDER_CHANGED, folderSupported, folderStatus, linkFolder, requestFolderPermission, unlinkFolder, type FolderStatus,
 } from '../lib/folder';
-import { downloadEvidence, evidenceFolderKey, filedPathsFor, filePendingUploads, lastFilingResult, wasHistoricallyFiled, type FilingResult } from '../lib/fileQueue';
+import { downloadEvidence, evidenceFolderKey, filedPathsFor, filePendingUploads, isNative, lastFilingResult, localEvidenceIds, wasHistoricallyFiled, type FilingResult } from '../lib/fileQueue';
 import type { EvidenceRow } from '../lib/db';
 
 const allSlots = DAYS.flatMap((d) => d.tasks.flatMap((t) => (t.evidence ?? []).map((s) => ({ day: d, slot: s }))));
@@ -23,7 +23,10 @@ export default function EvidenceScreen() {
   const folderMap = useStore((s) => s.settings.folderMap);
   const toast = useStore((s) => s.toast);
   const [folder, setFolder] = useState<FolderStatus | null>(null);
-  const [filedPaths, setFiledPaths] = useState<Record<string, string>>({});
+  const [checked, setChecked] = useState<{ rows: EvidenceRow[]; paths: Record<string, string>; local: Set<string> } | null>(null);
+  const current = checked?.rows === evidence ? checked : null;
+  const filedPaths = current?.paths ?? {};
+  const native = isNative();
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [result, setResult] = useState<FilingResult | null>(null);
@@ -34,10 +37,13 @@ export default function EvidenceScreen() {
     const refresh = async () => {
       const current = ++refreshId;
       const status = await folderStatus();
-      const paths = await filedPathsFor(evidence, status.destinationId).catch(() => ({}));
+      const [paths, local] = await Promise.all([
+        filedPathsFor(evidence, status.destinationId).catch(() => ({})),
+        localEvidenceIds(evidence).catch(() => new Set<string>()),
+      ]);
       if (active && current === refreshId) {
         setFolder(status);
-        setFiledPaths(paths);
+        setChecked({ rows: evidence, paths, local });
         setResult(lastFilingResult(status.destinationId));
       }
     };
@@ -51,10 +57,13 @@ export default function EvidenceScreen() {
     };
   }, [evidence]);
 
-  const missing = requiredSlots.filter((x) => !evidence.some((e) => e.id === x.slot.id || e.slotId === x.slot.id));
-  const filed = evidence.filter((e) => Object.prototype.hasOwnProperty.call(filedPaths, e.id));
-  const pending = evidence.filter((e) => !Object.prototype.hasOwnProperty.call(filedPaths, e.id));
+  const filedHere = (row: EvidenceRow) => Object.prototype.hasOwnProperty.call(filedPaths, row.id);
+  const noCopy = (row: EvidenceRow) => !!current && !filedHere(row) && !current.local.has(row.id) && !row.storagePath;
+  const missing = requiredSlots.filter((x) => !evidence.some((e) => (e.id === x.slot.id || e.slotId === x.slot.id) && !noCopy(e)));
+  const filed = evidence.filter(filedHere);
+  const pending = evidence.filter((e) => !filedHere(e));
   const historical = pending.filter(wasHistoricallyFiled);
+  const queued = pending.filter((e) => !wasHistoricallyFiled(e) && !noCopy(e)).length;
 
   const onLink = async () => {
     try {
@@ -90,8 +99,12 @@ export default function EvidenceScreen() {
 
   const onDownload = async (row: EvidenceRow) => {
     setDownloading(row.id);
-    try { await downloadEvidence(row); }
-    catch (error) { toast(`Could not download: ${errorMessage(error)}`); }
+    try {
+      const result = await downloadEvidence(row);
+      if (result === 'shared') toast('Evidence handed to Android sharing. Check your destination to confirm it was saved.');
+      else if (result === 'downloaded') toast('Evidence download started.');
+      else toast('Evidence sharing cancelled.');
+    } catch (error) { toast(`Could not export evidence: ${errorMessage(error)}`); }
     finally { setDownloading(null); }
   };
 
@@ -120,9 +133,10 @@ export default function EvidenceScreen() {
         </div>
         <p className="text-xs text-muted mt-2">
           {folder?.name ? <><span className="font-mono text-cream">{folder.name}</span> · {folder.permission === 'granted' ? 'write access granted' : 'write access not verified'}</>
-            : folder ? 'No folder linked on this device' : 'Checking local folder…'} · {filed.length} filed here · {pending.length - historical.length} queued · {missing.length} required slots missing.
+            : folder ? 'No folder linked on this device' : 'Checking local folder…'} · {filed.length} filed here · {queued} queued · {missing.length} required files missing.
         </p>
-        {!folderSupported() && <p className="text-xs text-amber mt-1">This browser cannot link folders. Use Download to save a copy under its evidence filename.</p>}
+        {native ? <p className="text-xs text-amber mt-1">Use Save or share to export a copy from Android. Folder linking is available in supported browsers.</p>
+          : !folderSupported() && <p className="text-xs text-amber mt-1">This browser cannot link folders. Use Download to export a copy under its evidence filename.</p>}
         {result && (result.awaitingUpload > 0 || result.errors.length > 0) && (
           <div className="text-xs text-amber mt-2" role="status">
             {result.awaitingUpload > 0 && <p>{result.awaitingUpload} file(s) awaiting upload or access to the cloud copy.</p>}
@@ -167,18 +181,23 @@ export default function EvidenceScreen() {
         <div className="card border-amber/50">
           <h2 className="font-display font-bold mb-2 text-amber">Not verified in this folder</h2>
           <div className="space-y-1">
-            {pending.map((e) => (
-              <div key={e.id} className="text-[11px] flex items-center gap-2">
-                <span className="font-mono min-w-0 break-all flex-1">{e.filename}{wasHistoricallyFiled(e) && <span className="text-muted"> · previously filed</span>}</span>
-                <button className="btn shrink-0" disabled={downloading !== null} onClick={() => void onDownload(e)}>
-                  <Download size={13} /> {downloading === e.id ? 'Fetching…' : 'Download'}
-                </button>
-              </div>
-            ))}
+            {pending.map((e) => {
+              const missingCopy = noCopy(e);
+              return (
+                <div key={e.id} className="text-[11px] flex items-center gap-2">
+                  <span className="font-mono min-w-0 break-all flex-1">{e.filename}{wasHistoricallyFiled(e) && <span className="text-muted"> · previously filed</span>}
+                    {missingCopy && <span className="text-amber"> · no local or cloud copy known</span>}
+                  </span>
+                  <button className="btn shrink-0" disabled={missingCopy || downloading !== null} onClick={() => void onDownload(e)}>
+                    <Download size={13} /> {downloading === e.id ? 'Preparing…' : native ? 'Save or share' : 'Download'}
+                  </button>
+                </div>
+              );
+            })}
           </div>
-          <p className="text-xs text-muted mt-2">Downloads don’t mark evidence as filed. File pending writes copies into the linked folder.</p>
+          <p className="text-xs text-muted mt-2">Exporting a copy doesn’t mark evidence as filed. {!native && 'File pending writes copies into the linked folder.'}</p>
           {historical.length > 0 && <>
-            <p className="text-xs text-muted mt-2">Previously filed records are skipped by default. To copy them into the current folder too, use the button below. Existing files won’t be moved.</p>
+            <p className="text-xs text-muted mt-2">Older records filed elsewhere aren’t copied here by default. Use the button below to include them. Existing files won’t be moved.</p>
             <button className="btn mt-2" onClick={() => void onFilePending(true)} disabled={busy || folder?.permission !== 'granted'}>
               Include previously filed records
             </button>

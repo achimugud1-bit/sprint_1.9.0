@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, Save } from 'lucide-react';
 import { useStore } from '../store/useStore';
@@ -6,6 +6,7 @@ import { countsForWeek } from '../lib/compute';
 import { backupNow } from '../lib/backup';
 import { toCsv, downloadText } from '../lib/csv';
 import { dayByN } from '../data/days';
+import { editRitualDraft, ritualDraftConflicts, ritualFields, type RitualDraft, type RitualFields } from '../lib/ritualDraft';
 
 const QUESTIONS = [
   { key: 'workedMost', q: 'What worked most this week?' },
@@ -26,33 +27,57 @@ export default function Ritual() {
   const counts = countsForWeek(touches, money, week);
   const saved = rituals.find((r) => r.week === week);
 
-  const [form, setForm] = useState({ workedMost: '', wastedMost: '', nextChannelMix: '' });
-  const [touchesCount, setTouchesCount] = useState(0);
-  const [repliesCount, setRepliesCount] = useState(0);
-  const [hiresCount, setHiresCount] = useState(0);
-  const [receivedTotal, setReceivedTotal] = useState(0);
+  const [drafts, setDrafts] = useState<Partial<Record<number, RitualDraft>>>({});
+  const [blocked, setBlocked] = useState<Partial<Record<number, boolean>>>({});
+  const [busy, setBusy] = useState(false);
+  const draft = drafts[week];
+  const revision = saved?.updatedAt ?? null;
+  const savedValues = ritualFields(saved, counts);
+  const form = { ...savedValues, ...draft?.edits };
+  const conflict = blocked[week] || ritualDraftConflicts(draft, revision);
+  const questionsId = useId();
 
-  useEffect(() => {
-    const c = countsForWeek(touches, money, week);
-    setTouchesCount(saved?.touchesCount ?? c.touches);
-    setRepliesCount(saved?.repliesCount ?? c.replies);
-    setHiresCount(saved?.hiresCount ?? c.hires);
-    setReceivedTotal(saved?.receivedTotal ?? c.received);
-    setForm({
-      workedMost: saved?.workedMost ?? '',
-      wastedMost: saved?.wastedMost ?? '',
-      nextChannelMix: saved?.nextChannelMix ?? '',
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [week, saved?.week]);
+  const edit = <K extends keyof RitualFields>(field: K, value: RitualFields[K]) => {
+    setDrafts((all) => ({ ...all, [week]: editRitualDraft(all[week], savedValues, revision, field, value) }));
+  };
+  const clearDraft = () => setDrafts((all) => ({ ...all, [week]: undefined }));
+  const useLatest = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await useStore.getState().hydrate();
+      clearDraft();
+      setBlocked((all) => ({ ...all, [week]: false }));
+    } catch (e) {
+      toast(`Could not load the latest review: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const save = async () => {
-    await saveRitual({
-      week, touchesCount, repliesCount, hiresCount, receivedTotal,
-      workedMost: form.workedMost, wastedMost: form.wastedMost, nextChannelMix: form.nextChannelMix,
-      updatedAt: 0,
-    });
-    toast(`Ritual week ${week} saved${saved ? '' : ' ✓'}`);
+    if (conflict || busy) return;
+    const { touchesCount, repliesCount, hiresCount, receivedTotal } = form;
+    if (![touchesCount, repliesCount, hiresCount].every((n) => Number.isInteger(n) && n >= 0)
+      || !Number.isFinite(receivedTotal) || receivedTotal < 0) {
+      toast('Enter nonnegative whole numbers for counts and a valid payment total.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const written = await saveRitual({ week, ...form, updatedAt: 0 }, draft ? draft.basedOn : revision);
+      if (!written) {
+        setBlocked((all) => ({ ...all, [week]: true }));
+        await useStore.getState().hydrate();
+        return;
+      }
+      clearDraft();
+      toast(`Ritual week ${week} saved`);
+    } catch (e) {
+      toast(`Could not save review: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -63,14 +88,16 @@ export default function Ritual() {
           <button className="c-back" onClick={() => navigate('/more')} aria-label="Back to More">‹</button>
           <h1 className="font-display font-bold text-[22px] leading-tight">Sunday ritual</h1>
         </div>
-        <span className={`c-pill shrink-0 ${saved ? 'g' : ''}`}>{saved ? 'saved ✓' : 'not yet saved'}</span>
+        <span className={`c-pill shrink-0 ${conflict || draft ? 'a' : saved ? 'g' : ''}`}>
+          {conflict ? 'Review changed' : draft ? 'Unsaved edits' : saved ? 'Saved' : 'Not yet saved'}
+        </span>
       </div>
       {/* week picker */}
       <div className="card">
-        <p className="text-xs text-muted mt-1">20 minutes. Counts are autofilled from your logs — correct them if needed.</p>
+        <p className="text-xs text-muted mt-1">20 minutes. Counts start from your logs and can be corrected in the review. Saved corrections are separate from live log totals.</p>
         <div className="flex gap-1.5 mt-3.5 flex-wrap">
           {Array.from({ length: 12 }, (_, i) => i + 1).map((w) => (
-            <button key={w} onClick={() => setWeek(w)}
+            <button key={w} onClick={() => setWeek(w)} disabled={busy} aria-pressed={week === w}
               className={`w-8 h-8 rounded-lg border font-mono text-xs ${
                 week === w ? 'border-green text-green bg-green/10' : 'border-line text-muted'
               }`}>
@@ -80,14 +107,21 @@ export default function Ritual() {
         </div>
       </div>
 
+      {conflict && (
+        <div className="card border-amber">
+          <p className="text-sm text-amber" role="alert">This week’s saved review changed. Saving is blocked to keep the latest copy intact.</p>
+          <p className="text-xs text-muted mt-1">Your edits are still here. Copy them or export a CSV before you discard them.</p>
+          <button className="btn mt-2" disabled={busy} onClick={() => void useLatest()}>Discard my edits and use latest</button>
+        </div>
+      )}
       {/* counts */}
       <div className="card">
         <h2 className="font-display font-bold text-[15px] mb-3">Week {week} counts</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Field label="Touches sent" value={touchesCount} onChange={setTouchesCount} live={counts.touches} />
-          <Field label="Replies" value={repliesCount} onChange={setRepliesCount} live={counts.replies} />
-          <Field label="Hires" value={hiresCount} onChange={setHiresCount} live={counts.hires} />
-          <Field label="Received ($)" value={receivedTotal} onChange={setReceivedTotal} live={counts.received} />
+          <Field label="Touches sent" value={form.touchesCount} onChange={(v) => edit('touchesCount', v)} live={counts.touches} disabled={busy} />
+          <Field label="Replies" value={form.repliesCount} onChange={(v) => edit('repliesCount', v)} live={counts.replies} disabled={busy} />
+          <Field label="Hires" value={form.hiresCount} onChange={(v) => edit('hiresCount', v)} live={counts.hires} disabled={busy} />
+          <Field label="Received ($)" value={form.receivedTotal} onChange={(v) => edit('receivedTotal', v)} live={counts.received} disabled={busy} step={0.01} />
         </div>
         <p className="text-[10px] font-mono text-muted mt-2.5">grey numbers = computed from logs</p>
       </div>
@@ -97,18 +131,18 @@ export default function Ritual() {
         <div className="flex flex-col">
           {QUESTIONS.map(({ key, q }) => (
             <div key={key} className="py-4 border-b border-dashed border-line first:pt-0 last:border-0 last:pb-0">
-              <label className="label">{q}</label>
-              <textarea className="input" rows={2} value={form[key]}
-                onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+              <label className="label" htmlFor={`${questionsId}-${key}`}>{q}</label>
+              <textarea id={`${questionsId}-${key}`} className="input" rows={2} value={form[key]} disabled={busy}
+                onChange={(e) => edit(key, e.target.value)} />
             </div>
           ))}
         </div>
         <div className="flex gap-2 mt-4 flex-wrap">
-          <button className="btn btn-primary" onClick={() => void save()}><Save size={14} /> Save ritual</button>
+          <button className="btn btn-primary" disabled={busy || conflict} onClick={() => void save()}><Save size={14} /> Save ritual</button>
           <button className="btn" onClick={() => {
             downloadText(`ritual-week-${week}.csv`, toCsv(
               ['week', 'touches', 'replies', 'hires', 'received', 'worked_most', 'wasted_most', 'next_channel_mix'],
-              [[week, touchesCount, repliesCount, hiresCount, receivedTotal, form.workedMost, form.wastedMost, form.nextChannelMix]],
+              [[week, form.touchesCount, form.repliesCount, form.hiresCount, form.receivedTotal, form.workedMost, form.wastedMost, form.nextChannelMix]],
             ));
           }}><Download size={14} /> CSV</button>
           <button className="btn" onClick={() => void backupNow()}><Download size={14} /> Backup</button>
@@ -118,13 +152,16 @@ export default function Ritual() {
   );
 }
 
-function Field({ label, value, onChange, live }: { label: string; value: number; onChange: (v: number) => void; live: number }) {
+function Field({ label, value, onChange, live, disabled, step = 1 }: {
+  label: string; value: number; onChange: (v: number) => void; live: number; disabled: boolean; step?: number;
+}) {
+  const id = useId();
   return (
     <div className="min-w-0">
-      <label className="label">{label}</label>
-      <input className="input font-mono" type="number" min="0" value={value}
-        onChange={(e) => onChange(Number(e.target.value))} />
-      <div className="text-[10px] font-mono text-muted mt-1">live: {live}</div>
+      <label className="label" htmlFor={id}>{label}</label>
+      <input id={id} className="input font-mono" type="number" min="0" step={step} value={value} disabled={disabled}
+        aria-describedby={`${id}-live`} onChange={(e) => onChange(Number(e.target.value))} />
+      <div id={`${id}-live`} className="text-[10px] font-mono text-muted mt-1">live: {live}</div>
     </div>
   );
 }

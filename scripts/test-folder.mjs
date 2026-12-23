@@ -2,12 +2,17 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
+import { resolveObjectURL } from 'node:buffer';
 
 const src = new URL('../src/', import.meta.url).href;
 const stubs = {
-  './db': 'export const { db, enqueue } = globalThis.folderTest;',
+  './db': 'export const { db, enqueue } = globalThis.folderTest; export const newId = () => crypto.randomUUID();',
+  '../store/useStore': 'export const useStore = { getState: () => globalThis.folderTest.store };',
+  './aiPrefs': 'export const loadAiPrefs = () => ({ controlEnabled: true });',
   './supabase': 'export const { getCloudSyncContext, assertCloudSyncContextCurrent } = globalThis.folderTest;',
-  '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
+  '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => globalThis.folderTest.native };',
+  '@capacitor/filesystem': 'export const Directory = { Cache: "Cache" }; export const Encoding = { UTF8: "utf8" }; export const { Filesystem } = globalThis.folderTest;',
+  '@capacitor/share': 'export const { Share } = globalThis.folderTest;',
 };
 const hook = registerHooks({
   resolve(specifier, context, next) {
@@ -29,18 +34,24 @@ function table(key) {
     get: async (id) => data.get(id), put: async (row) => data.set(row[key], row),
     delete: async (id) => data.delete(id), toArray: async () => [...data.values()],
     bulkGet: async (ids) => ids.map((id) => data.get(id)),
+    filter: (predicate) => ({ first: async () => [...data.values()].find(predicate) }),
     snapshot: () => new Map(data), restore: (old) => { data = old; },
   };
 }
 const db = { kv: table('key'), evidence: table('id'), blobs: table('id'), outbox: table('seq') };
 const tables = Object.values(db);
-db.transaction = async (_mode, ...args) => {
-  const fn = args.pop();
-  const snapshots = args.map((t) => t.snapshot());
-  try { return await fn(); }
-  catch (err) { args.forEach((t, i) => t.restore(snapshots[i])); throw err; }
+let transactionLock = Promise.resolve();
+db.transaction = (_mode, ...args) => {
+  const run = transactionLock.then(async () => {
+    const fn = args.pop();
+    const snapshots = args.map((t) => t.snapshot());
+    try { return await fn(); }
+    catch (err) { args.forEach((t, i) => t.restore(snapshots[i])); throw err; }
+  });
+  transactionLock = run.catch(() => undefined);
+  return run;
 };
-let seq, failEnqueue, cloudCalls, mockCloud;
+let seq, failEnqueue, cloudCalls, mockCloud, nativeWrites, nativeShares, afterNativeWrite;
 globalThis.folderTest = {
   db,
   enqueue: async (tbl, op, rowId, payload) => {
@@ -53,13 +64,19 @@ globalThis.folderTest = {
     return mockCloud;
   },
   assertCloudSyncContextCurrent: (ctx) => { if (ctx !== mockCloud) throw new Error('Cloud account changed'); },
+  Filesystem: {
+    writeFile: async (options) => { nativeWrites.push(options); await afterNativeWrite?.(); },
+    getUri: async ({ path }) => ({ uri: `file:///${path}` }),
+  },
+  Share: { share: async (options) => nativeShares.push(options) },
 };
 
 const { DAYS } = await import('../src/data/days.ts');
 const { FOLDER_KEYS } = await import('../src/data/planConstants.ts');
 const { resolveFolderMap, parseTargetPath, evidenceFilename } = await import('../src/lib/folderPaths.ts');
 const { folderStatus, linkFolder, writeToFolder, unlinkFolder, requestFolderPermission, setAutoFiling } = await import('../src/lib/folder.ts');
-const { saveEvidence, filePendingUploads, filedPathsFor, autoFilePendingUploads } = await import('../src/lib/fileQueue.ts');
+const { saveEvidence, filePendingUploads, filedPathsFor, autoFilePendingUploads, downloadEvidence } = await import('../src/lib/fileQueue.ts');
+const { executeTool } = await import('../src/lib/aiTools.ts');
 hook.deregister();
 
 const missing = () => new DOMException('not found', 'NotFoundError');
@@ -115,6 +132,10 @@ beforeEach(() => {
   cloudCalls = 0;
   mockCloud = null;
   failEnqueue = false;
+  nativeWrites = [];
+  nativeShares = [];
+  afterNativeWrite = undefined;
+  globalThis.folderTest.native = false;
   root = folder('My Sprint');
   globalThis.window = Object.assign(new EventTarget(), { showDirectoryPicker: async () => root });
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
@@ -160,8 +181,9 @@ test('actual extensions; offline attach commits exactly one metadata, blob and q
   assert.equal((await db.evidence.get(evidence.id)).targetPath, `04-money/${evidence.filename}`);
   assert.equal((await db.outbox.toArray()).length, 1);
   assert.equal(cloudCalls, 0);
+  await assert.rejects(saveEvidence(ctx, jpeg('unauthorized')), /occupied/);
   failEnqueue = true;
-  await assert.rejects(saveEvidence(ctx, jpeg('replacement')), /outbox failure/);
+  await assert.rejects(saveEvidence(ctx, jpeg('replacement'), undefined, { replace: evidence }), /outbox failure/);
   assert.equal(await (await db.blobs.get(evidence.id)).data.text(), 'offline');
   assert.equal((await db.evidence.get(evidence.id)).updatedAt, evidence.updatedAt);
 });
@@ -182,7 +204,7 @@ test('direct filing is relative to the root and retained for sync; collisions ar
   const actual = root.folders.get('Receipts').files.get(result.filename);
   assert.equal(actual.writes, 1);
   assert.equal((await writeToFolder(id, result.targetPath, jpeg('first'))).ok, true);
-  const collision = await saveEvidence({ ...ctx, folderMap }, jpeg('other'));
+  const collision = await saveEvidence({ ...ctx, folderMap }, jpeg('other'), undefined, { replace: current });
   assert.match(collision.filingError, /different file/);
   assert.equal(collision.filed, false);
   assert.equal(actual.writes, 1);
@@ -276,4 +298,91 @@ test('a cloud read completing after relink cannot write into a different folder'
   assert.equal(firstRoot.folders.get('04-money').files.size, 0);
   assert.equal(root.folders.get('04-money').files.size, 0);
   assert.equal(cloudCalls, 1);
+});
+
+test('simultaneous attachments cannot overwrite a newly occupied slot; approval is revision-bound', async () => {
+  const [first, second] = await Promise.allSettled([saveEvidence(ctx, jpeg('first')), saveEvidence(ctx, jpeg('second'))]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.status, 'rejected');
+  assert.match(second.reason.message, /occupied/);
+  const previous = first.value;
+  const replaced = await saveEvidence(ctx, jpeg('third'), undefined, { replace: previous });
+  assert.ok(replaced.updatedAt > previous.updatedAt);
+  await assert.rejects(saveEvidence(ctx, jpeg('fourth'), undefined, { replace: previous }), /slot changed/);
+  assert.equal(await (await db.blobs.get(previous.id)).data.text(), 'third');
+  assert.equal((await db.outbox.toArray()).length, 2);
+});
+
+test('verification detects moved or altered copies without writing; File pending can restore a missing copy', async () => {
+  await linkFolder({});
+  const attached = await saveEvidence(ctx, jpeg('first'));
+  const row = await db.evidence.get(attached.id);
+  const { destinationId } = await folderStatus();
+  const dir = root.folders.get('04-money');
+  const disk = dir.files.get(attached.filename);
+  disk.data = jpeg('other'); // Same byte count and modification metadata as the original.
+  assert.deepEqual(await filedPathsFor([row], destinationId), {});
+  assert.equal(disk.writes, 1);
+  let run = await filePendingUploads({});
+  assert.match(run.errors[0].message, /different file/);
+  assert.equal(await disk.data.text(), 'other');
+  dir.files.delete(attached.filename);
+  assert.deepEqual(await filedPathsFor([row], destinationId), {});
+  assert.equal(dir.files.size, 0);
+  run = await filePendingUploads({});
+  assert.equal(run.filed, 1);
+  assert.equal(await dir.files.get(attached.filename).data.text(), 'first');
+  assert.deepEqual(await filedPathsFor([row], destinationId), { [row.id]: attached.targetPath });
+  await db.blobs.delete(row.id);
+  assert.deepEqual(await filedPathsFor([row], destinationId), { [row.id]: attached.targetPath });
+  root.permission = 'prompt';
+  assert.deepEqual(await filedPathsFor([row], destinationId), {});
+  assert.equal(root.permission, 'prompt');
+});
+
+test('native downloads stage attachment bytes and recheck the evidence revision before sharing', async () => {
+  globalThis.folderTest.native = true;
+  const row = await saveEvidence(ctx, jpeg('local attachment'));
+  assert.equal(await downloadEvidence(row), 'shared');
+  assert.equal(nativeWrites[0].directory, 'Cache');
+  assert.equal(atob(nativeWrites[0].data), 'local attachment');
+  assert.equal(nativeShares[0].files.length, 1);
+  assert.ok(nativeShares[0].files[0].endsWith(`/${row.filename}`));
+  assert.deepEqual(await db.kv.toArray(), []);
+  afterNativeWrite = async () => db.evidence.put({ ...row, updatedAt: row.updatedAt + 1 });
+  await assert.rejects(downloadEvidence(row), /evidence changed/);
+  assert.equal(nativeShares.length, 1);
+  assert.notEqual(nativeWrites[1].path, nativeWrites[0].path);
+});
+
+test('browser downloads use a blob link and never stage files for native sharing', async () => {
+  const row = await saveEvidence(ctx, jpeg('browser attachment'));
+  const clicked = [];
+  const prevTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => { fn(); };
+  globalThis.document = {
+    createElement: () => ({ click() { clicked.push({ name: this.download, blob: resolveObjectURL(this.href) }); }, remove() {} }),
+    body: { appendChild() {} },
+  };
+  try { assert.equal(await downloadEvidence(row), 'downloaded'); }
+  finally { globalThis.setTimeout = prevTimeout; delete globalThis.document; }
+  assert.equal(clicked[0].name, row.filename);
+  assert.equal(await clicked[0].blob.text(), 'browser attachment');
+  assert.deepEqual(nativeWrites, []);
+  assert.deepEqual(await db.kv.toArray(), []);
+});
+
+test('Thiã cannot replace an explicit slot even when its snapshot says the slot is empty', async () => {
+  const original = await saveEvidence(ctx, jpeg('keep it'));
+  globalThis.folderTest.store = {
+    evidence: [], // A stale chat store must not bypass the database check.
+    settings: { scenario: 'B', folderMap: {}, rootName: 'sprint' },
+    hydrate: () => assert.fail('A rejected write should not hydrate'),
+  };
+  const toolCtx = { images: ['data:image/jpeg;base64,Y2hhbmdl'] };
+  const response = await executeTool('file_evidence', { slotId: slot.id, replace: true }, toolCtx);
+  assert.equal(response.ok, false);
+  assert.match(response.detail, /occupied/);
+  assert.equal(await (await db.blobs.get(original.id)).data.text(), 'keep it');
+  assert.equal((await db.outbox.toArray()).length, 1);
 });
