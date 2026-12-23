@@ -240,6 +240,25 @@ async function runAction(state, input) {
   }
 }
 
+async function hyperbrowserRequest(path, init = {}) {
+  return fetch(`${hyperApi}${path}`, {
+    ...init,
+    headers: hyperHeaders(init.headers ?? (init.method ? { 'content-type': 'application/json' } : {})),
+  });
+}
+
+async function liveViewUrl(id) {
+  const response = await hyperbrowserRequest(`/api/session/${encodeURIComponent(id)}?liveViewTtlSeconds=86400`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error('Could not get the live browser view.');
+  const live = await response.json();
+  if (live.status !== 'active' || typeof live.liveUrl !== 'string') {
+    throw new Error('The browser session is no longer active. Stop it and start a new one.');
+  }
+  return live.liveUrl;
+}
+
 export function createBrowserService() {
   return createServer(async (req, res) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
@@ -278,13 +297,8 @@ export function createBrowserService() {
       const state = sessions.get(id);
       if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found. Start a new one.' }, corsOrigin);
       if (req.method === 'GET' && !match[2]) {
-        const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}?liveViewTtlSeconds=86400`, {
-          headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
-        });
-        if (!response.ok) throw new Error('Could not get the live browser view.');
-        const live = await response.json();
-        if (live.status !== 'active' || typeof live.liveUrl !== 'string') throw new Error('The browser session is no longer active. Start a new one.');
-        return send(res, 200, { sessionId: id, liveViewUrl: live.liveUrl, page: await inspectPage(await browserPage(state)) }, corsOrigin);
+        const liveUrl = await liveViewUrl(id);
+        return send(res, 200, { sessionId: id, liveViewUrl: liveUrl, page: await inspectPage(await browserPage(state)) }, corsOrigin);
       }
       if (req.method === 'DELETE' && !match[2]) {
         await endSession(id, state);
