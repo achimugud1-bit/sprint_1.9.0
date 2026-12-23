@@ -50,6 +50,9 @@
 .ai-workspace-browser-empty p { max-width: 34ch; font-size: 12px; }
 .ai-workspace-browser-empty .ai-workspace-config-hint { color: var(--amber); }
 .ai-workspace-notice { padding: 7px 10px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 11px; }
+.ai-chat-stack { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.ai-chat-stack > .ai-transcript { flex: 1; min-height: 0; }
+.ai-chat-stack > .ai-composer { flex: none; }
 .ai-page.ai-workspace-open { display: grid; grid-template-columns: minmax(320px, 0.8fr) minmax(560px, 1.2fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
 .ai-page.ai-workspace-open > .ai-head { grid-column: 1 / -1; }
 .ai-page.ai-workspace-open > .ai-chat-stack { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
