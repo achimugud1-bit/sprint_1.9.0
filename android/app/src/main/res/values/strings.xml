@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sprint Command</string>
+    <string name="title_activity_main">Sprint Command</string>
+    <string name="package_name">com.davidachimugu.sprintcommand</string>
+    <string name="custom_url_scheme">com.davidachimugu.sprintcommand</string>
+</resources>
