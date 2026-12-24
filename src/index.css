@@ -579,6 +579,43 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
 .ai-chiprow.ok::first-letter { color: var(--green); }
 .ai-chiprow.bad { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--amber); }
 
+.ai-error-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-2));
+  color: var(--cream);
+}
+.ai-error-text {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--amber);
+  overflow-wrap: anywhere;
+}
+.ai-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ai-retry-notice {
+  margin-top: 6px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 10%, var(--surface-2));
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--amber);
+  overflow-wrap: anywhere;
+}
+.ai-search-notice {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .ai-jump {
   position: absolute;
   bottom: 10px;

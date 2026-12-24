@@ -185,12 +185,50 @@ export function historyBeforeDraft(messages: readonly AiMsg[], editId: string | 
   return index < 0 ? messages : messages.slice(0, index);
 }
 
-export function retrySource(messages: AiMsg[]): { history: AiMsg[]; replaceId?: string } | null {
+export const INTERRUPTED_REPLY_MARKER = '\n\n[Reply interrupted] ';
+
+export function formatErrorReply(cause: string, partial = ''): string {
+  const cleanCause = cause.trim() || 'Groq could not complete the reply.';
+  const cleanPartial = partial.trim();
+  return cleanPartial ? `${cleanPartial}${INTERRUPTED_REPLY_MARKER}${cleanCause}` : cleanCause;
+}
+
+export function splitErrorReply(text: string): { partial: string; cause: string } {
+  const idx = text.lastIndexOf(INTERRUPTED_REPLY_MARKER);
+  if (idx < 0) return { partial: '', cause: text.trim() };
+  return { partial: text.slice(0, idx).trim(), cause: text.slice(idx + INTERRUPTED_REPLY_MARKER.length).trim() };
+}
+
+export function isGroqAuthErrorText(text: string): boolean {
+  return /Settings → Groq AI|Groq key rejected|Groq key or access rejected|No Groq key yet/i.test(text);
+}
+
+export interface RetrySource {
+  history: AiMsg[];
+  replaceId?: string;
+  readOnly?: boolean;
+  keepChips?: AiToolChip[];
+  replacingError?: boolean;
+}
+
+export function retrySource(messages: AiMsg[]): RetrySource | null {
   const last = messages[messages.length - 1];
-  if (!last || last.planId || last.chips?.length) return null;
+  if (!last || last.planId) return null;
+  if (last.role === 'assistant' && last.error && last.chips?.length) {
+    const history = messages.slice(0, -1);
+    return history[history.length - 1]?.role === 'user'
+      ? { history, replaceId: last.id, readOnly: true, keepChips: [...last.chips], replacingError: true }
+      : null;
+  }
+  if (last.chips?.length) return null;
   const history = last.role === 'assistant' ? messages.slice(0, -1) : messages;
   return history[history.length - 1]?.role === 'user'
-    ? { history, replaceId: last.role === 'assistant' ? last.id : undefined } : null;
+    ? {
+        history,
+        replaceId: last.role === 'assistant' ? last.id : undefined,
+        replacingError: Boolean(last.role === 'assistant' && last.error),
+      }
+    : null;
 }
 
 export const MAX_CHAT_IMAGES = 3;
@@ -212,7 +250,18 @@ function contextClip(text: string, max: number): string {
 
 /** Latest user text is intact. Draw older context and attachments from independent bounded budgets. */
 export function buildChatContext(history: readonly AiMsg[]): ChatMsg[] {
-  const recent = history.slice(-MAX_CONTEXT_MESSAGES);
+  const usable: AiMsg[] = [];
+  for (const m of history) {
+    if (m.role === 'assistant' && m.error) {
+      if (m.chips?.length) {
+        const summary = m.chips.map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ');
+        usable.push({ ...m, text: `Recorded app actions: ${summary}.` });
+      }
+      continue;
+    }
+    usable.push(m);
+  }
+  const recent = usable.slice(-MAX_CONTEXT_MESSAGES);
   let latestUser = recent.length - 1;
   while (latestUser >= 0 && recent[latestUser].role !== 'user') latestUser--;
   let imageSlots = MAX_CHAT_IMAGES;
@@ -261,7 +310,7 @@ export function buildChatContext(history: readonly AiMsg[]): ChatMsg[] {
       historyChars -= clipped.length;
       if (clipped !== text) text = `${clipped}${clipped ? '\n' : ''}[Earlier message text shortened.]`;
     }
-    if (index === 0 && history.length > recent.length) notes.unshift('[Earlier conversation turns were omitted.]');
+    if (index === 0 && usable.length > recent.length) notes.unshift('[Earlier conversation turns were omitted.]');
     if (selected.length && !text) text = 'Please analyse the attached image(s).';
     const content = [text, ...notes].filter(Boolean).join('\n\n');
     if (!selected.length) return { role: m.role, content };

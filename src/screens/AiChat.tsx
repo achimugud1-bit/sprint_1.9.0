@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Copy, FolderOpen, Globe, Menu, Mic, MicOff, MoreHor
 import { useStore } from '../store/useStore';
 import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../lib/aiPrompt';
 import {
-  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, groqChat, groqStream, modelForGroq, toolsForGroq,
+  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq,
   type ChatMsg,
 } from '../lib/groq';
 import { parseApproval, parseMode, type ChatMode } from '../lib/artifacts';
@@ -13,9 +13,10 @@ import { speak, stopSpeaking } from '../lib/speech';
 import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import {
-  activeChat, buildChatContext, classifierInput, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
-  historyBeforeDraft, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
-  retrySource, sameTranscript, saveAiStore, sortChats, updateChatTranscript, type AiMsg, type AiStore, type AiToolChip,
+  activeChat, buildChatContext, classifierInput, deriveTitle, emitAiChatsChanged, filterChats, formatErrorReply, hasChatContent,
+  historyBeforeDraft, isGroqAuthErrorText, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
+  retrySource, sameTranscript, saveAiStore, sortChats, splitErrorReply, updateChatTranscript, type AiMsg, type AiStore, type AiToolChip,
+  type RetrySource,
 } from '../lib/aiChat';
 import { pushChat, pushChatDelete } from '../lib/aiSync';
 import { Capacitor } from '@capacitor/core';
@@ -90,6 +91,8 @@ export default function AiChat() {
   const [liveReply, setLiveReply] = useState<LiveReply | null>(null);
   const [pacedReplyId, setPacedReplyId] = useState<string | null>(null);
   const [segment, setSegment] = useState(0);
+  const [retryError, setRetryError] = useState<{ chatId: string; messageId?: string; text: string } | null>(null);
+  const [searchSkippedIds, setSearchSkippedIds] = useState<Set<string>>(() => new Set());
   const pickingFiles = useRef(0);
   const [listOpen, setListOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -210,10 +213,13 @@ export default function AiChat() {
       setInput('');
       setAtts([]);
       setDocs([]);
+      setRetryError(null);
     }
     storeRef.current = next;
     setStore(next);
   }), []);
+
+  useEffect(() => { setRetryError(null); }, [chat.id]);
 
   const scrollToEnd = (smooth = false) => {
     const el = scrollRef.current;
@@ -260,7 +266,7 @@ export default function AiChat() {
   };
 
   // ── send (streaming + tool loop) ───────────────────────────────
-  const send = async (retry?: NonNullable<ReturnType<typeof retrySource>>) => {
+  const send = async (retry?: RetrySource) => {
     if (abortRef.current || executingApproval.current) return;
     const text = input.trim();
     const active = activeChat(storeRef.current);
@@ -293,10 +299,12 @@ export default function AiChat() {
     }
     if (listening || micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
     void stopSpeaking();
+    setRetryError(null);
 
     const ac = new AbortController();
     abortRef.current = ac;
     const chatId = chat.id;
+    const originalTarget = retry?.replaceId ? active.messages.find((m) => m.id === retry.replaceId) : undefined;
     const lastUser: AiMsg = retry ? retry.history[retry.history.length - 1] : {
       id: msgId(), role: 'user', text,
       images: atts.length ? [...atts] : undefined,
@@ -309,7 +317,7 @@ export default function AiChat() {
     const turnPrefs = loadAiPrefs();
     const conversation = buildChatContext(history);
     const model = modelForGroq(conversation);
-    const draftReply: AiMsg = { id: msgId(), role: 'assistant', text: '', ts: Date.now() };
+    const draftReply: AiMsg = { id: retry?.replaceId ?? msgId(), role: 'assistant', text: '', ts: Date.now() };
     if (!retry) {
       const title = chat.title === 'New chat' ? deriveTitle(text || docs[0]?.name || 'Image') : chat.title;
       atBottomRef.current = true;
@@ -327,12 +335,13 @@ export default function AiChat() {
     setSegment(0);
     setStreamText('');
     setStatus(turnPrefs.deepThinking && model !== GROQ_VISION_MODEL ? 'Thinking deeply' : 'Thinking');
-    const chips: AiToolChip[] = [];
+    const chips: AiToolChip[] = retry?.keepChips ? [...retry.keepChips] : [];
     let proposed: string | undefined;
     let finalText = '';
     let partial = '';
     let aborted = false;
     let failed = false;
+    let webSearchSkipped = false;
     let expected = retry ? active.messages : history;
     const matchesTurn = () => sameTranscript(latestStore().chats.find((c) => c.id === chatId)?.messages, expected);
     const checkTurn = () => {
@@ -366,9 +375,16 @@ export default function AiChat() {
             { role: 'user', content: classifierInput(history) },
           ], { json: true, temperature: 0, signal: ac.signal });
           mode = parseMode(raw, true) ?? 'answer';
-        } catch { ac.signal.throwIfAborted(); /* Unknown intent is read-only. */ }
+        } catch (err) {
+          ac.signal.throwIfAborted();
+          if (isGroqAuthError(err)) throw err;
+          if (err instanceof GroqError && err.kind === 'rate_limit' && (err.retryAfterSec === undefined || err.retryAfterSec > 4)) {
+            throw err;
+          }
+          /* Unknown intent is read-only. */
+        }
       }
-      const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
+      const canWrite = !retry?.readOnly && mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
       const browserEnabled = !Capacitor.isNativePlatform() && Boolean(browserSession);
       const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
         ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
@@ -378,21 +394,25 @@ export default function AiChat() {
       ]);
       const allowedCalls = new Set(tools.flatMap((tool) => tool.function ? [tool.function.name] : []));
       const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
+      const basePrompt = buildSystemPrompt({
+        mode: !canWrite && mode === 'action' ? 'answer' : mode,
+        writeToolsAvailable: canWrite,
+        readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
+        webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
+        browserAvailable: browserEnabled,
+        browserActionsAvailable: browserEnabled && canWrite,
+      });
+      const systemPrompt = retry?.keepChips?.length
+        ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
+        : basePrompt;
       const apiMsgs: ChatMsg[] = [
-        { role: 'system', content: buildSystemPrompt({
-          mode: !canWrite && mode === 'action' ? 'answer' : mode,
-          writeToolsAvailable: canWrite,
-          readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
-          webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
-          browserAvailable: browserEnabled,
-          browserActionsAvailable: browserEnabled && canWrite,
-        }) },
+        { role: 'system', content: systemPrompt },
         ...conversation,
       ];
       let completed = false;
       for (let round = 0; round < 6; round++) {
         checkTurn();
-        const { text: response, toolCalls } = await groqStream(apiMsgs, {
+        const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
           signal: ac.signal,
           tools,
           deepThinking: turnPrefs.deepThinking,
@@ -402,6 +422,7 @@ export default function AiChat() {
             setStreamText(value);
           },
         });
+        if (skippedSearch) webSearchSkipped = true;
         checkTurn();
         if (!toolCalls.length) { finalText = response; completed = true; break; }
         apiMsgs.push({ role: 'assistant', content: response, tool_calls: toolCalls });
@@ -449,10 +470,10 @@ export default function AiChat() {
         finalText = 'I reached the limit for checking the app. Try a more specific request.';
       }
     } catch (e) {
-      aborted = ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+      aborted = ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError') || (e instanceof Error && e.name === 'AbortError');
       failed = !aborted;
       if (aborted) finalText = chips.length ? 'Reply stopped. See the recorded app action results.' : partial ? `${partial} (stopped)` : '';
-      else finalText = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+      else finalText = formatErrorReply(e instanceof Error ? e.message : String(e), partial);
     }
 
     try {
@@ -463,13 +484,17 @@ export default function AiChat() {
       }
       if (!finalText.trim() && !chips.length && !aborted) {
         failed = true;
-        finalText = 'Empty reply. Try again.';
+        finalText = 'Groq returned an empty reply. Try again.';
       }
       if (failed || aborted || proposed) setPacedReplyId(null);
-      if (retry && (failed || aborted)) {
-        toast(retry.replaceId
-          ? (aborted ? 'Stopped. The original reply was kept.' : 'Could not retry. The original reply was kept.')
-          : (aborted ? 'Reply stopped.' : 'Could not get a reply. Try again.'));
+      if (retry && aborted) {
+        toast(retry.replaceId ? 'Stopped. The original reply was kept.' : 'Reply stopped.');
+        return;
+      }
+      if (retry && failed && !aborted && retry.replaceId && !originalTarget?.error) {
+        const { cause } = splitErrorReply(finalText);
+        setRetryError({ chatId, messageId: retry.replaceId, text: cause });
+        toast(`Could not retry: ${cause}. The original reply was kept.`);
         return;
       }
 
@@ -480,6 +505,9 @@ export default function AiChat() {
         };
         const commit = saveReply(assistant);
         if (!commit?.saved) toast('This reply could not be saved on this device.');
+        if (webSearchSkipped && !assistant.error && mountedRef.current) {
+          setSearchSkippedIds((prev) => new Set(prev).add(assistant.id));
+        }
         if (loadAiPrefs().readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
           lastSpokenRef.current = assistant.text;
           void speak(assistant.text).then((ok) => { if (!ok && mountedRef.current) toast('Read aloud is not available on this device'); });
@@ -1121,11 +1149,16 @@ export default function AiChat() {
         {messages.map((m, i) => {
           const isStreaming = currentReply?.message.id === m.id;
           const pending = m.planId ? plansById.get(m.planId) : undefined;
+          const isLastMessage = i === chat.messages.length - 1;
+          const errorParts = m.role === 'assistant' && m.error ? splitErrorReply(m.text) : null;
+          const canRetryThisError = !busy && !isStreaming && Boolean(m.error && isLastMessage && retrySource(chat.messages)?.replaceId === m.id);
+          const showAuthLink = Boolean(errorParts && isGroqAuthErrorText(errorParts.cause));
+          const showRetryNotice = Boolean(retryError && retryError.chatId === chat.id && retryError.messageId === m.id && !busy);
           return <div key={m.id} className={m.role === 'user' ? 'ai-row-user' : 'ai-row-ai'}>
             {m.role === 'user' ? (
               <div className="flex flex-col items-end w-full">
                 <UserChatMessage message={m} time={hhmm(m.ts)} onEdit={() => editMsg(m)} busy={busy} />
-                {!busy && i === chat.messages.length - 1 && <button className="btn" onClick={regenerate}>Retry reply</button>}
+                {!busy && isLastMessage && <button className="btn" onClick={regenerate}>Retry reply</button>}
               </div>
             ) : (
               <div className="ai-assistant">
@@ -1150,7 +1183,39 @@ export default function AiChat() {
                     segment={segment}
                     onGrow={() => { if (atBottomRef.current) scrollToEnd(); }}
                   />
+                ) : errorParts ? (
+                  <>
+                    {errorParts.partial && <RenderMd text={errorParts.partial} />}
+                    <div className="ai-error-box" role="alert">
+                      <p className="ai-error-text">{errorParts.cause}</p>
+                      {(canRetryThisError || showAuthLink) && (
+                        <div className="ai-error-actions">
+                          {canRetryThisError && (
+                            <button className="btn btn-primary min-h-9" disabled={busy} onClick={regenerate}>
+                              {m.chips?.length ? 'Retry reply (read-only)' : 'Retry reply'}
+                            </button>
+                          )}
+                          {showAuthLink && (
+                            <Link to="/settings" className="btn min-h-9">Settings → Groq AI</Link>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 ) : m.text && <RenderMd text={m.text} />}
+                {!isStreaming && !m.error && searchSkippedIds.has(m.id) && (
+                  <p className="ai-search-notice">Web search failed on Groq, so this reply continued without searching the web.</p>
+                )}
+                {showRetryNotice && retryError && (
+                  <div className="ai-retry-notice" role="alert">
+                    <p>Could not retry: {retryError.text} Your previous reply was kept.</p>
+                    {isGroqAuthErrorText(retryError.text) && (
+                      <div className="ai-error-actions">
+                        <Link to="/settings" className="btn min-h-9">Settings → Groq AI</Link>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {pending ? (
                   <div className="card mt-3 whitespace-pre-wrap">
                     <strong>{pending.summary}</strong>
@@ -1161,11 +1226,11 @@ export default function AiChat() {
                     </div>
                   </div>
                 ) : m.planId ? <p className="text-sm text-muted mt-2">This approval is no longer available. Ask again to review the exact change.</p> : null}
-                {!isStreaming && m.text && <ArtifactCards text={m.text} onOpen={setArtifact} />}
+                {!isStreaming && m.text && !m.error && <ArtifactCards text={m.text} onOpen={setArtifact} />}
                 {!isStreaming && <div className="ai-meta">
                   {hhmm(m.ts)}
                   {m.text && <button onClick={() => copyMsg(m)} aria-label="Copy reply" title="Copy reply"><Copy size={13} /></button>}
-                  {!m.planId && !m.chips?.length && i === chat.messages.length - 1 && chat.messages[i - 1]?.role === 'user' && (
+                  {!m.planId && !m.error && !m.chips?.length && isLastMessage && chat.messages[i - 1]?.role === 'user' && (
                     <button onClick={regenerate} disabled={busy} aria-label="Regenerate reply" title="Regenerate reply"><RefreshCw size={13} /></button>
                   )}
                 </div>}

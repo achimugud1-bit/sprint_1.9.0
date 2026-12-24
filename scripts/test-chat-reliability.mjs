@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  buildChatContext, classifierInput, historyBeforeDraft, isGroqImage, MAX_MSGS,
-  retrySource, sameTranscript, stripForPersist, updateChatTranscript,
+  buildChatContext, classifierInput, formatErrorReply, historyBeforeDraft, isGroqAuthErrorText, isGroqImage, MAX_MSGS,
+  retrySource, sameTranscript, splitErrorReply, stripForPersist, updateChatTranscript,
 } from '../src/lib/aiChat.ts';
 import { parseApproval, parseMode } from '../src/lib/artifacts.ts';
 import { GROQ_MODEL, GROQ_VISION_MODEL, modelForGroq } from '../src/lib/groq.ts';
@@ -133,4 +133,53 @@ test('the typing cadence is ~40 characters/sec even with a long backlog and keep
   assert.equal(shown, 40);
   assert.equal(nextLength(0, 'a😀bc'), 3);
   assert.equal(nextLength(3, 'a😀bc'), 5);
+});
+
+test('failed Groq error replies format partial text, detect auth causes, and stay out of future context', () => {
+  const plain = formatErrorReply('Groq had a temporary service issue (HTTP 503): Service overloaded.');
+  assert.deepEqual(splitErrorReply(plain), {
+    partial: '',
+    cause: 'Groq had a temporary service issue (HTTP 503): Service overloaded.',
+  });
+  const interrupted = formatErrorReply('Groq reported an error during the reply: upstream reset', 'Partial answer');
+  assert.deepEqual(splitErrorReply(interrupted), {
+    partial: 'Partial answer',
+    cause: 'Groq reported an error during the reply: upstream reset',
+  });
+  assert.equal(isGroqAuthErrorText('Groq key rejected (HTTP 401): Invalid API Key — check it in Settings → Groq AI.'), true);
+  assert.equal(isGroqAuthErrorText('Groq rate limit reached: try again in 10s'), false);
+
+  const context = buildChatContext([
+    msg('u1', { text: 'First question' }),
+    msg('e1', { role: 'assistant', text: 'Groq reported an error during the reply: broken', error: true }),
+    msg('u2', { text: 'Follow-up question' }),
+  ]);
+  assert.deepEqual(context, [
+    { role: 'user', content: 'First question' },
+    { role: 'user', content: 'Follow-up question' },
+  ]);
+
+  const withChips = buildChatContext([
+    msg('u1', { text: 'Log a touch' }),
+    msg('e2', { role: 'assistant', text: 'Groq had a temporary service issue.', error: true, chips: [{ label: 'Logged touch', ok: true }] }),
+    msg('u2', { text: 'Thanks' }),
+  ]);
+  assert.match(content(withChips), /Recorded app actions: Logged touch \(done\)\./);
+  assert.doesNotMatch(content(withChips), /temporary service issue/);
+});
+
+test('retrySource allows safe read-only recovery after an errored chip reply while keeping approval and completed-chip guards', () => {
+  const user = msg('u1', { text: 'Log touch' });
+  const erroredWithChips = msg('a1', { role: 'assistant', text: 'Groq had a temporary service issue.', error: true, chips: [{ label: 'Logged touch', ok: true }] });
+  const recovered = retrySource([user, erroredWithChips]);
+  assert.equal(recovered.replaceId, 'a1');
+  assert.equal(recovered.readOnly, true);
+  assert.deepEqual(recovered.keepChips, [{ label: 'Logged touch', ok: true }]);
+  assert.equal(recovered.replacingError, true);
+
+  const pendingApproval = msg('a2', { role: 'assistant', text: 'Review', error: true, planId: 'p123' });
+  assert.equal(retrySource([user, pendingApproval]), null);
+
+  const completedWithChips = msg('a3', { role: 'assistant', text: 'Done', chips: [{ label: 'Logged touch', ok: true }] });
+  assert.equal(retrySource([user, completedWithChips]), null);
 });
