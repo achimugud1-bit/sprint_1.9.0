@@ -51,4 +51,16 @@ test('browser API refuses missing provider configuration and invalid Supabase se
   });
   assert.equal(unauthorized.status, 401);
   assert.match((await unauthorized.json()).error, /Sign in again/);
+
+  for (const [path, method] of [
+    ['/api/browser/sessions/session-1/upload', 'POST'],
+    ['/api/browser/sessions/session-1/downloads', 'GET'],
+  ]) {
+    const denied = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...headers, authorization: 'Bearer invalid-token', 'x-supabase-project': 'https://project.example.test', 'x-supabase-anon-key': 'public-test-key' },
+      ...(method === 'POST' ? { body: JSON.stringify({ name: 'file.txt', mimeType: 'text/plain', base64: '', inputIndex: 0 }) } : {}),
+    });
+    assert.equal(denied.status, 401);
+  }
 });
