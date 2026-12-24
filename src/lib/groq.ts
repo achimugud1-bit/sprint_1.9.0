@@ -84,6 +84,7 @@ export type GroqErrorKind =
   | 'context_limit'
   | 'model'
   | 'browser_search'
+  | 'parse_failure'
   | 'transient'
   | 'network'
   | 'filtered'
@@ -209,6 +210,7 @@ interface ExtractedErrorDetails {
   code?: string;
   status?: number;
   retryAfterSec?: number;
+  hasFailedGeneration?: boolean;
 }
 
 function asNonEmptyString(value: unknown): string | undefined {
@@ -224,6 +226,7 @@ export function extractGroqErrorDetails(
   let type: string | undefined;
   let code: string | undefined;
   let status: number | undefined = opts.fallbackStatus;
+  let hasFailedGeneration = false;
 
   const visit = (value: unknown, depth: number) => {
     if (depth > 4 || value === null || value === undefined) return;
@@ -243,14 +246,27 @@ export function extractGroqErrorDetails(
       if (xgroq.error !== undefined) visit(xgroq.error, depth + 1);
     }
     if (Array.isArray(obj.choices) && obj.choices[0] && typeof obj.choices[0] === 'object') {
-      const choiceErr = (obj.choices[0] as Record<string, unknown>).error;
-      if (choiceErr !== undefined) visit(choiceErr, depth + 1);
+      const choiceObj = obj.choices[0] as Record<string, unknown>;
+      if (choiceObj.error !== undefined) visit(choiceObj.error, depth + 1);
+      if (choiceObj.finish_details && typeof choiceObj.finish_details === 'object') {
+        visit(choiceObj.finish_details, depth + 1);
+      }
     }
     message = message ?? asNonEmptyString(obj.message) ?? asNonEmptyString(obj.detail) ?? asNonEmptyString(obj.error_description);
     type = type ?? asNonEmptyString(obj.type) ?? asNonEmptyString(obj.error_type);
+    if (obj.failed_generation !== undefined && obj.failed_generation !== null) hasFailedGeneration = true;
     const rawCode = obj.code ?? obj.status ?? obj.status_code;
-    if (typeof rawCode === 'number' && Number.isInteger(rawCode) && rawCode >= 400 && rawCode <= 599) {
-      if (status === undefined) status = rawCode;
+    const numCode = typeof rawCode === 'number'
+      ? rawCode
+      : typeof rawCode === 'string' && /^\d{3}$/.test(rawCode.trim()) ? Number(rawCode.trim()) : undefined;
+    if (numCode !== undefined && Number.isInteger(numCode) && numCode >= 400 && numCode <= 599) {
+      if (status === undefined) status = numCode;
+      if (typeof rawCode !== 'string') {
+        // numeric status code, no separate error code string
+      } else {
+        const codeStr = asNonEmptyString(rawCode);
+        if (codeStr) code = code ?? codeStr;
+      }
     } else {
       const codeStr = asNonEmptyString(rawCode);
       if (codeStr) {
@@ -265,7 +281,9 @@ export function extractGroqErrorDetails(
   const cleanType = type ? sanitizeGroqErrorText(type, opts.secretKey) || undefined : undefined;
   const cleanCode = code ? sanitizeGroqErrorText(code, opts.secretKey) || undefined : undefined;
   const retryAfterSec = parseRetryAfterSec(opts.retryAfterHeader, cleanMessage);
-  return { message: cleanMessage, type: cleanType, code: cleanCode, status, retryAfterSec };
+  return hasFailedGeneration
+    ? { message: cleanMessage, type: cleanType, code: cleanCode, status, retryAfterSec, hasFailedGeneration: true }
+    : { message: cleanMessage, type: cleanType, code: cleanCode, status, retryAfterSec };
 }
 
 function codeSuffix(details: ExtractedErrorDetails): string {
@@ -343,8 +361,8 @@ function buildGroqError(params: {
     return new GroqError(msg, { kind: 'filtered', status, transient: false, usedBrowserSearch, partialText, code: details.code, errorType: details.type });
   }
 
-  const isTransientStatus = status !== undefined && [500, 502, 503, 504, 529].includes(status);
-  const isTransientCode = /overloaded|service[\s_-]*unavailable|temporarily[\s_-]*unavailable|internal[\s_-]*server[\s_-]*error|server[\s_-]*error|upstream[\s_-]*error|over[\s_-]*capacity|gateway[\s_-]*timeout|\btimeout\b|bad[\s_-]*gateway|stream[\s_-]*error/i.test(hay);
+  const isTransientStatus = status !== undefined && [408, 500, 502, 503, 504, 524, 529].includes(status);
+  const isTransientCode = /overloaded|service[\s_-]*unavailable|temporarily[\s_-]*unavailable|internal[\s_-]*server[\s_-]*error|server[\s_-]*error|upstream[\s_-]*error|over[\s_-]*capacity|gateway[\s_-]*timeout|request[\s_-]*timeout|\btimeout\b|\b524\b|bad[\s_-]*gateway|stream[\s_-]*error/i.test(hay);
   if (isTransientStatus || isTransientCode) {
     const statusLabel = status ? ` (HTTP ${status})` : '';
     const msg = inStream
@@ -357,7 +375,18 @@ function buildGroqError(params: {
     return new GroqError(msg, { kind: 'transient', status, transient: true, usedBrowserSearch, partialText, code: details.code, errorType: details.type });
   }
 
-  if (status === 400 || status === 422 || /invalid[\s_-]*request[\s_-]*error|tool[\s_-]*use[\s_-]*failed|failed[\s_-]*generation|unprocessable/i.test(hay)) {
+  if (details.hasFailedGeneration || /tool[\s_-]*use[\s_-]*failed|output[\s_-]*parse[\s_-]*failed|json[\s_-]*validate[\s_-]*failed|failed[\s_-]*generation|parsing failed|tool call validation failed/i.test(hay)) {
+    const msg = inStream
+      ? (details.message
+        ? `Groq reported a reply-format error during the reply: ${details.message}${suffix}`
+        : `Groq reported a reply-format error during the reply${suffix}.`)
+      : (details.message
+        ? `Groq could not format the response: ${details.message}${suffix}`
+        : `Groq could not format the response${suffix}.`);
+    return new GroqError(msg, { kind: 'parse_failure', status, transient: false, usedBrowserSearch, partialText, code: details.code, errorType: details.type });
+  }
+
+  if (status === 400 || status === 422 || /invalid[\s_-]*request[\s_-]*error|unprocessable/i.test(hay)) {
     const msg = inStream
       ? (details.message
         ? `Groq reported an error during the reply: ${details.message}${suffix}`
@@ -492,6 +521,9 @@ function nextSafeRecovery(
   if (state.hasBrowserSearch && err.kind === 'browser_search') {
     return { retry: true, delayMs: 0, dropBrowserSearch: true };
   }
+  if (err.kind === 'parse_failure') {
+    return { retry: true, delayMs: state.transientDelayMs, dropBrowserSearch: state.hasBrowserSearch };
+  }
   if (err.transient) {
     return { retry: true, delayMs: state.transientDelayMs, dropBrowserSearch: false };
   }
@@ -614,6 +646,7 @@ export interface StreamResult {
 
 type StreamChoice = {
   finish_reason?: string | null;
+  finish_details?: unknown;
   delta?: { content?: string; tool_calls?: Parameters<typeof mergeToolDelta>[1][] };
   error?: unknown;
 };
@@ -639,7 +672,7 @@ function streamErrorFromEventData(
   rawData: string,
   opts: { model: string; key: string; usedBrowserSearch: boolean; hasLocalToolHistory: boolean; partialText?: string },
 ): GroqError {
-  const trimmed = rawData.trim();
+  const trimmed = rawData.replace(/\n?\[DONE\]$/, '').trim();
   let parsed: unknown = undefined;
   if (trimmed && trimmed !== '[DONE]') {
     try { parsed = JSON.parse(trimmed); } catch { parsed = trimmed; }
@@ -726,6 +759,7 @@ export async function groqStream(
       let errorEvent = false;
       let reachedDone = false;
       let finishReason: string | undefined;
+      let finishDetails: unknown;
 
       const dispatch = () => {
         const data = dataLines.join('\n').trim();
@@ -755,8 +789,9 @@ export async function groqStream(
         const xgroqError = payload.x_groq && typeof payload.x_groq === 'object'
           ? (payload.x_groq as Record<string, unknown>).error
           : undefined;
-        if (payload.error || xgroqError) {
-          const details = extractGroqErrorDetails(payload.error ?? xgroqError, { secretKey: key });
+        const isTopLevelErrorPayload = !payload.choices && Boolean(payload.message || payload.error_type || payload.failed_generation);
+        if (payload.error || xgroqError || isTopLevelErrorPayload) {
+          const details = extractGroqErrorDetails(payload.error ?? xgroqError ?? payload, { secretKey: key });
           throw buildGroqError({
             details,
             model,
@@ -807,6 +842,7 @@ export async function groqStream(
           }
         }
         if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
+        if (choice.finish_details !== undefined) finishDetails = choice.finish_details;
       };
 
       const processLine = (line: string) => {
@@ -857,6 +893,17 @@ export async function groqStream(
       }
 
       opts.signal?.throwIfAborted();
+      if (finishReason === 'error') {
+        const details = extractGroqErrorDetails(finishDetails, { secretKey: key });
+        throw buildGroqError({
+          details,
+          model,
+          usedBrowserSearch: hasBrowserSearch,
+          hasLocalToolHistory,
+          inStream: true,
+          partialText: text || undefined,
+        });
+      }
       if (finishReason === 'length') {
         throw new GroqError('Groq cut the reply short at its output limit.', { kind: 'length', transient: false, partialText: text || undefined });
       }

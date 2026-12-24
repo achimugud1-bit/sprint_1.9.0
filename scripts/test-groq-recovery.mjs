@@ -227,3 +227,63 @@ test('vision model requests never include browser_search even on error', async (
   assert.equal(requests[0].model, GROQ_VISION_MODEL);
   assert.deepEqual(requests[0].tools, [readTool]);
 });
+
+test('mid-stream Groq parse/tool_use_failed errors recover before output (dropping browser_search when active) and never run failed_generation', async () => {
+  const messages = [
+    {
+      role: 'system',
+      content: 'Be concise.\nUse browser_search for current facts, not for timeless questions or app data. Cite sources with Markdown links; do not send app details in search queries.',
+    },
+    plain,
+  ];
+  responseQueue = [
+    sseStream(
+      event({ choices: [{ delta: { role: 'assistant', content: '' } }] }),
+      'event: error\ndata: {"error":{"message":"Parsing failed. The model generated output that could not be parsed","type":"invalid_request_error","code":"output_parse_failed","failed_generation":"{\\"name\\":\\"write_app\\",\\"arguments\\":{\\"x\\":1}}"}}\n\n',
+      done,
+    ),
+    sseStream(delta('Recovered cleanly'), finish('stop'), done),
+  ];
+  const res = await groqStream(messages, { tools: requestedTools, retryDelayMs: 1 });
+  assert.equal(res.text, 'Recovered cleanly');
+  assert.deepEqual(res.toolCalls, []);
+  assert.equal(res.webSearchSkipped, true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].tools, [readTool]);
+
+  // After partial text was emitted, mid-stream parse failure never retries
+  requests = [];
+  responseQueue = [
+    sseStream(
+      delta('Started…'),
+      'event: error\ndata: {"error":{"message":"Tool call validation failed","code":"tool_use_failed","failed_generation":"bad"}}\n\n',
+      done,
+    ),
+    sseStream(delta('Should not run'), finish('stop'), done),
+  ];
+  await assert.rejects(groqStream([plain], { retryDelayMs: 1 }), (e) =>
+    e instanceof GroqError && e.kind === 'parse_failure' && e.partialText === 'Started…' && requests.length === 1);
+});
+
+test('top-level SSE error payloads, string 524 codes, and finish_reason=error are surfaced and recovered safely', async () => {
+  // Top-level error JSON without nested { error: ... } wrapper before output -> recovers
+  responseQueue = [
+    sseStream(event({ message: 'Upstream error: 524 A timeout occurred', code: '524' }), done),
+    sseStream(delta('After 524 recovery'), finish('stop'), done),
+  ];
+  const recovered = await groqStream([plain], { retryDelayMs: 1 });
+  assert.equal(recovered.text, 'After 524 recovery');
+  assert.equal(requests.length, 2);
+
+  // finish_reason: 'error' with finish_details surfaces the real message
+  requests = [];
+  responseQueue = [
+    sseStream(
+      event({ choices: [{ delta: { content: 'Part' } }] }),
+      event({ choices: [{ delta: {}, finish_reason: 'error', finish_details: { message: 'Generation stopped by upstream' } }] }),
+      done,
+    ),
+  ];
+  await assert.rejects(groqStream([plain], { retryDelayMs: 1 }), (e) =>
+    /Generation stopped by upstream/.test(e.message) && e.partialText === 'Part' && requests.length === 1);
+});
