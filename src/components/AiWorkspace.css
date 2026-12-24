@@ -109,3 +109,5 @@
   .ai-workspace-file > button:first-child > svg { width: 13px; }
   .ai-workspace-page-info span { display: none; }
 }
+
+.ai-workspace-browser[data-collapsed] > :not(.ai-workspace-browser-head) { display: none; }

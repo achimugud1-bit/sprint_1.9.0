@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Download, ExternalLink, FilePlus2, FileText, Globe, Image, LoaderCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, RefreshCw, ShieldCheck, ShieldOff, Square, Trash2, X } from 'lucide-react';
+import { Download, ExternalLink, FilePlus2, FileText, Globe, Image, LoaderCircle, Maximize2, Minimize2, PanelBottomClose, PanelBottomOpen, PanelLeftClose, PanelLeftOpen, RefreshCw, ShieldCheck, ShieldOff, Square, Trash2, X } from 'lucide-react';
 import { extractDocText, isDocFile } from '../lib/docText';
 import {
   activeBrowserSessionId, browserServiceUrl, getBrowserDownload, listBrowserDownloads, resumeBrowserSession, runBrowserAction, startBrowserSession, uploadWorkspaceFileToBrowser,
@@ -49,6 +49,12 @@ export default function AiWorkspace({
     return Number.isFinite(saved) && saved >= 12 && saved <= 45 ? saved : 25;
   });
   const [filesCollapsed, setFilesCollapsed] = useState(() => localStorage.getItem('sc.aiWorkspace.filesCollapsed') === 'true');
+  const [browserCollapsed, setBrowserCollapsed] = useState(() => localStorage.getItem('sc.aiWorkspace.browserCollapsed') === 'true');
+  const toggleBrowser = () => setBrowserCollapsed((collapsed) => {
+    const next = !collapsed;
+    try { localStorage.setItem('sc.aiWorkspace.browserCollapsed', String(next)); } catch { /* keep the in-memory layout */ }
+    return next;
+  });
   const [trustedOrigins, setTrustedOrigins] = useState(() => trustedBrowserOrigins());
   const [activities, setActivities] = useState(() => browserActivity());
   const [confirmUpload, setConfirmUpload] = useState(false);
@@ -323,10 +329,14 @@ export default function AiWorkspace({
           }}
         />
 
-        <section className="ai-workspace-browser" aria-label="Hosted browser">
+        <section className="ai-workspace-browser" aria-label="Hosted browser" data-collapsed={browserCollapsed ? '' : undefined}>
           <div className="ai-workspace-browser-head">
             <div className="ai-workspace-browser-title"><Globe size={16} /><span>{page?.title || 'Browser'}</span></div>
             <div className="ai-workspace-browser-actions">
+            <button className="ai-icon" onClick={toggleBrowser} aria-expanded={!browserCollapsed}
+              aria-label={browserCollapsed ? 'Expand browser panel' : 'Collapse browser panel'} title={browserCollapsed ? 'Expand browser panel' : 'Collapse browser panel'}>
+              {browserCollapsed ? <PanelBottomOpen size={16} /> : <PanelBottomClose size={16} />}
+            </button>
             {filesCollapsed && <button className="ai-icon" onClick={toggleFiles} aria-label="Show files panel" title="Show files panel"><PanelLeftOpen size={16} /></button>}
             {siteOrigin && <button className={`ai-icon ${siteTrusted ? 'text-green' : ''}`} onClick={toggleSitePermission}
               aria-pressed={siteTrusted} aria-label={siteTrusted ? `Revoke Thiã permission for ${siteOrigin}` : `Allow Thiã ordinary controls on ${siteOrigin}`}

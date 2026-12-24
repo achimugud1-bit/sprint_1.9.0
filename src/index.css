@@ -245,6 +245,9 @@ body::before {
   .c-chk.done { background: var(--green); border-color: var(--green); color: var(--ink); }
   .c-chev { color: var(--muted); font-size: 18px; line-height: 1; flex: none; transition: transform .15s; }
   .c-chev.open { transform: rotate(90deg); }
+  .c-collapse-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 2px; margin-bottom: 4px; background: none; border: 0; color: var(--cream); text-align: left; cursor: pointer; }
+  .c-collapse-head:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; border-radius: 6px; }
+  .c-collapse-meta { margin-left: auto; }
 
   .c-bar { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 10px 0 8px; }
   .c-bar i { display: block; height: 100%; background: var(--green); }

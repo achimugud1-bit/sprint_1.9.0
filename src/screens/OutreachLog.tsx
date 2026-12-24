@@ -8,6 +8,7 @@ import { toCsv, downloadText } from '../lib/csv';
 import { CHANNELS } from '../data/planConstants';
 import { DAYS } from '../data/days';
 import Drawer from '../components/Drawer';
+import CollapsibleSection from '../components/CollapsibleSection';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -138,6 +139,7 @@ export default function OutreachLog() {
       )}
 
       {/* rows */}
+      <CollapsibleSection storageKey="sc.log.touches" title="Touches" meta={`${shown.length}`}>
       {shown.length === 0 ? (
         <div className="c-card text-center py-8 text-sm text-muted">No touches yet. Log your first outreach.</div>
       ) : (
@@ -206,6 +208,7 @@ export default function OutreachLog() {
       <button className="c-fab" onClick={() => openEditor()}>
         + Log touch
       </button>
+      </CollapsibleSection>
 
       <Drawer open={open} title={editingId ? 'Edit touch' : 'Log a touch'} onClose={() => { if (!saving) setOpen(false); }}>
         <form className="space-y-3" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>

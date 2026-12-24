@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
@@ -10,10 +11,82 @@ import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTE
 
 const sessions = new Map();
 const lastSessionStart = new Map();
+const lastSessionEnd = new Map();
+const profileIds = new Map();
+const SESSION_MINUTES = 20;
+const PROFILE_SAVE_WAIT_MS = 6000;
 const MAX_BODY_BYTES = 16_000;
 const MAX_TEXT_CHARS = 4_000;
 const hyperApi = 'https://api.hyperbrowser.ai';
 const sessionEndpoint = `${hyperApi}/api/session`;
+const profileEndpoint = `${hyperApi}/api/profile`;
+const profilesEndpoint = `${hyperApi}/api/profiles`;
+
+/** One saved browser profile per signed-in user. The name is derived from the user ID, so it survives restarts. */
+export function profileNameFor(userId) {
+  return `sprint-command-${createHash('sha256').update(userId).digest('hex').slice(0, 24)}`;
+}
+
+/** Session settings. Saved logins come from the profile; persistChanges writes them back when the session stops. */
+export function sessionCreateBody(profileId) {
+  return JSON.stringify({
+    timeoutMinutes: SESSION_MINUTES,
+    saveDownloads: true,
+    viewOnlyLiveView: false,
+    adblock: true,
+    screen: { width: 1280, height: 800 },
+    profile: { id: profileId, persistChanges: true },
+  });
+}
+
+async function findOrCreateProfile(userId) {
+  if (profileIds.has(userId)) return profileIds.get(userId);
+  const name = profileNameFor(userId);
+  // If the lookup fails we must not create a second profile: that would hide the saved logins.
+  const listed = await fetch(`${profilesEndpoint}?name=${encodeURIComponent(name)}&limit=10`, {
+    headers: hyperHeaders(), signal: AbortSignal.timeout(12_000),
+  });
+  if (!listed.ok) throw new Error('Could not load your saved browser logins. Try again shortly.');
+  const found = (await listed.json().catch(() => ({}))).profiles?.find((profile) => profile.name === name);
+  let id = found?.id;
+  if (!id) {
+    const created = await fetch(profileEndpoint, {
+      method: 'POST', headers: hyperHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ name }), signal: AbortSignal.timeout(12_000),
+    });
+    if (!created.ok) throw new Error('Could not create saved browser logins. Check Hyperbrowser setup.');
+    id = (await created.json()).id;
+  }
+  if (typeof id !== 'string' || !id) throw new Error('Saved browser logins returned an incomplete profile.');
+  profileIds.set(userId, id);
+  return id;
+}
+
+async function startHyperbrowserSession(profileId) {
+  return fetch(sessionEndpoint, {
+    method: 'POST',
+    headers: hyperHeaders({ 'content-type': 'application/json' }),
+    body: sessionCreateBody(profileId),
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
+/** Stop Hyperbrowser sessions left behind by a restart or sleep. Sessions this process still tracks are kept. */
+async function stopOrphanSessions() {
+  const listed = await fetch(`${hyperApi}/api/sessions?status=active&limit=50`, {
+    headers: hyperHeaders(), signal: AbortSignal.timeout(12_000),
+  }).catch(() => null);
+  if (!listed?.ok) return;
+  const body = await listed.json().catch(() => ({}));
+  const tracked = new Set([...sessions.keys()]);
+  await Promise.allSettled((body.sessions ?? [])
+    .filter((item) => typeof item.id === 'string' && !tracked.has(item.id))
+    .map((item) => fetch(`${sessionEndpoint}/${encodeURIComponent(item.id)}/stop`, {
+      method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+    })));
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function hyperHeaders(extra = {}) {
   return { 'x-api-key': process.env.HYPERBROWSER_API_KEY, ...extra };
@@ -141,21 +214,24 @@ async function getDownload(sessionId, downloadId) {
 }
 
 async function createSession(userId) {
+  const running = [...sessions.values()].find((state) => state.userId === userId);
+  if (running) {
+    try {
+      return { sessionId: running.id, liveViewUrl: running.liveViewUrl, page: await inspectPage(await browserPage(running)) };
+    } catch {
+      await endSession(running.id, running);
+    }
+  }
   const previousStart = lastSessionStart.get(userId) ?? 0;
   if (Date.now() - previousStart < 5000) throw Object.assign(new Error('Wait a few seconds before starting another browser session.'), { status: 429 });
-  for (const [id, state] of sessions) if (state.userId === userId) await endSession(id, state);
-  const created = await fetch(sessionEndpoint, {
-    method: 'POST',
-    headers: hyperHeaders({ 'content-type': 'application/json' }),
-    body: JSON.stringify({
-      timeoutMinutes: 30,
-      saveDownloads: true,
-      viewOnlyLiveView: false,
-      adblock: true,
-      screen: { width: 1440, height: 900 },
-    }),
-    signal: AbortSignal.timeout(20_000),
-  });
+  const profileId = await findOrCreateProfile(userId);
+  const sinceEnd = Date.now() - (lastSessionEnd.get(userId) ?? 0);
+  if (sinceEnd < PROFILE_SAVE_WAIT_MS) await sleep(PROFILE_SAVE_WAIT_MS - sinceEnd);
+  let created = await startHyperbrowserSession(profileId);
+  if (!created.ok) {
+    await stopOrphanSessions();
+    created = await startHyperbrowserSession(profileId);
+  }
   if (!created.ok) throw new Error('Could not start the hosted browser. Check Hyperbrowser service setup and usage limits.');
   const session = await created.json();
   if (!session.id || !session.wsEndpoint || !session.liveUrl) throw new Error('The hosted browser returned an incomplete session.');
@@ -167,7 +243,7 @@ async function createSession(userId) {
     const browser = await chromium.connectOverCDP(keepAliveUrl, { timeout: 20_000 });
     const context = browser.contexts()[0];
     if (!context) throw new Error('The hosted browser is not ready yet.');
-    state = { id: session.id, userId, browser, context };
+    state = { id: session.id, userId, browser, context, liveViewUrl: session.liveUrl };
     sessions.set(session.id, state);
     const page = await browserPage(state);
     await configureDownloads(state, page);
@@ -185,6 +261,7 @@ async function createSession(userId) {
 async function endSession(id, state = sessions.get(id)) {
   if (!state) return;
   sessions.delete(id);
+  lastSessionEnd.set(state.userId, Date.now());
   try { await state.browser.close(); } catch { /* session may already have ended */ }
   await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
     method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
@@ -354,7 +431,9 @@ export function createBrowserService() {
         return send(res, 200, { ok: true }, corsOrigin);
       }
       if (req.method === 'POST' && match[2] === 'action') {
+        const started = Date.now();
         const result = await runAction(state, await bodyJson(req));
+        console.log(`browser action ${Date.now() - started} ms`);
         return send(res, 200, result, corsOrigin);
       }
       return send(res, 405, { error: 'Method not allowed.' }, corsOrigin);

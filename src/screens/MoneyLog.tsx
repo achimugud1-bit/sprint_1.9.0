@@ -7,6 +7,7 @@ import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import { toCsv, downloadText } from '../lib/csv';
 import { PLATFORMS, TARGET_STRETCH, TARGET_SUCCESS } from '../data/planConstants';
 import Drawer from '../components/Drawer';
+import CollapsibleSection from '../components/CollapsibleSection';
 
 const emptyForm = { job: '', platform: 'Fiverr', gross: '', deliveredDate: '', receivedDate: '', status: 'conversation', notes: '' };
 const STATUSES = ['conversation', 'active', 'delivered', 'received'];
@@ -121,7 +122,7 @@ export default function MoneyLog() {
       </div>
 
       {/* jobs */}
-      <h3 className="font-semibold text-[15px] px-0.5">Jobs</h3>
+      <CollapsibleSection storageKey="sc.money.jobs" title="Jobs" meta={`${money.length}`}>
       {money.length === 0 ? (
         <div className="c-card text-center py-8 text-sm text-muted">No jobs yet.</div>
       ) : (
@@ -197,6 +198,7 @@ export default function MoneyLog() {
       <button className="c-fab" onClick={() => openEditor()}>
         + Add job
       </button>
+      </CollapsibleSection>
 
       <Drawer open={open} title={editingId ? 'Edit job' : 'Add money'} onClose={() => { if (!saving) setOpen(false); }}>
         <form className="space-y-3" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
