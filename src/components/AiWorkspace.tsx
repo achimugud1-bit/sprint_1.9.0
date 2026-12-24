@@ -7,6 +7,7 @@ import {
 } from '../lib/browserService';
 import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../lib/workspaceFiles';
 import { browserActivity, browserOrigin, isBrowserSiteTrusted, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../lib/browserPreferences';
+import { stripAnsiCodes, summarizeBrowserError } from '../lib/browserErrors';
 import type { BrowserDownload } from '../lib/browserService';
 import './AiWorkspace.css';
 
@@ -152,7 +153,7 @@ export default function AiWorkspace({
       onSession(next);
       setUrl(next.page.url || 'https://example.com');
       setNotice('Browser ready. Thiã can inspect and use ordinary page controls; you handle sensitive actions in the live view.');
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not start the browser.'); }
+    } catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate')); }
     finally { setBusy(false); }
   };
 
@@ -160,7 +161,7 @@ export default function AiWorkspace({
     if (!session) return;
     setBusy(true);
     try { await stopBrowserSession(session.sessionId); onSession(null); setNotice('Hosted browser stopped.'); }
-    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not stop the browser session.'); }
+    catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error))); }
     finally { setBusy(false); }
   };
 
@@ -175,7 +176,7 @@ export default function AiWorkspace({
       setNotice('Page opened.');
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(url) ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not open that address.');
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
     }
     finally { setBusy(false); }
   };
@@ -189,7 +190,7 @@ export default function AiWorkspace({
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(result.page?.url ?? '') ?? '', result: 'done' });
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(page?.url ?? '') ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not inspect the current page.');
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'inspect'));
     }
     finally { setBusy(false); }
   };
@@ -201,7 +202,7 @@ export default function AiWorkspace({
       setRemoteDownloads(await listBrowserDownloads(session.sessionId));
       setDownloadsOpen(true);
       setNotice('Choose which site download to add to your local workspace.');
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not list site downloads.'); }
+    } catch (error) { setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.'); }
     finally { setTransferBusy(false); }
   };
 
@@ -220,7 +221,7 @@ export default function AiWorkspace({
       setConfirmUpload(false);
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not send this file to the site.');
+      setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not send this file to the site.');
     } finally { setTransferBusy(false); }
   };
 
@@ -236,7 +237,7 @@ export default function AiWorkspace({
       setNotice(`Saved ${file.name} to this device’s workspace. It was not attached to chat.`);
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not save this browser download.');
+      setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not save this browser download.');
     } finally { setTransferBusy(false); }
   };
 

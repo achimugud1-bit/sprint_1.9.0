@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
+import { formatPlaywrightError } from './errors.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
 const sessions = new Map();
@@ -9,6 +10,7 @@ const MAX_BODY_BYTES = 16_000;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_ELEMENTS = 80;
 const MAX_PAGE_CHARS = 12_000;
+const CONTROL_SELECTOR = 'a,button,input,textarea,select,[role="button"],[contenteditable="true"]';
 const hyperApi = 'https://api.hyperbrowser.ai';
 const sessionEndpoint = `${hyperApi}/api/session`;
 
@@ -138,18 +140,67 @@ async function getDownload(sessionId, downloadId) {
 }
 
 async function inspectPage(page) {
-  const elements = await page.locator('a,button,input,textarea,select,[role="button"],[contenteditable="true"]').evaluateAll((nodes, limit) => nodes.slice(0, limit).map((el, index) => {
-    const tag = el.tagName.toLowerCase();
-    const type = (el.getAttribute('type') || '').toLowerCase();
-    const label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || el.getAttribute('name') || '';
-    return {
-      index, tag, type, label: String(label).trim().replace(/\s+/g, ' ').slice(0, 180),
-      role: el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag),
-      disabled: Boolean(el.disabled), href: tag === 'a' ? el.href : '', formId: Boolean(el.closest('form')),
-    };
-  }), MAX_ELEMENTS);
+  const elements = await page.locator(CONTROL_SELECTOR).evaluateAll((nodes, limit) => {
+    const out = [];
+    for (const el of nodes) {
+      if (out.length >= limit) break;
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0
+        || el.getClientRects().length === 0 || rect.width <= 0 || rect.height <= 0) {
+        continue;
+      }
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('name') || '';
+      out.push({
+        tag, type, label: String(label).trim().replace(/\s+/g, ' ').slice(0, 180),
+        role: el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag),
+        disabled: Boolean(el.disabled), href: tag === 'a' ? el.href : '', formId: Boolean(el.closest('form')),
+      });
+    }
+    return out.map((item, index) => ({ index, ...item }));
+  }, MAX_ELEMENTS);
   const text = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
   return { url: page.url(), title: await page.title().catch(() => ''), text: text.slice(0, MAX_PAGE_CHARS), elements };
+}
+
+async function withVisibleControl(page, targetIndex, actionName, run) {
+  const marked = await page.locator(CONTROL_SELECTOR).evaluateAll((nodes, target) => {
+    let visibleIndex = 0;
+    for (const el of nodes) {
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const visible = style.display !== 'none'
+        && style.visibility !== 'hidden'
+        && Number(style.opacity) > 0
+        && el.getClientRects().length > 0
+        && rect.width > 0
+        && rect.height > 0;
+      if (!visible) continue;
+      if (visibleIndex === target) {
+        el.setAttribute('data-sprint-target', '1');
+        return true;
+      }
+      visibleIndex++;
+    }
+    return false;
+  }, targetIndex);
+  if (!marked) {
+    throw new Error(
+      actionName === 'type'
+        ? 'That text field is not visible right now. Inspect the page again.'
+        : 'That control is not visible right now — it may be hidden or covered by an overlay. Inspect the page again.',
+    );
+  }
+  const locator = page.locator('[data-sprint-target="1"]').first();
+  try {
+    await run(locator);
+  } catch (error) {
+    throw new Error(formatPlaywrightError(actionName, error));
+  } finally {
+    await locator.evaluate((el) => el.removeAttribute('data-sprint-target')).catch(() => {});
+  }
 }
 
 async function createSession(userId) {
@@ -210,7 +261,11 @@ async function runAction(state, input) {
       return { page: await inspectPage(page) };
     case 'navigate': {
       const target = browserUrl(input.url);
-      await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+      try {
+        await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+      } catch (error) {
+        throw new Error(formatPlaywrightError('navigate', error));
+      }
       return { page: await inspectPage(page) };
     }
     case 'click': {
@@ -220,7 +275,7 @@ async function runAction(state, input) {
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
       if (requiresHumanControl(target)) return { needsHuman: true, reason: 'This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.' };
       if (target.tag === 'a' && target.href) browserUrl(target.href);
-      await page.locator('a,button,input,textarea,select,[role="button"],[contenteditable="true"]').nth(input.index).click({ timeout: 8000 });
+      await withVisibleControl(page, input.index, 'click', (locator) => locator.click({ timeout: 8000 }));
       return { page: await inspectPage(page) };
     }
     case 'type': {
@@ -233,7 +288,7 @@ async function runAction(state, input) {
         return { needsHuman: true, reason: 'This field is not an ordinary text field. Enter sensitive details yourself in the live browser.' };
       }
       if (requiresHumanControl(target)) return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
-      await page.locator('a,button,input,textarea,select,[role="button"],[contenteditable="true"]').nth(input.index).fill(input.text, { timeout: 8000 });
+      await withVisibleControl(page, input.index, 'type', (locator) => locator.fill(input.text, { timeout: 8000 }));
       return { page: await inspectPage(page) };
     }
     default: throw new Error('Unknown browser action.');

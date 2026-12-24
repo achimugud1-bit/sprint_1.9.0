@@ -17,6 +17,7 @@ import { loadAiPrefs } from './aiPrefs';
 import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from './plans';
 import type { ToolDef } from './groq';
 import { runActiveBrowserAction } from './browserService';
+import { formatBrowserToolFailure, sanitizeToolError } from './browserErrors';
 
 export interface ToolResult {
   label: string;
@@ -405,6 +406,9 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   if (!readOnly && (ctx.controlEnabled === false || !loadAiPrefs().controlEnabled)) {
     return fail('App control is off. Turn it on in Settings.');
   }
+  const browserIndex = (name === 'browser_click' || name === 'browser_type') && typeof args?.index === 'number' && Number.isInteger(args.index)
+    ? args.index
+    : undefined;
   try {
     const sensitive = requiresApproval(name, args);
     if (isApprovalTool(name)) {
@@ -433,15 +437,31 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case 'browser_navigate':
       case 'browser_click':
       case 'browser_type': {
-        const action = name === 'browser_inspect' ? { action: 'inspect' as const }
-          : name === 'browser_navigate' ? { action: 'navigate' as const, url: String(args.url ?? '') }
-            : name === 'browser_click' ? { action: 'click' as const, index: Number(args.index) }
-              : { action: 'type' as const, index: Number(args.index), text: String(args.text ?? '') };
+        let action: Parameters<typeof runActiveBrowserAction>[0];
+        if (name === 'browser_inspect') {
+          action = { action: 'inspect' };
+        } else if (name === 'browser_navigate') {
+          const url = String(args.url ?? '').trim();
+          if (!url) return fail('Enter a complete web address to open in the hosted browser.');
+          action = { action: 'navigate', url };
+        } else if (name === 'browser_click') {
+          const index = Number(args.index);
+          if (!Number.isInteger(index) || index < 0) return fail('Choose a visible control index from the latest browser inspection.');
+          action = { action: 'click', index };
+        } else {
+          const index = Number(args.index);
+          if (!Number.isInteger(index) || index < 0) return fail('Choose a visible text field index from the latest browser inspection.');
+          action = { action: 'type', index, text: String(args.text ?? '') };
+        }
         const result = await runActiveBrowserAction(action);
-        if (result.needsHuman) return { label: 'Your action needed in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
+        if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
         if (!result.page) return fail('The browser did not return its current page. Inspect it again.');
         const detail = JSON.stringify({ url: result.page.url, title: result.page.title, text: result.page.text, elements: result.page.elements });
-        return { label: name === 'browser_inspect' ? 'Inspected browser page' : 'Used hosted browser', ok: true, detail: detail.slice(0, 9000) };
+        const label = name === 'browser_inspect' ? 'Inspected browser page'
+          : name === 'browser_navigate' ? 'Opened page in hosted browser'
+            : name === 'browser_click' ? 'Clicked control in hosted browser'
+              : 'Typed in hosted browser';
+        return { label, ok: true, detail: detail.slice(0, 9000) };
       }
       case 'read_app': {
         const area = String(args.area ?? '');
@@ -668,6 +688,11 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         return fail(`Unknown tool "${name}"`);
     }
   } catch (e) {
-    return fail(`${name} failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (name.startsWith('browser_')) {
+      const failure = formatBrowserToolFailure(name, e, browserIndex);
+      return { label: failure.label, ok: false, detail: failure.detail };
+    }
+    const clean = sanitizeToolError(name, e);
+    return { label: clean, ok: false, detail: clean };
   }
 }

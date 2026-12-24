@@ -158,6 +158,12 @@ export function sanitizeGroqErrorText(raw: string, secretKey = ''): string {
     text = text.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ');
   }
   text = text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b[@-_]/g, '')
+    .replace(/\uFFFD\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\[[0-9;?]+[mKABCDGHJfstu]/g, '')
+    .replace(/\uFFFD+/g, '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -347,7 +353,7 @@ function buildGroqError(params: {
     return new GroqError(msg, { kind: 'browser_search', status, transient: false, usedBrowserSearch, partialText, code: details.code, errorType: details.type });
   }
 
-  if (status === 404 || /model_not_found|model_decommissioned|model_unavailable/i.test(hay)) {
+  if (status === 404 || /model_not_found|model_decommissioned|model_unavailable|model_not_active|invalid_model|model_not_supported/i.test(hay)) {
     const msg = details.message
       ? `Model unavailable (${model}): ${details.message}`
       : `Model unavailable right now (${model}) — try again shortly.`;

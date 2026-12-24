@@ -1,5 +1,6 @@
 import { getBrowserServiceCredential } from './supabase';
 import { browserOrigin, isBrowserSiteTrusted, recordBrowserActivity, type BrowserActionName } from './browserPreferences';
+import { stripAnsiCodes, summarizeBrowserError } from './browserErrors';
 
 export interface BrowserPageState {
   url: string;
@@ -81,7 +82,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<{ userId: s
     cache: 'no-store',
   });
   const body = await response.json().catch(() => ({})) as T & { error?: string };
-  if (!response.ok) throw new Error(body.error || 'The hosted browser request failed.');
+  if (!response.ok) {
+    const rawError = body.error || 'The hosted browser request failed.';
+    throw new Error(stripAnsiCodes(rawError).trim() || 'The hosted browser request failed.');
+  }
   return { userId: credential.userId, result: body };
 }
 
@@ -102,10 +106,14 @@ export async function resumeBrowserSession(sessionId: string): Promise<BrowserSe
 }
 
 export async function runBrowserAction(sessionId: string, action: BrowserAction): Promise<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }> {
-  const { result } = await request<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }>(
-    `/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, { method: 'POST', body: JSON.stringify(action) },
-  );
-  return result;
+  try {
+    const { result } = await request<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }>(
+      `/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, { method: 'POST', body: JSON.stringify(action) },
+    );
+    return result;
+  } catch (error) {
+    throw new Error(summarizeBrowserError(error instanceof Error ? error.message : String(error), action.action));
+  }
 }
 
 function fileBase64(file: File): Promise<string> {

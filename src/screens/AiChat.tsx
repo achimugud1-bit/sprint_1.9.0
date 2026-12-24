@@ -32,6 +32,7 @@ import ChatSidebar from '../components/ChatSidebar';
 import UserChatMessage from '../components/UserChatMessage';
 import AiWorkspace from '../components/AiWorkspace';
 import type { BrowserSession } from '../lib/browserService';
+import { formatToolChip } from '../lib/browserErrors';
 
 const MAX_ATTS = MAX_CHAT_IMAGES;
 
@@ -455,7 +456,7 @@ export default function AiChat() {
             images: lastUser.images,
             controlEnabled: canWrite && loadAiPrefs().controlEnabled,
           });
-          if (write) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
+          if (write || (!result.ok && name.startsWith('browser_'))) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
           checkTurn();
           apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
         }
@@ -1164,16 +1165,23 @@ export default function AiChat() {
               <div className="ai-assistant">
                 <div className="ai-name">{ASSISTANT_NAME}</div>
                 {m.chips && m.chips.length > 0 && (
-                  <div className="flex flex-col gap-1.5 mb-2">
-                    {m.chips.map((c, j) => (
-                      <div
-                        key={j}
-                        className={`ai-chiprow ${c.ok ? 'ok' : 'bad'}`}
-                        title={c.detail}
-                      >
-                        {c.ok ? '✓' : '!'} {c.label}
-                      </div>
-                    ))}
+                  <div className="ai-chip-list">
+                    {m.chips.map((c, j) => {
+                      const formatted = formatToolChip(c);
+                      return (
+                        <div
+                          key={j}
+                          className={`ai-chiprow ${formatted.ok ? 'ok' : 'bad'}`}
+                          title={formatted.detail}
+                        >
+                          <span className="ai-chip-badge" aria-hidden="true">{formatted.ok ? '✓' : '!'}</span>
+                          <span className="ai-chip-body">
+                            <span className="ai-chip-label">{formatted.label}</span>
+                            {!formatted.ok && formatted.hint && <span className="ai-chip-hint">{formatted.hint}</span>}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 {isStreaming || pacedReplyId === m.id ? (
