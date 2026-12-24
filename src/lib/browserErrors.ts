@@ -101,7 +101,7 @@ export function summarizeBrowserError(raw: string, action?: string): string {
 
   if (/element is not visible|not visible|outside of the viewport|hidden/.test(lower)) {
     if (kind === 'type') return `Typing timed out${durParen} — field is hidden or not visible`;
-    return `Click timed out${durParen} — control is hidden or blocked by an overlay`;
+    return `Click timed out${durParen} — control is hidden or not clickable yet`;
   }
 
   if (/not editable|readonly|read-only/.test(lower)) {
@@ -153,8 +153,11 @@ export function summarizeBrowserError(raw: string, action?: string): string {
 
 function hintForBrowserFailure(cleanedRaw: string, kind: ReturnType<typeof normalizeActionKind>): string | undefined {
   const lower = cleanedRaw.toLowerCase();
-  if (/intercepts pointer events|pointer events intercepted|covered by|element is not visible|not visible|hidden/.test(lower)) {
-    return 'Dismiss any open popup or overlay in the live browser, then inspect the page again.';
+  if (/intercepts pointer events|pointer events intercepted|covered by/.test(lower)) {
+    return 'Close the popup or dialog covering it in the live browser, then inspect the page again.';
+  }
+  if (/element is not visible|not visible|hidden|not clickable/.test(lower)) {
+    return 'Inspect the page again, or try clicking the visible text of that control.';
   }
   if (/timeout\s+\d+\s*ms\s+exceeded|timed out/.test(lower)) {
     return 'Check the live browser for popups or overlays, then inspect the page again before retrying.';
@@ -173,9 +176,15 @@ function hintForBrowserFailure(cleanedRaw: string, kind: ReturnType<typeof norma
 
 const BROWSER_TOOL_PREFIX: Record<string, string> = {
   browser_click: 'Click',
+  browser_click_text: 'Click',
   browser_type: 'Typing',
   browser_navigate: 'Navigation',
   browser_inspect: 'Page inspection',
+  browser_scroll: 'Scrolling',
+  browser_press_key: 'Key press',
+  browser_select_option: 'Dropdown choice',
+  browser_go_back: 'Going back',
+  browser_wait: 'Wait',
 };
 
 /** Format a browser tool failure cleanly for both the chat chip and the model's tool result. */
@@ -199,7 +208,7 @@ export function sanitizeToolError(toolName: string, error: unknown): string {
   return cleaned ? `${toolName} failed: ${cleaned}` : `${toolName} could not be completed.`;
 }
 
-const BROWSER_FAIL_MATCH = /^(browser_(?:click|type|navigate|inspect))\s+failed:\s*([\s\S]+)$/i;
+const BROWSER_FAIL_MATCH = /^(browser_[a-z_]+)\s+failed:\s*([\s\S]+)$/i;
 
 /**
  * Normalize any chat tool chip for display, including older saved chips that contain

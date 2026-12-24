@@ -55,10 +55,11 @@ export function formatPlaywrightError(action, error) {
       ? 'Typing blocked — covered by another popup or overlay. Dismiss any popup or dialog first, then inspect the page again.'
       : 'Click blocked — covered by another popup or overlay. Dismiss any popup or dialog first, then inspect the page again.';
   }
+  // "not visible" means the control itself is hidden or unstable, not that a popup covers it.
   if (/element is not visible|not visible|outside of the viewport|hidden/.test(lower)) {
     return kind === 'type'
       ? `Typing timed out${durParen} — that field is hidden or not visible. Inspect the page again.`
-      : `Click timed out${durParen} — that control is hidden or blocked by an overlay. Dismiss any popup or inspect the page again.`;
+      : `Click timed out${durParen} — that control is hidden or not clickable yet. Inspect the page again, or try clicking its visible text.`;
   }
   if (/not editable|readonly|read-only/.test(lower)) {
     return 'Typing unavailable — that field is not editable right now.';
@@ -72,7 +73,7 @@ export function formatPlaywrightError(action, error) {
     return 'That control changed on the page. Inspect the page again.';
   }
   if (/timeout\s+\d+\s*ms\s+exceeded|timeouterror|timed out/.test(lower)) {
-    if (kind === 'click') return `Click timed out${durParen} — control may be blocked by a popup or not ready. Dismiss any popup or inspect the page again.`;
+    if (kind === 'click') return `Click timed out${durParen} — the control was not ready. Inspect the page again before retrying.`;
     if (kind === 'type') return `Typing timed out${durParen} — field may be blocked by a popup or not ready. Inspect the page again.`;
     if (kind === 'navigate') return `Opening page timed out${durParen} — the site took too long to respond.`;
     if (kind === 'inspect') return `Page inspection timed out${durParen} — the page may still be loading.`;

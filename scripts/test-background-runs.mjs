@@ -1,0 +1,267 @@
+// Offline tests for the new browser actions, follow-up intent, and the background reply runner.
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const reactUrl = new URL('../node_modules/react/index.js', import.meta.url).href;
+const jsxRuntimeUrl = new URL('../node_modules/react/jsx-runtime.js', import.meta.url).href;
+
+async function loadModule(entry, plugins = []) {
+  const { outputFiles } = await build({
+    absWorkingDir: root,
+    stdin: { contents: entry, resolveDir: root, loader: 'ts' },
+    bundle: true, format: 'esm', platform: 'node', write: false, jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime'],
+    define: { 'import.meta.env': JSON.stringify({}) },
+    plugins,
+  });
+  const code = outputFiles[0].text
+    .replace(/from\s*"react"/g, `from "${reactUrl}"`)
+    .replace(/from\s*"react\/jsx-runtime"/g, `from "${jsxRuntimeUrl}"`);
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+}
+
+const storage = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+});
+
+// ── real aiTools with only the device-bound modules replaced ─────────────
+const toolMocks = {
+  '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
+  './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
+  './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
+  './browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+};
+const toolPlugin = {
+  name: 'tool-mocks',
+  setup(builder) {
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: toolMocks[path] }));
+  },
+};
+const toolsMod = await loadModule(
+  "export { executeTool } from './src/lib/aiTools'; export { saveAiPrefs, DEFAULT_AI_PREFS } from './src/lib/aiPrefs';",
+  [toolPlugin],
+);
+
+beforeEach(() => {
+  storage.clear();
+  globalThis.browserActions = [];
+  globalThis.browserNeedsHuman = null;
+  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
+});
+
+test('browser action tools send the new actions with validated arguments', async () => {
+  const ctx = { controlEnabled: true };
+  const clickText = await toolsMod.executeTool('browser_click_text', { text: 'David Achimugu' }, ctx);
+  assert.equal(clickText.ok, true);
+  assert.equal(clickText.label, 'Clicked “David Achimugu”');
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click_text', text: 'David Achimugu' });
+
+  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: 'Useful Instructions' } };
+  const dialog = await toolsMod.executeTool('browser_wait', { ms: 1500 }, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'wait', ms: 1500 });
+  assert.match(dialog.detail, /"activeDialog":"Useful Instructions"/);
+
+  assert.equal((await toolsMod.executeTool('browser_press_key', { key: 'Escape' }, ctx)).ok, true);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'press_key', key: 'Escape' });
+  const countBefore = globalThis.browserActions.length;
+  assert.equal((await toolsMod.executeTool('browser_press_key', { key: 'F12' }, ctx)).ok, false);
+  assert.equal((await toolsMod.executeTool('browser_scroll', { direction: 'sideways' }, ctx)).ok, false);
+  assert.equal(globalThis.browserActions.length, countBefore);
+
+  await toolsMod.executeTool('browser_scroll', { direction: 'down', amount: 400 }, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'scroll', direction: 'down', amount: 400 });
+  await toolsMod.executeTool('browser_select_option', { index: 2, option: 'Monthly' }, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'select_option', index: 2, option: 'Monthly' });
+  await toolsMod.executeTool('browser_go_back', {}, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'go_back' });
+  assert.equal((await toolsMod.executeTool('browser_click_text', { text: '  ' }, ctx)).ok, false);
+});
+
+test('a step that needs the person is reported as such and never silently run', async () => {
+  globalThis.browserNeedsHuman = 'Finish this in the live view.';
+  const blocked = await toolsMod.executeTool('browser_click_text', { text: 'Place order' }, { controlEnabled: true });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.label, 'Needs your action in the live browser');
+  assert.equal(blocked.detail, 'Finish this in the live view.');
+});
+
+test('browser actions stay off when AI control is disabled', async () => {
+  const off = await toolsMod.executeTool('browser_wait', { ms: 1000 }, { controlEnabled: false });
+  assert.equal(off.ok, false);
+  assert.match(off.label, /App control is off/);
+  assert.equal(globalThis.browserActions.length, 0);
+});
+
+// ── background runner, with model, tools, and persistence doubles ───────
+const runnerMocks = {
+  '../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
+  './groq': `export const GROQ_VISION_MODEL = 'vision';
+    export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
+    export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
+    export const isGroqAuthError = () => false;
+    export const modelForGroq = () => 'text';
+    export const toolsForGroq = (_messages, tools) => tools;
+    export const groqChat = (...args) => globalThis.mockGroq.chat(...args);
+    export const groqStream = (...args) => globalThis.mockGroq.stream(...args);`,
+  './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
+    export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
+    export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
+    export const APP_TOOLS = [];
+    export const requiresApproval = () => false;
+    export const prepareApproval = () => null;
+    export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
+  './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
+    export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
+  './browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
+    export const lastBrowserPageUrl = () => null;
+    export const runActiveBrowserAction = async () => ({});`,
+  './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
+  './plans': 'export const addPlan = () => true; export const takePlan = () => null;',
+  './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
+  './artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
+  '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
+};
+const runnerPlugin = {
+  name: 'runner-mocks',
+  setup(builder) {
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync|artifacts)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
+  },
+};
+const runner = await loadModule(
+  "export * from './src/lib/aiRunner'; export * from './src/lib/aiChat';",
+  [runnerPlugin],
+);
+
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const savedMessages = (chatId) => JSON.parse(localStorage.getItem('sc.ai.chats.v2')).chats.find((c) => c.id === chatId).messages;
+const userMsg = (id, text) => ({ id, role: 'user', text, ts: 100 });
+function seedChats(chats) {
+  localStorage.setItem('sc.ai.chats.v2', JSON.stringify({ chats: chats.map(([id, title, messages]) => ({ id, title, createdAt: 1, updatedAt: 1, messages })), activeId: chats[0][0] }));
+}
+const hasText = (messages, text) => messages.some((m) => JSON.stringify(m).includes(text));
+
+function installDoubles() {
+  globalThis.testStore = { toast: (text, undo, action) => globalThis.toasts.push({ text, action }) };
+  globalThis.toasts = [];
+  globalThis.promptCalls = [];
+  globalThis.browserSession = null;
+  globalThis.mockGroq = {
+    chat: async () => '{"mode":"answer"}',
+    stream: async () => ({ text: 'Reply', toolCalls: [], webSearchSkipped: false }),
+    tool: async () => ({ label: 'ok', ok: true, detail: '' }),
+  };
+}
+
+beforeEach(installDoubles);
+
+test('a reply keeps running and saves into its own chat without any screen watching it', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Money', [user]]]);
+  const gate = deferred();
+  mockGroq.stream = async () => { await gate.promise; return { text: 'You earned $90.', toolCalls: [], webSearchSkipped: false }; };
+  const seen = [];
+  const off = runner.subscribeRuns(() => seen.push(runner.getRunsSnapshot().length));
+  const pending = runner.startAiRun({ chatId: 'c1', chatTitle: 'Money', history: [user] });
+  assert.equal(runner.isChatRunning('c1'), true);
+  assert.equal(runner.getRunsSnapshot()[0].chatId, 'c1');
+  gate.resolve();
+  const outcome = await pending;
+  off();
+  assert.equal(outcome.status, 'done');
+  assert.equal(runner.isChatRunning('c1'), false);
+  assert.equal(savedMessages('c1').at(-1).text, 'You earned $90.');
+  assert.ok(seen.includes(1));
+  assert.ok(toasts.some((t) => /Money/.test(t.text) && t.action?.label === 'Open'));
+});
+
+test('one chat drives the hosted browser; another chat keeps answering without browser tools', async () => {
+  globalThis.browserSession = 'session-1';
+  const a = userMsg('ua', 'Open the pricing page');
+  const b = userMsg('ub', 'What is my net income concept?');
+  seedChats([['ca', 'Site', [a]], ['cb', 'Question', [b]]]);
+  const gateA = deferred();
+  mockGroq.chat = async (messages) => (hasText(messages, 'Open the pricing page') ? '{"mode":"action"}' : '{"mode":"answer"}');
+  mockGroq.stream = async (messages) => {
+    if (hasText(messages, 'Open the pricing page')) { await gateA.promise; return { text: 'Done.', toolCalls: [], webSearchSkipped: false }; }
+    return { text: 'Net income is what remains after costs.', toolCalls: [], webSearchSkipped: false };
+  };
+  const first = runner.startAiRun({ chatId: 'ca', chatTitle: 'Site', history: [a] });
+  await tick();
+  assert.equal(runner.browserOwnerChatId(), 'ca');
+  const second = runner.startAiRun({ chatId: 'cb', chatTitle: 'Question', history: [b] });
+  const secondOutcome = await second;
+  assert.equal(secondOutcome.status, 'done');
+  const lastPrompt = promptCalls.at(-1);
+  assert.equal(lastPrompt.browserAvailable, false);
+  assert.equal(lastPrompt.browserActionsAvailable, false);
+  assert.equal(runner.browserOwnerChatId(), 'ca');
+  gateA.resolve();
+  assert.equal((await first).status, 'done');
+  assert.equal(runner.browserOwnerChatId(), null);
+});
+
+test('Stop ends only that chat and keeps its partial reply as stopped', async () => {
+  const user = userMsg('u1', 'Write a long answer');
+  seedChats([['c1', 'Long', [user]], ['c2', 'Other', []]]);
+  mockGroq.stream = (_messages, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+  const pending = runner.startAiRun({ chatId: 'c1', chatTitle: 'Long', history: [user] });
+  await tick();
+  const other = runner.startAiRun({ chatId: 'c2', chatTitle: 'Other', history: [userMsg('u2', 'Hi')] });
+  runner.stopRun('c1');
+  assert.equal((await pending).status, 'stopped');
+  assert.equal(runner.isChatRunning('c1'), false);
+  assert.equal(runner.isChatRunning('c2'), true);
+  runner.stopRun('c2');
+  await other;
+});
+
+test('a browser step that fails twice stops with a plain explanation and shows human step text', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open David Achimugu');
+  seedChats([['c1', 'Carrd', [user]]]);
+  mockGroq.chat = async () => '{"mode":"action"}';
+  let rounds = 0;
+  const steps = [];
+  mockGroq.stream = async () => {
+    rounds++;
+    if (rounds > 4) return { text: 'should not reach', toolCalls: [], webSearchSkipped: false };
+    return {
+      text: '',
+      toolCalls: [{ id: `t${rounds}`, type: 'function', function: { name: 'browser_click_text', arguments: '{"text":"David Achimugu"}' } }],
+      webSearchSkipped: false,
+    };
+  };
+  mockGroq.tool = async () => {
+    steps.push(runner.getRunsSnapshot()[0]?.step);
+    return { label: 'Click timed out (8s) — control is hidden or not clickable yet', ok: false, detail: 'Inspect the page again.' };
+  };
+  const outcome = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Carrd', history: [user] });
+  assert.equal(rounds, 2);
+  assert.match(steps[0], /Clicking "David Achimugu"/);
+  assert.equal(outcome.status, 'done');
+  assert.match(savedMessages('c1').at(-1).text, /tried the same browser step twice/);
+});
+
+test('short browser follow-ups continue a task only with an open, trusted browser and recent browser context', () => {
+  const ready = { browserOpen: true, siteTrusted: true, controlEnabled: true, recentBrowserContext: true };
+  assert.equal(runner.isBrowserFollowUpIntent('scroll down', ready), true);
+  assert.equal(runner.isBrowserFollowUpIntent('yes, do it', ready), true);
+  assert.equal(runner.isBrowserFollowUpIntent('press Escape', ready), true);
+  assert.equal(runner.isBrowserFollowUpIntent('scroll down', { ...ready, siteTrusted: false }), false);
+  assert.equal(runner.isBrowserFollowUpIntent('scroll down', { ...ready, recentBrowserContext: false }), false);
+  assert.equal(runner.isBrowserFollowUpIntent('scroll down', { ...ready, controlEnabled: false }), false);
+  assert.equal(runner.isBrowserFollowUpIntent('How much did I earn?', ready), false);
+  assert.equal(runner.hasRecentBrowserContext([{ id: 'a', role: 'assistant', text: '', ts: 1, chips: [{ label: 'Clicked “David Achimugu” in hosted browser', ok: true }] }]), true);
+  assert.equal(runner.hasRecentBrowserContext([{ id: 'b', role: 'user', text: 'hi', ts: 1 }]), false);
+});

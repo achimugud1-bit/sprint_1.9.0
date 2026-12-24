@@ -6,7 +6,24 @@ export interface BrowserPageState {
   url: string;
   title: string;
   text: string;
-  elements: { index: number; tag: string; type: string; label: string; role: string; disabled: boolean; href: string; formId: boolean }[];
+  elements: BrowserControl[];
+  activeDialog?: string | null;
+  moreControls?: number;
+}
+
+export interface BrowserControl {
+  index: number;
+  tag: string;
+  type: string;
+  label: string;
+  role: string;
+  disabled: boolean;
+  href: string;
+  formId: boolean;
+  inView?: boolean;
+  covered?: boolean;
+  editable?: boolean;
+  options?: string[];
 }
 
 export interface BrowserSession {
@@ -27,9 +44,22 @@ export type BrowserAction =
   | { action: 'inspect' }
   | { action: 'navigate'; url: string }
   | { action: 'click'; index: number }
-  | { action: 'type'; index: number; text: string };
+  | { action: 'click_text'; text: string }
+  | { action: 'type'; index: number; text: string }
+  | { action: 'press_key'; key: string }
+  | { action: 'select_option'; index: number; option: string }
+  | { action: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom'; amount?: number }
+  | { action: 'go_back' }
+  | { action: 'wait'; ms?: number };
+
+/** Actions that change the page or send input, so they require the origin to be trusted. */
+export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'type', 'press_key', 'select_option']);
 
 const SESSION_EVENT = 'sc:browser-session';
+let lastPageUrl: string | null = null;
+
+/** Address of the page Thiã last saw, used to decide whether follow-up commands are allowed. */
+export function lastBrowserPageUrl(): string | null { return lastPageUrl; }
 const PAGE_EVENT = 'sc:browser-page';
 const SESSION_KEY = 'sc.browser.session:';
 
@@ -158,7 +188,7 @@ export async function runActiveBrowserAction(action: BrowserAction): Promise<{ p
   if (!sessionId) throw new Error('Start a browser session in the workspace before asking Thiã to browse.');
   let page: BrowserPageState | undefined;
   try {
-    if (action.action === 'click' || action.action === 'type') {
+    if (WRITE_BROWSER_ACTIONS.has(action.action)) {
       const inspected = await runBrowserAction(sessionId, { action: 'inspect' });
       page = inspected.page;
       const origin = page ? browserOrigin(page.url) : null;
@@ -170,6 +200,7 @@ export async function runActiveBrowserAction(action: BrowserAction): Promise<{ p
     }
     const result = await runBrowserAction(sessionId, action);
     page = result.page ?? page;
+    if (page) lastPageUrl = page.url;
     if (page) window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId, page } }));
     recordBrowserActivity({
       sessionId, action: action.action as BrowserActionName,

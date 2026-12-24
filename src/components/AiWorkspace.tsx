@@ -6,8 +6,9 @@ import {
   onBrowserPageChange, stopBrowserSession, type BrowserPageState, type BrowserSession,
 } from '../lib/browserService';
 import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../lib/workspaceFiles';
-import { browserActivity, browserOrigin, isBrowserSiteTrusted, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../lib/browserPreferences';
+import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../lib/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../lib/browserErrors';
+import { useAiRuns, browserOwnerChatId } from '../lib/aiRunner';
 import type { BrowserDownload } from '../lib/browserService';
 import './AiWorkspace.css';
 
@@ -247,6 +248,9 @@ export default function AiWorkspace({
   const siteTrusted = Boolean(siteOrigin && trustedOrigins.includes(siteOrigin));
   const fileInputs = page?.elements.filter((element) => element.tag === 'input' && element.type === 'file') ?? [];
   const sessionActivities = activities.filter((entry) => entry.sessionId === session?.sessionId);
+  const liveRuns = useAiRuns();
+  const browserRun = liveRuns.find((run) => run.browser);
+  const otherChatHoldsBrowser = Boolean(browserOwnerChatId()) && !browserRun;
 
   const toggleSitePermission = () => {
     if (!siteOrigin) return;
@@ -350,7 +354,10 @@ export default function AiWorkspace({
             {liveViewAllowed(session.liveViewUrl) ? <iframe className="ai-workspace-live" title="Live hosted browser" src={session.liveViewUrl}
               sandbox="allow-same-origin allow-scripts" allow="clipboard-read; clipboard-write" />
               : <div className="ai-workspace-notice">The browser live-view address was not valid. Stop this session and start a new one.</div>}
-            {page && <div className="ai-workspace-page-info"><strong>{page.url}</strong><span>{page.elements.length} controls detected</span></div>}
+            {browserRun && <p className="ai-workspace-live-step pill green" role="status">Thiã: {browserRun.step}</p>}
+            {otherChatHoldsBrowser && <p className="text-xs text-muted" role="status">Another Thiã chat is using this browser right now.</p>}
+            {page && <div className="ai-workspace-page-info"><strong>{page.url}</strong><span>{page.elements.length} controls detected{page.moreControls ? ` · ${page.moreControls} more not listed` : ''}</span>
+              {page.activeDialog && <span className="pill amber" title="A dialog is open on this page">Dialog open: {page.activeDialog}</span>}</div>}
             {siteOrigin && <p className="ai-workspace-site-permission" role="status">{siteTrusted ? `Thiã allowed on ${siteOrigin}` : `Thiã needs permission for ordinary controls on ${siteOrigin}`}. Credentials, uploads, submissions, and consequential actions stay with you.</p>}
             {selected && fileInputs.length > 0 && <div className="ai-workspace-upload">
               <label htmlFor="workspace-upload-target">Send a workspace file to this site</label>

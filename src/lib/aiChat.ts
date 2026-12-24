@@ -231,6 +231,27 @@ export function retrySource(messages: AiMsg[]): RetrySource | null {
     : null;
 }
 
+const BROWSER_CHIP = /hosted browser|Inspected browser|Opened page|Clicked|Typed|Scrolled|Pressed|Chose|Went back|Waited|Needs your action/i;
+
+/** True when one of the recent replies recorded a browser action, so a short follow-up refers to it. */
+export function hasRecentBrowserContext(messages: readonly AiMsg[]): boolean {
+  return messages.slice(-8).some((m) => m.chips?.some((c) => BROWSER_CHIP.test(c.label)));
+}
+
+const BROWSER_FOLLOW_UP = /^(?:and\s+|now\s+|please\s+|ok(?:ay)?,?\s+)*(?:scroll|press|hit|click|tap|go\s+back|back|wait|select|choose|type|try\s+again|continue|retry|yes|yep|do\s+it|open|search)\b/i;
+
+/**
+ * A short command such as "scroll down" or "yes, do it" continues the browser task when the
+ * hosted browser is open on a trusted site, AI control is on, and recent replies used the browser.
+ */
+export function isBrowserFollowUpIntent(text: string, state: {
+  browserOpen: boolean; siteTrusted: boolean; controlEnabled: boolean; recentBrowserContext: boolean;
+}): boolean {
+  const trimmed = text.trim();
+  return state.browserOpen && state.siteTrusted && state.controlEnabled && state.recentBrowserContext
+    && trimmed.length > 0 && trimmed.length <= 160 && BROWSER_FOLLOW_UP.test(trimmed);
+}
+
 export const MAX_CHAT_IMAGES = 3;
 const MAX_IMAGE_URL_CHARS = 4_000_000;
 const MAX_CONTEXT_MESSAGES = 24;

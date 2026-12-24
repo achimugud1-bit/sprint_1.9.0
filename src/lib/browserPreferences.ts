@@ -3,7 +3,7 @@ const ACTIVITY_KEY = 'sc.ai.browser.activity';
 const ACTIVITY_EVENT = 'sc:browser-activity';
 const MAX_ACTIVITY = 100;
 
-export type BrowserActionName = 'inspect' | 'navigate' | 'click' | 'type' | 'upload' | 'download';
+export type BrowserActionName = 'inspect' | 'navigate' | 'click' | 'click_text' | 'type' | 'press_key' | 'select_option' | 'scroll' | 'go_back' | 'wait' | 'upload' | 'download';
 export interface BrowserActivity {
   id: string;
   at: number;

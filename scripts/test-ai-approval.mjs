@@ -204,7 +204,10 @@ test('low-risk updates and single-task guide edits still work without a plan', a
 
 test('browser inspection is read-only while browser actions require enabled app control', async () => {
   assert.deepEqual(BROWSER_READ_TOOLS.map((tool) => tool.function.name), ['browser_inspect']);
-  assert.deepEqual(BROWSER_ACTION_TOOLS.map((tool) => tool.function.name), ['browser_navigate', 'browser_click', 'browser_type']);
+  assert.deepEqual(BROWSER_ACTION_TOOLS.map((tool) => tool.function.name), [
+    'browser_navigate', 'browser_click', 'browser_click_text', 'browser_type', 'browser_press_key',
+    'browser_select_option', 'browser_scroll', 'browser_go_back', 'browser_wait',
+  ]);
   const inspected = await executeTool('browser_inspect', {}, { controlEnabled: false });
   assert.equal(inspected.ok, true);
   assert.match(inspected.detail, /Public page/);

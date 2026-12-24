@@ -14,6 +14,11 @@ export default function ToastHost() {
               Undo
             </button>
           )}
+          {t.action && (
+            <button className="btn !py-0.5 !text-green" onClick={() => { t.action?.run(); dismiss(t.id); }}>
+              {t.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

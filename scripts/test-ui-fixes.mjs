@@ -90,8 +90,9 @@ test('formatToolChip cleans legacy saved Playwright ANSI chips from localStorage
     label: `browser_click failed: ${rawCarrdError}`,
   });
   assert.equal(cleanedLegacy.ok, false);
-  assert.equal(cleanedLegacy.label, 'Click timed out (8s) — control is hidden or blocked by an overlay');
-  assert.match(cleanedLegacy.hint, /Dismiss any open popup or overlay/i);
+  assert.equal(cleanedLegacy.label, 'Click timed out (8s) — control is hidden or not clickable yet');
+  assert.match(cleanedLegacy.hint, /Inspect the page again/i);
+  assert.doesNotMatch(`${cleanedLegacy.label} ${cleanedLegacy.hint}`, /overlay|popup/i);
   assert.doesNotMatch(`${cleanedLegacy.label} ${cleanedLegacy.hint} ${cleanedLegacy.detail}`, /\[2m|\[22m|Call log:|locator\.click|\uFFFD/);
 
   const overlayChip = browserErrors.formatToolChip({
@@ -105,17 +106,17 @@ test('formatToolChip cleans legacy saved Playwright ANSI chips from localStorage
 
   const newCleanBrowserFail = browserErrors.formatToolChip({
     ok: false,
-    label: 'Click timed out (8s) — control is hidden or blocked by an overlay',
-    detail: 'Click timed out (8s) — control #6. Dismiss any open popup or overlay in the live browser, then inspect the page again.',
+    label: 'Click timed out (8s) — control is hidden or not clickable yet',
+    detail: 'Click timed out (8s) — control #6. Inspect the page again, or try clicking the visible text of that control.',
   });
-  assert.match(newCleanBrowserFail.hint, /Dismiss any open popup or overlay/i);
+  assert.match(newCleanBrowserFail.hint, /Inspect the page again/i);
 });
 
 test('executeTool formats browser_click failures cleanly and validates bad indices before calling browser service', async () => {
   globalThis.browserThrow = rawCarrdError;
   const failed = await aiToolsMod.executeTool('browser_click', { index: 6 }, { controlEnabled: true });
   assert.equal(failed.ok, false);
-  assert.equal(failed.label, 'Click timed out (8s) — control is hidden or blocked by an overlay');
+  assert.equal(failed.label, 'Click timed out (8s) — control is hidden or not clickable yet');
   assert.doesNotMatch(`${failed.label} ${failed.detail}`, /\[2m|\[22m|Call log:|locator\.click|\uFFFD/);
   assert.match(failed.detail, /control #6/);
 

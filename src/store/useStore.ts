@@ -22,7 +22,8 @@ export interface Settings {
   rootName: string;
 }
 
-export interface Toast { id: number; text: string; undo?: () => void }
+export interface ToastAction { label: string; run: () => void }
+export interface Toast { id: number; text: string; undo?: () => void; action?: ToastAction }
 
 interface State {
   hydrated: boolean;
@@ -65,7 +66,7 @@ interface State {
   saveRitual: (r: RitualRow, expectedUpdatedAt?: number | null) => Promise<boolean>;
   removeEvidence: (id: string) => Promise<void>;
 
-  toast: (text: string, undo?: () => void) => void;
+  toast: (text: string, undo?: () => void, action?: ToastAction) => void;
   dismissToast: (id: number) => void;
 }
 
@@ -303,10 +304,10 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
   },
 
-  toast: (text, undo) => {
+  toast: (text, undo, action) => {
     const id = toastSeq++;
-    set((s) => ({ toasts: [...s.toasts, { id, text, undo }] }));
-    setTimeout(() => get().dismissToast(id), undo ? 8000 : 3500);
+    set((s) => ({ toasts: [...s.toasts, { id, text, undo, action }] }));
+    setTimeout(() => get().dismissToast(id), undo || action ? 9000 : 3500);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

@@ -2,15 +2,16 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
 import { formatPlaywrightError } from './errors.mjs';
+import {
+  ALLOWED_KEYS, MAX_ELEMENTS, activeControl, checkKeyPress, clampScroll, clampWait, clickControl, goBackSafely, inspectPage,
+  matchControlText, scrollPage, selectControlOption, typeIntoControl,
+} from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
 const MAX_BODY_BYTES = 16_000;
 const MAX_TEXT_CHARS = 4_000;
-const MAX_ELEMENTS = 80;
-const MAX_PAGE_CHARS = 12_000;
-const CONTROL_SELECTOR = 'a,button,input,textarea,select,[role="button"],[contenteditable="true"]';
 const hyperApi = 'https://api.hyperbrowser.ai';
 const sessionEndpoint = `${hyperApi}/api/session`;
 
@@ -139,70 +140,6 @@ async function getDownload(sessionId, downloadId) {
   return { filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', base64: bytes.toString('base64') };
 }
 
-async function inspectPage(page) {
-  const elements = await page.locator(CONTROL_SELECTOR).evaluateAll((nodes, limit) => {
-    const out = [];
-    for (const el of nodes) {
-      if (out.length >= limit) break;
-      const style = window.getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0
-        || el.getClientRects().length === 0 || rect.width <= 0 || rect.height <= 0) {
-        continue;
-      }
-      const tag = el.tagName.toLowerCase();
-      const type = (el.getAttribute('type') || '').toLowerCase();
-      const label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('name') || '';
-      out.push({
-        tag, type, label: String(label).trim().replace(/\s+/g, ' ').slice(0, 180),
-        role: el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag),
-        disabled: Boolean(el.disabled), href: tag === 'a' ? el.href : '', formId: Boolean(el.closest('form')),
-      });
-    }
-    return out.map((item, index) => ({ index, ...item }));
-  }, MAX_ELEMENTS);
-  const text = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
-  return { url: page.url(), title: await page.title().catch(() => ''), text: text.slice(0, MAX_PAGE_CHARS), elements };
-}
-
-async function withVisibleControl(page, targetIndex, actionName, run) {
-  const marked = await page.locator(CONTROL_SELECTOR).evaluateAll((nodes, target) => {
-    let visibleIndex = 0;
-    for (const el of nodes) {
-      const style = window.getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      const visible = style.display !== 'none'
-        && style.visibility !== 'hidden'
-        && Number(style.opacity) > 0
-        && el.getClientRects().length > 0
-        && rect.width > 0
-        && rect.height > 0;
-      if (!visible) continue;
-      if (visibleIndex === target) {
-        el.setAttribute('data-sprint-target', '1');
-        return true;
-      }
-      visibleIndex++;
-    }
-    return false;
-  }, targetIndex);
-  if (!marked) {
-    throw new Error(
-      actionName === 'type'
-        ? 'That text field is not visible right now. Inspect the page again.'
-        : 'That control is not visible right now — it may be hidden or covered by an overlay. Inspect the page again.',
-    );
-  }
-  const locator = page.locator('[data-sprint-target="1"]').first();
-  try {
-    await run(locator);
-  } catch (error) {
-    throw new Error(formatPlaywrightError(actionName, error));
-  } finally {
-    await locator.evaluate((el) => el.removeAttribute('data-sprint-target')).catch(() => {});
-  }
-}
-
 async function createSession(userId) {
   const previousStart = lastSessionStart.get(userId) ?? 0;
   if (Date.now() - previousStart < 5000) throw Object.assign(new Error('Wait a few seconds before starting another browser session.'), { status: 429 });
@@ -256,6 +193,15 @@ async function endSession(id, state = sessions.get(id)) {
 
 async function runAction(state, input) {
   const page = await browserPage(state);
+  const needsHuman = (reason) => ({ needsHuman: true, reason });
+  const indexOf = (value, message) => {
+    if (!Number.isInteger(value) || value < 0 || value >= MAX_ELEMENTS) throw new Error(message);
+    return value;
+  };
+  const finish = async (delayMs = 0) => {
+    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return { page: await inspectPage(page) };
+  };
   switch (input.action) {
     case 'inspect':
       return { page: await inspectPage(page) };
@@ -266,30 +212,78 @@ async function runAction(state, input) {
       } catch (error) {
         throw new Error(formatPlaywrightError('navigate', error));
       }
-      return { page: await inspectPage(page) };
+      return finish();
     }
     case 'click': {
-      if (!Number.isInteger(input.index) || input.index < 0 || input.index >= MAX_ELEMENTS) throw new Error('Choose a visible element from the latest browser inspection.');
+      const id = indexOf(input.index, 'Choose a visible element from the latest browser inspection.');
       const current = await inspectPage(page);
-      const target = current.elements[input.index];
+      const target = current.elements[id];
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      if (requiresHumanControl(target)) return { needsHuman: true, reason: 'This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.' };
+      if (requiresHumanControl(target)) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
       if (target.tag === 'a' && target.href) browserUrl(target.href);
-      await withVisibleControl(page, input.index, 'click', (locator) => locator.click({ timeout: 8000 }));
-      return { page: await inspectPage(page) };
+      try { await clickControl(page, id); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      return finish();
+    }
+    case 'click_text': {
+      const query = typeof input.text === 'string' ? input.text.trim().replace(/\s+/g, ' ') : '';
+      if (!query || query.length > 200) throw new Error('Enter the visible text of the control to click.');
+      const current = await inspectPage(page);
+      const target = matchControlText(current.elements, query);
+      if (!target) throw new Error(`No visible control says "${query}". Inspect the page again.`);
+      if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
+      if (requiresHumanControl(target) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+      if (target.tag === 'a' && target.href) browserUrl(target.href);
+      try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      return finish(450);
     }
     case 'type': {
-      if (!Number.isInteger(input.index) || input.index < 0 || input.index >= MAX_ELEMENTS) throw new Error('Choose a visible text field from the latest browser inspection.');
+      const id = indexOf(input.index, 'Choose a visible text field from the latest browser inspection.');
       if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
       const current = await inspectPage(page);
-      const target = current.elements[input.index];
-      if (!target || target.disabled || !['input', 'textarea'].includes(target.tag)
-        || ['password', 'file', 'submit', 'button', 'hidden'].includes(target.type)) {
-        return { needsHuman: true, reason: 'This field is not an ordinary text field. Enter sensitive details yourself in the live browser.' };
+      const target = current.elements[id];
+      const blockedTypes = ['password', 'file', 'submit', 'button', 'hidden', 'checkbox', 'radio', 'image', 'reset'];
+      const fieldOk = target && !target.disabled && (
+        (target.tag === 'input' && !blockedTypes.includes(target.type))
+        || target.tag === 'textarea'
+        || (target.editable && target.tag !== 'input' && target.tag !== 'textarea')
+      );
+      if (!fieldOk) {
+        return needsHuman('This field is not an ordinary text field. Enter sensitive details yourself in the live browser.');
       }
-      if (requiresHumanControl(target)) return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
-      await withVisibleControl(page, input.index, 'type', (locator) => locator.fill(input.text, { timeout: 8000 }));
-      return { page: await inspectPage(page) };
+      if (requiresHumanControl(target)) return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
+      try { await typeIntoControl(page, id, input.text); } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
+      return finish();
+    }
+    case 'select_option': {
+      const id = indexOf(input.index, 'Choose a dropdown from the latest browser inspection.');
+      const option = typeof input.option === 'string' ? input.option.trim() : '';
+      if (!option || option.length > 200) throw new Error('Choose the option to select.');
+      const current = await inspectPage(page);
+      const target = current.elements[id];
+      if (!target || target.tag !== 'select' || target.disabled) throw new Error('Choose a dropdown from the latest browser inspection.');
+      if (requiresHumanControl(target) || requiresHumanControl({ label: option })) return needsHuman('This choice may be consequential. Make it yourself in the live browser.');
+      await selectControlOption(page, id, option);
+      return finish();
+    }
+    case 'press_key': {
+      const key = String(input.key ?? '');
+      const check = checkKeyPress(key, await activeControl(page));
+      if (!check.allowed) return check.human ? needsHuman(check.reason) : (() => { throw new Error(check.reason); })();
+      await page.keyboard.press(key);
+      return finish(250);
+    }
+    case 'scroll': {
+      const { direction, amount } = clampScroll(input);
+      await scrollPage(page, direction, amount);
+      return finish(300);
+    }
+    case 'wait': {
+      const ms = clampWait(input.ms === undefined ? undefined : Number(input.ms));
+      return finish(ms);
+    }
+    case 'go_back': {
+      await goBackSafely(page);
+      return finish(300);
     }
     default: throw new Error('Unknown browser action.');
   }

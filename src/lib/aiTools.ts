@@ -81,7 +81,13 @@ export const BROWSER_READ_TOOLS: ToolDef[] = [
 export const BROWSER_ACTION_TOOLS: ToolDef[] = [
   def('browser_navigate', 'Open a public HTTP or HTTPS website in the visible hosted browser.', { url: { type: 'string' } }, ['url']),
   def('browser_click', 'Click an ordinary visible page control by its index from the latest browser_inspect result. Submit, sensitive, and consequential controls are blocked for human action.', { index: { type: 'integer' } }, ['index']),
-  def('browser_type', 'Type non-sensitive text into an ordinary visible text field by its index from the latest browser_inspect result. Password, upload, and sensitive fields are blocked for human action.', { index: { type: 'integer' }, text: { type: 'string' } }, ['index', 'text']),
+  def('browser_click_text', 'Click a visible control by its visible text or label, such as a heading or card name. Use this when the index is unclear. Consequential controls are blocked for human action.', { text: { type: 'string' } }, ['text']),
+  def('browser_type', 'Type non-sensitive text into an ordinary visible text field or editable area by its index from the latest browser_inspect result. Password, upload, and sensitive fields are blocked for human action.', { index: { type: 'integer' }, text: { type: 'string' } }, ['index', 'text']),
+  def('browser_press_key', 'Press one navigation key in the hosted browser: Escape, Enter, Tab, arrow keys, PageUp, PageDown, Home, or End. Enter inside a form or on a button is blocked for human action.', { key: { type: 'string', enum: ['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'] } }, ['key']),
+  def('browser_select_option', 'Choose an option in a visible dropdown by its index from browser_inspect and the option text.', { index: { type: 'integer' }, option: { type: 'string' } }, ['index', 'option']),
+  def('browser_scroll', 'Scroll the visible hosted browser page up, down, or to the top or bottom.', { direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] }, amount: { type: 'integer', description: 'Pixels for up or down, 100 to 3000' } }, ['direction']),
+  def('browser_go_back', 'Go back to the previous page in the hosted browser.', {}, []),
+  def('browser_wait', 'Wait briefly for the page to load or animate, then inspect again. Use 500 to 3000 milliseconds.', { ms: { type: 'integer' } }, []),
 ];
 
 export const APP_TOOLS: ToolDef[] = [
@@ -397,6 +403,57 @@ function page(rows: string[], offset: number, max = 5000): string {
   return `${rows.length} total.\n${out.join('\n')}${i < rows.length ? `\nMore: call again with offset ${i}.` : ''}`;
 }
 
+const BROWSER_KEYS = ['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
+
+/** Validate one browser tool call and build the service action plus a plain-language chip label. */
+function browserActionFor(name: string, args: Record<string, unknown>):
+  { ok: true; value: Parameters<typeof runActiveBrowserAction>[0]; label: string } | { ok: false; message: string } {
+  const index = Number(args.index);
+  const indexOk = Number.isInteger(index) && index >= 0;
+  const text = typeof args.text === 'string' ? args.text : '';
+  switch (name) {
+    case 'browser_inspect': return { ok: true, value: { action: 'inspect' }, label: 'Inspected browser page' };
+    case 'browser_navigate': {
+      const url = String(args.url ?? '').trim();
+      if (!url) return { ok: false, message: 'Enter a complete web address to open in the hosted browser.' };
+      return { ok: true, value: { action: 'navigate', url }, label: 'Opened page in hosted browser' };
+    }
+    case 'browser_click':
+      if (!indexOk) return { ok: false, message: 'Choose a visible control index from the latest browser inspection.' };
+      return { ok: true, value: { action: 'click', index }, label: 'Clicked control in hosted browser' };
+    case 'browser_click_text': {
+      const wanted = text.trim();
+      if (!wanted) return { ok: false, message: 'Enter the visible text of the control to click.' };
+      return { ok: true, value: { action: 'click_text', text: wanted }, label: `Clicked “${wanted.slice(0, 60)}”` };
+    }
+    case 'browser_type':
+      if (!indexOk) return { ok: false, message: 'Choose a visible text field index from the latest browser inspection.' };
+      return { ok: true, value: { action: 'type', index, text }, label: 'Typed in hosted browser' };
+    case 'browser_press_key': {
+      const key = String(args.key ?? '');
+      if (!BROWSER_KEYS.includes(key)) return { ok: false, message: `Choose one key: ${BROWSER_KEYS.join(', ')}.` };
+      return { ok: true, value: { action: 'press_key', key }, label: `Pressed ${key}` };
+    }
+    case 'browser_select_option': {
+      const option = String(args.option ?? '').trim();
+      if (!indexOk || !option) return { ok: false, message: 'Choose a dropdown index and the option to select.' };
+      return { ok: true, value: { action: 'select_option', index, option }, label: `Chose “${option.slice(0, 60)}”` };
+    }
+    case 'browser_scroll': {
+      const direction = String(args.direction ?? '');
+      if (!['up', 'down', 'top', 'bottom'].includes(direction)) return { ok: false, message: 'Scroll up, down, top, or bottom.' };
+      const amount = typeof args.amount === 'number' ? args.amount : undefined;
+      return { ok: true, value: { action: 'scroll', direction: direction as 'up' | 'down' | 'top' | 'bottom', amount }, label: `Scrolled ${direction}` };
+    }
+    case 'browser_go_back': return { ok: true, value: { action: 'go_back' }, label: 'Went back in hosted browser' };
+    case 'browser_wait': {
+      const ms = typeof args.ms === 'number' ? args.ms : undefined;
+      return { ok: true, value: { action: 'wait', ms }, label: 'Waited for the page to settle' };
+    }
+    default: return { ok: false, message: `Unknown browser tool "${name}".` };
+  }
+}
+
 /** Execute one AI tool call against the live app. */
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolCtx): Promise<ToolResult> {
   const st = useStore.getState();
@@ -406,7 +463,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   if (!readOnly && (ctx.controlEnabled === false || !loadAiPrefs().controlEnabled)) {
     return fail('App control is off. Turn it on in Settings.');
   }
-  const browserIndex = (name === 'browser_click' || name === 'browser_type') && typeof args?.index === 'number' && Number.isInteger(args.index)
+  const browserIndex = (name === 'browser_click' || name === 'browser_type' || name === 'browser_select_option') && typeof args?.index === 'number' && Number.isInteger(args.index)
     ? args.index
     : undefined;
   try {
@@ -436,32 +493,23 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case 'browser_inspect':
       case 'browser_navigate':
       case 'browser_click':
-      case 'browser_type': {
-        let action: Parameters<typeof runActiveBrowserAction>[0];
-        if (name === 'browser_inspect') {
-          action = { action: 'inspect' };
-        } else if (name === 'browser_navigate') {
-          const url = String(args.url ?? '').trim();
-          if (!url) return fail('Enter a complete web address to open in the hosted browser.');
-          action = { action: 'navigate', url };
-        } else if (name === 'browser_click') {
-          const index = Number(args.index);
-          if (!Number.isInteger(index) || index < 0) return fail('Choose a visible control index from the latest browser inspection.');
-          action = { action: 'click', index };
-        } else {
-          const index = Number(args.index);
-          if (!Number.isInteger(index) || index < 0) return fail('Choose a visible text field index from the latest browser inspection.');
-          action = { action: 'type', index, text: String(args.text ?? '') };
-        }
-        const result = await runActiveBrowserAction(action);
+      case 'browser_click_text':
+      case 'browser_type':
+      case 'browser_press_key':
+      case 'browser_select_option':
+      case 'browser_scroll':
+      case 'browser_go_back':
+      case 'browser_wait': {
+        const action = browserActionFor(name, args);
+        if (!action.ok) return fail(action.message);
+        const result = await runActiveBrowserAction(action.value);
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
         if (!result.page) return fail('The browser did not return its current page. Inspect it again.');
-        const detail = JSON.stringify({ url: result.page.url, title: result.page.title, text: result.page.text, elements: result.page.elements });
-        const label = name === 'browser_inspect' ? 'Inspected browser page'
-          : name === 'browser_navigate' ? 'Opened page in hosted browser'
-            : name === 'browser_click' ? 'Clicked control in hosted browser'
-              : 'Typed in hosted browser';
-        return { label, ok: true, detail: detail.slice(0, 9000) };
+        const detail = JSON.stringify({
+          url: result.page.url, title: result.page.title, text: result.page.text, elements: result.page.elements,
+          activeDialog: result.page.activeDialog ?? null,
+        });
+        return { label: action.label, ok: true, detail: detail.slice(0, 9000) };
       }
       case 'read_app': {
         const area = String(args.area ?? '');
