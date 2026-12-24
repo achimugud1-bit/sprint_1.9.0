@@ -21,7 +21,7 @@ function formatSize(bytes: number) {
 function liveViewAllowed(value: string) {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && (url.hostname === 'app.hyperbrowser.ai' || url.hostname.endsWith('.hyperbrowser.ai'));
+    return url.protocol === 'https:' && (url.hostname === 'app.hyperbrowser.ai' || url.hostname.endsWith('.hyperbrowser.ai') || /^dp-[a-z0-9-]+\.hxproxy\.io$/.test(url.hostname));
   } catch { return false; }
 }
 
