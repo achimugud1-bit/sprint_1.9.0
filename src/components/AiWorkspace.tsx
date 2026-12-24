@@ -333,9 +333,10 @@ export default function AiWorkspace({
           <div className="ai-workspace-browser-head">
             <div className="ai-workspace-browser-title"><Globe size={16} /><span>{page?.title || 'Browser'}</span></div>
             <div className="ai-workspace-browser-actions">
-            <button className="ai-icon" onClick={toggleBrowser} aria-expanded={!browserCollapsed}
+            <button className="c-pill cursor-pointer ai-browser-toggle" onClick={toggleBrowser} aria-expanded={!browserCollapsed}
               aria-label={browserCollapsed ? 'Expand browser panel' : 'Collapse browser panel'} title={browserCollapsed ? 'Expand browser panel' : 'Collapse browser panel'}>
-              {browserCollapsed ? <PanelBottomOpen size={16} /> : <PanelBottomClose size={16} />}
+              {browserCollapsed ? <PanelBottomOpen size={14} /> : <PanelBottomClose size={14} />}
+              {browserCollapsed ? 'Expand' : 'Collapse'}
             </button>
             {filesCollapsed && <button className="ai-icon" onClick={toggleFiles} aria-label="Show files panel" title="Show files panel"><PanelLeftOpen size={16} /></button>}
             {siteOrigin && <button className={`ai-icon ${siteTrusted ? 'text-green' : ''}`} onClick={toggleSitePermission}

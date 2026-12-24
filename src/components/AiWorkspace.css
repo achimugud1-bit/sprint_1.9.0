@@ -110,4 +110,6 @@
   .ai-workspace-page-info span { display: none; }
 }
 
+.ai-workspace-browser[data-collapsed] { align-self: start; }
 .ai-workspace-browser[data-collapsed] > :not(.ai-workspace-browser-head) { display: none; }
+.ai-workspace-browser .ai-browser-toggle { display: inline-flex; align-items: center; gap: 5px; }
