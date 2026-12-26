@@ -45,6 +45,9 @@ export interface BrowserScreenshot { mime: string; base64: string; width: number
 export interface BrowserActionResult {
   page?: BrowserPageState;
   needsHuman?: boolean;
+  /** A consequential control needs the user's answer (allow once, allow always, or do it myself). */
+  needsApproval?: boolean;
+  approvalLabel?: string;
   reason?: string;
   screenshot?: BrowserScreenshot;
 }
@@ -249,6 +252,7 @@ export async function runActiveBrowserAction(action: BrowserAction): Promise<Bro
       }
     }
     const result = await runBrowserAction(sessionId, action);
+    if (result.needsApproval) return result;
     page = result.page ?? page;
     if (page) lastPageUrl = page.url;
     if (page) window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId, page } }));

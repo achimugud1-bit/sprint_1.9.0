@@ -29,3 +29,15 @@ test('workspace keeps only images and supported documents within the local size 
   assert.match(workspaceFileError({ name: 'archive.zip', type: 'application/zip', size: 10 }), /Choose an image/);
   assert.match(workspaceFileError({ name: 'large.pdf', type: 'application/pdf', size: WORKSPACE_FILE_LIMIT + 1 }), /25 MB/);
 });
+
+test('consequential controls ask the user first, while passwords and files stay with the user', async () => {
+  const { gateFor } = await import('./policy.mjs');
+  const publish = { tag: 'button', label: 'Publish', type: '' };
+  const asked = gateFor(publish, '', {});
+  assert.equal(asked.needsApproval, true);
+  assert.equal(asked.approvalLabel, 'Publish');
+  assert.equal(gateFor(publish, '', { approved: true }), null);
+  assert.equal(gateFor({ tag: 'input', label: 'Name', type: 'text' }, '', {}), null);
+  assert.equal(gateFor({ tag: 'input', label: 'Password', type: 'password' }, '', { approved: true }).needsHuman, true);
+  assert.equal(gateFor({ tag: 'input', label: 'Upload', type: 'file' }, '', { approved: true }).needsHuman, true);
+});

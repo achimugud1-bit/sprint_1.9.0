@@ -48,6 +48,30 @@ export interface AiRun {
   startedAt: number;
   controller: AbortController;
   needsYou: boolean;
+  /** A consequential browser control is waiting for the user's answer. */
+  browserApproval?: { label: string; reason: string } | null;
+}
+
+export type BrowserChoice = 'once' | 'always' | 'manual';
+const browserAlwaysChats = new Set<string>();
+const browserApprovalWaiters = new Map<string, (choice: BrowserChoice) => void>();
+
+/** Called by the approval card. Resolves the paused browser step. */
+export function answerBrowserApproval(chatId: string, choice: BrowserChoice): void {
+  browserApprovalWaiters.get(chatId)?.(choice);
+}
+
+function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, reason: string): Promise<BrowserChoice> {
+  return new Promise((resolve) => {
+    const finish = (choice: BrowserChoice) => {
+      if (browserApprovalWaiters.get(chatId) === finish) browserApprovalWaiters.delete(chatId);
+      patch(chatId, { browserApproval: null });
+      resolve(choice);
+    };
+    browserApprovalWaiters.set(chatId, finish);
+    signal.addEventListener('abort', () => finish('manual'), { once: true });
+    patch(chatId, { browserApproval: { label, reason } });
+  });
 }
 
 export interface RunOutcome {
@@ -346,6 +370,9 @@ async function execute(
         const result = await executeTool(name, args, {
           images: lastUser.images,
           controlEnabled: canWrite && loadAiPrefs().controlEnabled,
+          askBrowserApproval: (label, reason) => askBrowserApproval(chatId, ac.signal, label, reason),
+          browserAlwaysAllowed: browserAlwaysChats.has(chatId),
+          onBrowserAlwaysAllow: () => { browserAlwaysChats.add(chatId); },
         });
         if (result.label.startsWith(NEEDS_YOU_LABEL)) {
           needsYou = true;

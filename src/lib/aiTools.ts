@@ -30,6 +30,11 @@ export interface ToolCtx {
   images?: string[]; // data-URL attachments from the latest user message
   approval?: PendingPlan; // exact object returned by a scoped takePlan
   controlEnabled?: boolean;
+  /** Ask the user about one consequential browser control. Resolves to their choice. */
+  askBrowserApproval?: (label: string, reason: string) => Promise<'once' | 'always' | 'manual'>;
+  /** The user already chose "allow always in this chat". */
+  browserAlwaysAllowed?: boolean;
+  onBrowserAlwaysAllow?: () => void;
 }
 
 /** Read-only, so it is offered even when app control is off. */
@@ -544,7 +549,18 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case 'browser_wait': {
         const action = browserActionFor(name, args);
         if (!action.ok) return fail(action.message);
-        const result = await runActiveBrowserAction(action.value);
+        let result = await runActiveBrowserAction(action.value);
+        if (result.needsApproval) {
+          const choice = ctx.browserAlwaysAllowed ? 'once' : ctx.askBrowserApproval
+            ? await ctx.askBrowserApproval(result.approvalLabel ?? 'this control', result.reason ?? '')
+            : 'manual';
+          if (choice === 'manual') {
+            return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
+          }
+          if (choice === 'always') ctx.onBrowserAlwaysAllow?.();
+          result = await runActiveBrowserAction({ ...action.value, approved: true } as unknown as Parameters<typeof runActiveBrowserAction>[0]);
+        }
+        if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
         if (!result.page) return fail('The browser did not return its current page. Inspect it again.');
         const detail = JSON.stringify({

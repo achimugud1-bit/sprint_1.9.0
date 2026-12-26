@@ -246,7 +246,7 @@ test('the prompt mentions browser_search only when the tool is available for thi
 
 test('the prompt only offers browser use for an active session and keeps sensitive actions human-operated', () => {
   assert.match(buildSystemPrompt({ browserAvailable: true }), /visible hosted browser is open/);
-  assert.match(buildSystemPrompt({ browserAvailable: true }), /Do not enter credentials, upload files, submit forms/);
+  assert.match(buildSystemPrompt({ browserAvailable: true }), /Never enter passwords, verification codes, card numbers, or upload files/);
   assert.match(buildSystemPrompt({ browserAvailable: false }), /hosted browser is not open/);
   assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /answer yes/);
   assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /use the browser tools/);

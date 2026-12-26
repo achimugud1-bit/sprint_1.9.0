@@ -472,6 +472,17 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
 .ai-see-more { color: var(--green-deep); font-size: 13px; font-weight: 600; min-height: 32px; margin-top: 3px; cursor: pointer; }
 .ai-row-ai { display: flex; justify-content: flex-start; width: 100%; }
 .ai-assistant { flex: 1; min-width: 0; max-width: 100%; font-size: 14.5px; line-height: 1.65; color: var(--cream); }
+.ai-approval {
+  flex-shrink: 0;
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--clay);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.ai-approval p { margin: 0 0 8px; }
+.ai-approval-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 .ai-composer {
   flex-shrink: 0;
   border-top: 1px solid var(--line);

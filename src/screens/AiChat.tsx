@@ -8,7 +8,7 @@ import { loadPlans, takePlan } from '../lib/plans';
 import { stopSpeaking } from '../lib/speech';
 import { executeTool } from '../lib/aiTools';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
-import { startAiRun, stopRun, useAiRuns, isChatRunning, setViewingChat } from '../lib/aiRunner';
+import { startAiRun, stopRun, useAiRuns, isChatRunning, setViewingChat, answerBrowserApproval } from '../lib/aiRunner';
 import {
   activeChat, buildChatContext, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
   historyBeforeDraft, isGroqAuthErrorText, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
@@ -811,6 +811,17 @@ export default function AiChat() {
   useLayoutEffect(grow, [input]);
 
   const composerEl = (
+    <>
+      {currentRun?.browserApproval && (
+        <div className="ai-approval" role="alert">
+          <p><strong>Thiã wants to use “{currentRun.browserApproval.label}”.</strong> {currentRun.browserApproval.reason}</p>
+          <div className="ai-approval-actions">
+            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Allow once</button>
+            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'always')}>Allow always in this chat</button>
+            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Do it myself</button>
+          </div>
+        </div>
+      )}
       <div className="ai-composer">
         {editingMessageId && <div className="flex items-center justify-between px-2 text-xs text-muted">
           <span>Editing a message. Sending replaces the conversation after it.</span>
@@ -886,6 +897,7 @@ export default function AiChat() {
           )}
         </div>
       </div>
+    </>
   );
 
   const chatGroup = (label: string, pinned: boolean) => {

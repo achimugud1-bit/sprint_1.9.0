@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { browserUrl, requiresHumanControl } from './policy.mjs';
+import { browserUrl, gateFor, requiresHumanControl } from './policy.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
@@ -299,8 +299,10 @@ async function runAction(state, input) {
       const target = await elementAtPoint(page, point.x, point.y);
       if (target) {
         const decision = pointClickDecision(target);
-        if (decision.human) return needsHuman(decision.reason);
-        if (!decision.allowed) throw new Error(decision.reason);
+        if (decision.human && input.approved !== true) {
+          return { needsApproval: true, approvalLabel: (target.label || target.text || 'this spot').slice(0, 120), reason: 'Thiã wants to use a control that may make a consequential change.' };
+        }
+        if (!decision.allowed && !(decision.human && input.approved === true)) throw new Error(decision.reason);
         if (target.href) browserUrl(target.href);
       }
       await drawCursor(page, point.x, point.y, button);
@@ -322,7 +324,7 @@ async function runAction(state, input) {
       const current = await inspectPage(page);
       const target = current.elements[id];
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      if (requiresHumanControl(target)) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+      const gate = gateFor(target, '', input); if (gate) return gate;
       if (target.tag === 'a' && target.href) browserUrl(target.href);
       try { await clickControl(page, id); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       return finish();
@@ -334,7 +336,7 @@ async function runAction(state, input) {
       const target = matchControlText(current.elements, query);
       if (target) {
         if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-        if (requiresHumanControl(target) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+        const gate = gateFor(target, query, input); if (gate) return gate;
         if (target.tag === 'a' && target.href) browserUrl(target.href);
         try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
         return finish(450);
@@ -343,7 +345,7 @@ async function runAction(state, input) {
       const textTarget = await describeTextMatch(page, query);
       if (!textTarget) throw new Error(`No visible control says "${query}". Inspect the page again.`);
       if (textTarget.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      if (requiresHumanControl(textTarget) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+      const gate = gateFor(textTarget, query, input); if (gate) return gate;
       if (textTarget.href) browserUrl(textTarget.href);
       try { await clickTextMatch(page, query); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       return finish(450);
@@ -362,7 +364,8 @@ async function runAction(state, input) {
       if (!fieldOk) {
         return needsHuman('This field is not an ordinary text field. Enter sensitive details yourself in the live browser.');
       }
-      if (requiresHumanControl(target)) return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
+      if (target.type === 'password' || target.type === 'file') return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
+      const gate = gateFor(target, '', input); if (gate) return gate;
       try { await typeIntoControl(page, id, input.text); } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
       return finish();
     }
@@ -373,7 +376,7 @@ async function runAction(state, input) {
       const current = await inspectPage(page);
       const target = current.elements[id];
       if (!target || target.tag !== 'select' || target.disabled) throw new Error('Choose a dropdown from the latest browser inspection.');
-      if (requiresHumanControl(target) || requiresHumanControl({ label: option })) return needsHuman('This choice may be consequential. Make it yourself in the live browser.');
+      const gate = gateFor(target, option, input); if (gate) return gate;
       await selectControlOption(page, id, option);
       return finish();
     }

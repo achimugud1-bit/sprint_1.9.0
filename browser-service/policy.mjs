@@ -35,3 +35,22 @@ export function requiresHumanControl(target) {
   if (target?.type === 'submit') return true;
   return sensitiveWords.test(label);
 }
+
+/**
+ * Consequential controls (Publish, Save, Delete, submit, send, purchase) need the user's answer first.
+ * The app shows Allow once / Allow always in this chat / Do it myself, then retries with approved: true.
+ * Passwords, verification codes, card numbers, and file uploads stay with the user.
+ */
+export function gateFor(target, text, input) {
+  const label = [target?.label, text].filter(Boolean).join(' ');
+  if (target?.type === 'password' || target?.type === 'file') {
+    return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
+  }
+  if (!requiresHumanControl(target) && !(text && requiresHumanControl({ label: text }))) return null;
+  if (input?.approved === true) return null;
+  return {
+    needsApproval: true,
+    approvalLabel: (label || target?.label || 'this control').slice(0, 120),
+    reason: 'Thiã wants to use a control that may make a consequential change.',
+  };
+}
