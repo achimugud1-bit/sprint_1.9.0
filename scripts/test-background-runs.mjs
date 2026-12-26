@@ -226,18 +226,15 @@ test('Stop ends only that chat and keeps its partial reply as stopped', async ()
   await other;
 });
 
-test('a browser step that fails twice changes approach instead of stopping, and the reply can finish with DONE', async () => {
+test('a browser step that fails twice stops with a plain reason and never guesses pixel clicks', async () => {
   globalThis.browserSession = 'session-1';
   const user = userMsg('u1', 'Open David Achimugu');
   seedChats([['c1', 'Carrd', [user]]]);
   mockGroq.chat = async () => '{"mode":"action"}';
   let rounds = 0;
-  let sawNewApproach = false;
   const steps = [];
-  mockGroq.stream = async (messages) => {
+  mockGroq.stream = async () => {
     rounds++;
-    if (messages.some((m) => typeof m.content === 'string' && m.content.includes('Choose another way'))) sawNewApproach = true;
-    if (rounds === 4) return { text: 'DONE. I could not click it after trying other ways.', toolCalls: [], webSearchSkipped: false };
     return {
       text: '',
       toolCalls: [{ id: `t${rounds}`, type: 'function', function: { name: 'browser_click_text', arguments: '{"text":"David Achimugu"}' } }],
@@ -249,14 +246,22 @@ test('a browser step that fails twice changes approach instead of stopping, and 
     return { label: 'Click timed out (8s) — control is hidden or not clickable yet', ok: false, detail: 'Inspect the page again.' };
   };
   const outcome = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Carrd', history: [user] });
-  assert.equal(rounds, 4);
+  assert.equal(rounds, 2);
   assert.match(steps[0], /Clicking "David Achimugu"/);
-  assert.equal(sawNewApproach, true);
   assert.equal(outcome.status, 'done');
   const last = savedMessages('c1').at(-1).text;
-  assert.match(last, /could not click it/);
-  assert.doesNotMatch(last, /^DONE/);
-  assert.doesNotMatch(last, /tried the same browser step twice/);
+  assert.match(last, /tried ".*" twice and it did not work/);
+  assert.match(last, /I stopped here/);
+});
+
+test('pixel clicks need the user to ask for a cursor, right click, or double click', async () => {
+  const blocked = await toolsMod.executeTool('browser_click_at', { x: 10, y: 20 }, { controlEnabled: true, pointClicksAllowed: false });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.detail, /Pixel clicks are only for/);
+  const right = await toolsMod.executeTool('browser_click_at', { x: 10, y: 20, button: 'right' }, { controlEnabled: true, pointClicksAllowed: false });
+  assert.equal(right.ok, false);
+  const allowed = await toolsMod.executeTool('browser_click_at', { x: 10, y: 20 }, { controlEnabled: true, pointClicksAllowed: true });
+  assert.notEqual(allowed.detail?.match(/Pixel clicks are only for/), true);
 });
 
 test('short browser follow-ups continue a task only with an open, trusted browser and recent browser context', () => {
@@ -294,9 +299,10 @@ test('each browser tool runs its own action: clicks do not fall into screenshots
 
   // Click at a point: left by default, right and double when asked, and bad input is never sent.
   const before = globalThis.browserActions.length;
-  assert.equal((await toolsMod.executeTool('browser_click_at', { x: 640, y: 400 }, ctx)).ok, true);
+  const asked = { ...ctx, pointClicksAllowed: true };
+  assert.equal((await toolsMod.executeTool('browser_click_at', { x: 640, y: 400 }, asked)).ok, true);
   assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click_at', x: 640, y: 400, button: 'left' });
-  await toolsMod.executeTool('browser_click_at', { x: 10, y: 20, button: 'right' }, ctx);
+  await toolsMod.executeTool('browser_click_at', { x: 10, y: 20, button: 'right' }, asked);
   assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click_at', x: 10, y: 20, button: 'right' });
   assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1.5, y: 2 }, ctx)).ok, false);
   assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1, y: 2, button: 'middle' }, ctx)).ok, false);

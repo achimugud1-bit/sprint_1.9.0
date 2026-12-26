@@ -95,6 +95,8 @@ export interface StartRunInput {
 /** A reply that says DONE finishes the browser task. Anything else with no tool call is nudged to keep going. */
 const DONE_MARK = /^\s*DONE\b[:.\s-]*/;
 const MAX_NUDGES = 4;
+/** Clicking a spot by pixel is only for when the user asks for a cursor, a right click, or a double click. */
+const POINT_CLICK_REQUEST = /\b(?:right[- ]?click|double[- ]?click|cursor|click (?:at|on) (?:the )?(?:spot|point|position|coordinates?|here|there)|click here|click there)\b/i;
 /** One browser task runs up to this many steps in a single reply; the session reopens automatically if it ends. */
 const BROWSER_STEP_LIMIT = 70;
 const BROWSER_BUSY_TEXT = 'Another chat is using the hosted browser right now. Tell the user to wait for that reply or stop it, or to open that chat.';
@@ -341,6 +343,7 @@ async function execute(
     let pendingImage: string | null = null;
     let completed = false;
     let stuckLabel = '';
+    let stuckDetail = '';
     let nudges = 0;
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
@@ -405,6 +408,7 @@ async function execute(
         const result = await executeTool(name, args, {
           images: lastUser.images,
           controlEnabled: canWrite && loadAiPrefs().controlEnabled,
+          pointClicksAllowed: POINT_CLICK_REQUEST.test(lastUser.text ?? ''),
           askBrowserApproval: (label, reason) => askBrowserApproval(chatId, ac.signal, label, reason),
           browserAlwaysAllowed: browserAlwaysChats.has(chatId),
           onBrowserAlwaysAllow: () => { browserAlwaysChats.add(chatId); },
@@ -421,7 +425,7 @@ async function execute(
           const signature = `${name}:${tc.function.arguments}`;
           const count = (failures.get(signature) ?? 0) + 1;
           failures.set(signature, count);
-          if (count >= 2) stuckLabel = result.label;
+          if (count >= 2) { stuckLabel = result.label; stuckDetail = String(result.detail ?? '').split('\n')[0].slice(0, 240); }
         }
       }
       if (pendingImage) {
@@ -436,17 +440,17 @@ async function execute(
         apiMsgs.push({
           role: 'user',
           content: [
-            { type: 'text', text: `${SCREENSHOT_NOTE} Use browser_click_at with x and y in pixels from this image.` },
+            { type: 'text', text: `${SCREENSHOT_NOTE} Read the page from this image. Click by name or index, and use pixel clicks only when the user asked for them.` },
             { type: 'image_url', image_url: { url: pendingImage } },
           ],
         });
         pendingImage = null;
       }
       if (stuckLabel) {
-        // Same failing browser step twice: change approach instead of stopping. The step limit still applies.
-        apiMsgs.push({ role: 'user', content: `The same browser step failed twice (${stuckLabel}). Do not repeat it. Choose another way: inspect the page again, use browser_find_controls, browser_click_text with the visible words, or browser_screenshot and browser_click_at. Tell the user briefly what you tried.` });
-        stuckLabel = '';
-        failures.clear();
+        // The same step failed twice. Stop this task and say exactly what happened, instead of guessing again.
+        finalText = `I tried "${stuckLabel}" twice and it did not work. ${stuckDetail} I stopped here so I do not click the wrong thing. You can handle this step in the live view, then ask me to continue.`;
+        completed = true;
+        break rounds;
       }
       partial = '';
       patch(chatId, { streamText: '', segment: round + 1, step: 'Thinking' });
