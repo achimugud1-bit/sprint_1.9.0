@@ -146,6 +146,9 @@ export async function resumeBrowserSession(sessionId: string): Promise<BrowserSe
   return result;
 }
 
+/** The hosted browser session ended (time limit, restart, or stop). */
+class BrowserSessionGoneError extends Error {}
+
 export async function runBrowserAction(sessionId: string, action: BrowserAction): Promise<BrowserActionResult> {
   try {
     const { result } = await request<BrowserActionResult>(
@@ -153,7 +156,25 @@ export async function runBrowserAction(sessionId: string, action: BrowserAction)
     );
     return result;
   } catch (error) {
-    throw new Error(summarizeBrowserError(error instanceof Error ? error.message : String(error), action.action));
+    const raw = error instanceof Error ? error.message : String(error);
+    if (/session not found|no longer active/i.test(raw)) throw new BrowserSessionGoneError(raw);
+    throw new Error(summarizeBrowserError(raw, action.action));
+  }
+}
+
+/** Start a new hosted session and open the last page again. Returns false if that fails. */
+async function reopenBrowserAt(url: string): Promise<boolean> {
+  try {
+    const session = await startBrowserSession();
+    const result = await runBrowserAction(session.sessionId, { action: 'navigate', url });
+    const page = result.page ?? session.page;
+    if (page) {
+      lastPageUrl = page.url;
+      window.dispatchEvent(new CustomEvent(PAGE_EVENT, { detail: { sessionId: session.sessionId, page } }));
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -223,6 +244,14 @@ export async function runActiveBrowserAction(action: BrowserAction): Promise<Bro
       sessionId, action: action.action as BrowserActionName,
       site: page ? browserOrigin(page.url) ?? '' : '', result: 'failed',
     });
+    if (error instanceof BrowserSessionGoneError) {
+      const url = lastPageUrl;
+      if (!url) throw new Error('The browser session ended. Start the browser in the workspace again.');
+      const reopened = await reopenBrowserAt(url);
+      throw new Error(reopened
+        ? `The browser session ended, so it was reopened at ${url}. Inspect the page again before clicking.`
+        : 'The browser session ended and could not be reopened. Start the browser in the workspace again.');
+    }
     throw error;
   }
 }

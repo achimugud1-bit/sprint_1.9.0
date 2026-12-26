@@ -66,6 +66,8 @@ export interface StartRunInput {
   images?: string[];
 }
 
+/** One browser task runs up to this many steps in a single reply; the session reopens automatically if it ends. */
+const BROWSER_STEP_LIMIT = 70;
 const BROWSER_BUSY_TEXT = 'Another chat is using the hosted browser right now. Tell the user to wait for that reply or stop it, or to open that chat.';
 const NEEDS_YOU_LABEL = 'Needs your action in the live browser';
 
@@ -269,7 +271,7 @@ async function execute(
     })) mode = 'action';
     const canWrite = !retry?.readOnly && mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
     const browserActions = browserEnabled && canWrite;
-    maxRounds = browserActions ? 14 : 6;
+    maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });
     const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
       ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
