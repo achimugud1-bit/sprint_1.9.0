@@ -1,0 +1,410 @@
+/**
+ * Page-side control discovery and interaction primitives for the hosted browser.
+ * Pure helpers (matching, key guard, normalizers) are exported for offline tests.
+ */
+import { browserUrl, requiresHumanControl } from './policy.mjs';
+
+export const MAX_ELEMENTS = 80;
+export const MAX_PAGE_CHARS = 12_000;
+export const ALLOWED_KEYS = ['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
+
+/**
+ * Runs inside the page (serialized by Playwright, so it must stay self-contained).
+ * Tags visible, useful controls with data-sprint-id and returns descriptors ordered by usefulness.
+ */
+function collectControlsInPage(limit) {
+  const SELECTOR = 'a,button,input,textarea,select,h1,h2,h3,h4,h5,h6,iframe,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[onclick],[tabindex]:not([tabindex="-1"]),[contenteditable="true"],[contenteditable=""],[aria-haspopup]';
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const hiddenHere = (el) => {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) <= 0.02) return true;
+    }
+    return false;
+  };
+  const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
+  const visibleText = (el) => clean(el.innerText || el.textContent || '');
+  const hasMedia = (el) => Boolean(el.querySelector && el.querySelector('img,svg,video,canvas'));
+  const isField = (el) => ['INPUT', 'TEXTAREA', 'SELECT', 'IFRAME'].includes(el.tagName) || el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+  const labelOf = (el) => {
+    if (el.tagName === 'IFRAME') return clean(el.getAttribute('title') || el.getAttribute('name') || '');
+    const direct = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt')
+      || ((el.tagName === 'INPUT' || el.tagName === 'BUTTON') ? el.value : '');
+    return clean(direct) || visibleText(el) || clean(el.getAttribute('name') || '');
+  };
+  const roleOf = (el) => {
+    const explicit = el.getAttribute('role');
+    if (explicit) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button') return 'button';
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'input' || tag === 'textarea' || el.isContentEditable) return 'textbox';
+    if (tag === 'iframe') return 'frame';
+    return 'control';
+  };
+  const coveredAt = (el, rect) => {
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    if (x < 0 || y < 0 || x > vw || y > vh) return false;
+    const top = document.elementFromPoint(x, y);
+    return Boolean(top && top !== el && !el.contains(top) && !top.contains(el));
+  };
+
+  const found = new Map();
+  const consider = (el, source) => {
+    if (found.has(el)) return;
+    if (hiddenHere(el)) return;
+    if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const inView = rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
+    const label = labelOf(el);
+    // Empty anchors (for example Carrd's locked-widget ghost links) are not real controls.
+    if (!label && !hasMedia(el) && !isField(el)) return;
+    found.set(el, { el, rect, inView, label, source });
+  };
+
+  for (const el of document.querySelectorAll(SELECTOR)) consider(el, 'selector');
+  // Visual builders often make clickable headings and cards out of plain divs with a pointer cursor.
+  let scanned = 0;
+  for (const el of document.querySelectorAll('div,span,p,li,label,section,article,img')) {
+    if (++scanned > 1500) break;
+    if (getComputedStyle(el).cursor !== 'pointer') continue;
+    if (el.children.length > 4) continue;
+    consider(el, 'cursor');
+  }
+
+  const rows = [];
+  for (const { el, rect, inView, label, source } of found.values()) {
+    const tag = el.tagName.toLowerCase();
+    const covered = inView ? coveredAt(el, rect) : false;
+    const role = roleOf(el);
+    let score = (inView ? 100 : 0) + (covered ? -60 : 40) + (label ? 30 : 0);
+    if (['a', 'button', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'select', 'input', 'textarea'].includes(tag)) score += 10;
+    if (source === 'cursor') score += 5;
+    rows.push({
+      el, score, covered,
+      desc: {
+        tag,
+        type: (el.getAttribute('type') || '').toLowerCase(),
+        label,
+        role,
+        disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+        href: tag === 'a' ? el.href : '',
+        formId: Boolean(el.closest && el.closest('form')),
+        inView,
+        covered,
+        editable: Boolean(el.isContentEditable || el.getAttribute('contenteditable') === 'true' || tag === 'input' || tag === 'textarea'),
+        options: tag === 'select' ? Array.from(el.options).slice(0, 30).map((o) => clean(o.label || o.text)) : undefined,
+      },
+    });
+  }
+  rows.sort((a, b) => b.score - a.score);
+  for (const old of document.querySelectorAll('[data-sprint-id]')) old.removeAttribute('data-sprint-id');
+  const elements = rows.slice(0, limit).map((row, index) => {
+    row.el.setAttribute('data-sprint-id', String(index));
+    return { index, ...row.desc };
+  });
+
+  let dialog = null;
+  for (const node of document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')) {
+    const style = getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    if (style.display === 'none' || style.visibility === 'hidden' || rect.width < 2 || rect.height < 2) continue;
+    dialog = clean(node.getAttribute('aria-label') || node.querySelector('h1,h2,h3,[role="heading"]')?.innerText || node.innerText).slice(0, 120) || 'Untitled dialog';
+    break;
+  }
+  return { elements, dialog, moreControls: Math.max(0, rows.length - limit) };
+}
+
+export function clampScroll(input) {
+  const direction = ['up', 'down', 'top', 'bottom'].includes(input?.direction) ? input.direction : null;
+  if (!direction) throw new Error('Choose scroll direction: up, down, top, or bottom.');
+  const amount = Number.isFinite(input.amount) ? Math.min(3000, Math.max(100, Math.round(input.amount))) : 600;
+  return { direction, amount };
+}
+
+export function clampWait(ms) {
+  if (ms === undefined || ms === null) return 1000;
+  if (!Number.isFinite(ms)) throw new Error('Wait time must be a number of milliseconds.');
+  return Math.min(3000, Math.max(500, Math.round(ms)));
+}
+
+/** Enter in a form or sensitive field can submit data, so it needs a human. Other safe keys pass. */
+export function checkKeyPress(key, active) {
+  if (!ALLOWED_KEYS.includes(key)) {
+    return { allowed: false, human: false, reason: `That key is not available. Use one of: ${ALLOWED_KEYS.join(', ')}.` };
+  }
+  if (key === 'Enter' && active && (active.inForm || active.tag === 'button' || active.role === 'button' || active.tag === 'a')) {
+    return { allowed: false, human: true, reason: 'Pressing Enter here could submit or confirm something. Complete this step yourself in the live browser.' };
+  }
+  if (active && requiresHumanControl(active) && key === 'Enter') {
+    return { allowed: false, human: true, reason: 'This field may contain sensitive information. Complete it yourself in the live browser.' };
+  }
+  return { allowed: true };
+}
+
+/** Pick the best visible control whose label matches the requested text (elements are already ranked). */
+export function matchControlText(elements, query) {
+  const wanted = String(query ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!wanted) return null;
+  const labeled = elements.filter((el) => el.label);
+  return labeled.find((el) => el.label.toLowerCase() === wanted)
+    ?? labeled.find((el) => el.label.toLowerCase().startsWith(wanted))
+    ?? labeled.find((el) => el.label.toLowerCase().includes(wanted))
+    ?? null;
+}
+
+export async function inspectPage(page) {
+  const { elements, dialog, moreControls } = await page.evaluate(collectControlsInPage, MAX_ELEMENTS);
+  const text = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+  return {
+    url: page.url(),
+    title: await page.title().catch(() => ''),
+    text: text.slice(0, MAX_PAGE_CHARS),
+    elements,
+    activeDialog: dialog,
+    moreControls,
+  };
+}
+
+async function describeCover(locator) {
+  return locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!top) return 'another element';
+    const label = String(top.getAttribute('aria-label') || top.innerText || top.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    return label ? `"${label}"` : `a ${top.tagName.toLowerCase()} element`;
+  }).catch(() => 'another element');
+}
+
+/**
+ * Click a control by its inspect index.
+ * Playwright already waits until the element is visible, stable, enabled, and not covered before it clicks.
+ * We rely on those checks instead of our own reachability guess, and we report Playwright's real reason.
+ */
+export async function clickControl(page, id) {
+  const locator = page.locator(`[data-sprint-id="${id}"]`).first();
+  await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+  try {
+    await locator.click({ timeout: 8000 });
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    if (/intercepts pointer events/i.test(message)) {
+      const cover = await describeCover(locator);
+      throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Describe the first visible element whose text matches, for controls our inspect list did not rank
+ * (for example a heading or card name on a visual builder). Returns null when nothing visible matches.
+ */
+export async function describeTextMatch(page, query) {
+  const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
+  if ((await locator.count()) === 0) return null;
+  return locator.evaluate((el) => {
+    const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
+    const anchor = el.closest('a');
+    return {
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || (anchor ? 'link' : (/^H[1-6]$/.test(el.tagName) ? 'heading' : 'control')),
+      label: clean(el.getAttribute('aria-label') || el.innerText || el.textContent),
+      type: (el.getAttribute('type') || '').toLowerCase(),
+      formId: Boolean(el.closest('form')),
+      disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      href: anchor?.href || '',
+    };
+  });
+}
+
+/** Click the first visible element with this text, using Playwright's own click checks. */
+export async function clickTextMatch(page, query) {
+  const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
+  await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+  try {
+    await locator.click({ timeout: 8000 });
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    if (/intercepts pointer events/i.test(message)) {
+      const cover = await describeCover(locator);
+      throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
+    }
+    throw error;
+  }
+}
+
+export async function typeIntoControl(page, id, text) {
+  await page.locator(`[data-sprint-id="${id}"]`).first().fill(text, { timeout: 6000 });
+}
+
+export async function selectControlOption(page, id, option) {
+  const locator = page.locator(`[data-sprint-id="${id}"]`).first();
+  const byLabel = await locator.selectOption({ label: option }, { timeout: 6000 }).catch(() => null);
+  if (byLabel?.length) return;
+  const byValue = await locator.selectOption({ value: option }, { timeout: 6000 }).catch(() => null);
+  if (byValue?.length) return;
+  throw new Error('That option is not in this dropdown. Inspect the page again to see its choices.');
+}
+
+export async function activeControl(page) {
+  return page.evaluate(() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return null;
+    const tag = el.tagName.toLowerCase();
+    return {
+      tag,
+      type: (el.getAttribute('type') || '').toLowerCase(),
+      label: String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').slice(0, 180),
+      role: el.getAttribute('role') || '',
+      inForm: Boolean(el.closest && el.closest('form')),
+      editable: Boolean(el.isContentEditable || tag === 'input' || tag === 'textarea'),
+    };
+  });
+}
+
+export async function scrollPage(page, direction, amount = 600) {
+  if (direction === 'top' || direction === 'bottom') {
+    await page.evaluate((to) => window.scrollTo({ top: to === 'top' ? 0 : document.documentElement.scrollHeight, behavior: 'instant' }), direction);
+    return;
+  }
+  await page.mouse.move(640, 450);
+  await page.mouse.wheel(0, direction === 'up' ? -amount : amount);
+}
+
+export async function goBackSafely(page) {
+  const response = await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null);
+  if (!response && page.url() === 'about:blank') throw new Error('There is no earlier page to go back to.');
+  try {
+    browserUrl(page.url());
+  } catch {
+    await page.goto('about:blank').catch(() => {});
+    throw new Error('Going back led to an address that is not allowed in the hosted browser. The page was cleared.');
+  }
+}
+
+export const VIEWPORT_FALLBACK = { width: 1280, height: 800 };
+export const CLICK_BUTTONS = ['left', 'right', 'double'];
+
+/** Coordinates are whole pixels from the latest screenshot and must sit inside the page. */
+export function clampPoint(x, y, viewport = VIEWPORT_FALLBACK) {
+  const width = viewport?.width || VIEWPORT_FALLBACK.width;
+  const height = viewport?.height || VIEWPORT_FALLBACK.height;
+  if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Give x and y as whole pixels from the latest screenshot.');
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    throw new Error(`Those coordinates are outside the page. Use x from 0 to ${width - 1} and y from 0 to ${height - 1}.`);
+  }
+  return { x, y };
+}
+
+export function clickButtonFor(button) {
+  if (button === undefined || button === null || button === '') return 'left';
+  if (!CLICK_BUTTONS.includes(button)) throw new Error('Choose left, right, or double for the click.');
+  return button;
+}
+
+/** Decide whether a click on this control can run. Submit, sensitive, and consequential controls go to the person. */
+export function pointClickDecision(target) {
+  if (!target) return { allowed: true };
+  if (target.disabled) return { allowed: false, human: false, reason: 'That control is disabled right now. Inspect the page again.' };
+  if (requiresHumanControl(target)) {
+    return { allowed: false, human: true, reason: 'That spot is a control that may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.' };
+  }
+  return { allowed: true };
+}
+
+/** What is under a point: the control it belongs to (or the element itself). Runs in the page. */
+export async function elementAtPoint(page, x, y) {
+  return page.evaluate(({ x, y }) => {
+    const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return null;
+    const control = hit.closest('a,button,input,select,textarea,label,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable="true"],[contenteditable=""]') || hit;
+    const anchor = hit.closest('a');
+    return {
+      tag: control.tagName.toLowerCase(),
+      type: (control.getAttribute('type') || '').toLowerCase(),
+      role: control.getAttribute('role') || '',
+      label: clean(control.getAttribute('aria-label') || control.getAttribute('title') || control.innerText || control.textContent || control.value || ''),
+      formId: Boolean(control.closest('form')),
+      disabled: Boolean(control.disabled || control.getAttribute('aria-disabled') === 'true'),
+      href: anchor?.href || '',
+    };
+  }, { x, y });
+}
+
+/** A visible cursor drawn inside the page, so you can see where Thiã clicks. It ignores all pointer input. */
+export async function drawCursor(page, x, y, button) {
+  await page.evaluate(({ x, y, button }) => {
+    let cursor = document.getElementById('__thia_cursor');
+    if (!cursor) {
+      cursor = document.createElement('div');
+      cursor.id = '__thia_cursor';
+      cursor.setAttribute('aria-hidden', 'true');
+      cursor.style.cssText = 'position:fixed;left:0;top:0;width:22px;height:22px;pointer-events:none;z-index:2147483647;transition:left .25s ease,top .25s ease;';
+      cursor.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" style="display:block"><path d="M3 2l15 8-6.5 1.8L8.4 19z" fill="#faf9f5" stroke="#141413" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+        + '<span style="position:absolute;left:18px;top:18px;white-space:nowrap;font:600 11px system-ui,sans-serif;padding:2px 6px;border-radius:6px;background:#c96442;color:#faf9f5"></span>';
+      document.documentElement.appendChild(cursor);
+    }
+    cursor.style.left = `${x}px`;
+    cursor.style.top = `${y}px`;
+    cursor.querySelector('span').textContent = button === 'right' ? 'Right click' : button === 'double' ? 'Double click' : 'Click';
+  }, { x, y, button });
+}
+
+export async function removeCursor(page) {
+  await page.evaluate(() => document.getElementById('__thia_cursor')?.remove()).catch(() => {});
+}
+
+export { collectControlsInPage };
+
+/**
+ * Remember what a click focused, and which control it was. Visual editors open a text box on click,
+ * and that box is the one Thiã may type into next.
+ */
+export async function rememberClickFocus(page, index = null, label = '') {
+  await page.evaluate(({ index, label }) => {
+    window.__sprintClickFocus = document.activeElement;
+    window.__sprintClickIndex = index;
+    window.__sprintClickLabel = label;
+  }, { index: Number.isInteger(index) ? index : null, label: String(label ?? '').slice(0, 200) }).catch(() => {});
+}
+
+/** The last click's control, or null if nothing was clicked on this page. */
+export async function lastClickInfo(page) {
+  return page.evaluate(() => (window.__sprintClickFocus
+    ? { index: window.__sprintClickIndex ?? null, label: window.__sprintClickLabel ?? '' }
+    : null)).catch(() => null);
+}
+
+/**
+ * Typing by index is allowed into the focused box only when that index is the control that was clicked:
+ * the same index, the same label, or an index that is no longer on the page (overlay editors).
+ */
+export function indexIsLastClick(clicked, index, target) {
+  if (!clicked) return false;
+  if (!target) return true;
+  if (clicked.index !== null && clicked.index === index) return true;
+  return Boolean(clicked.label) && target.label === clicked.label;
+}
+
+/** True when the element that has focus now is the one the last click focused, or sits inside it. */
+export async function focusMatchesLastClick(page) {
+  return page.evaluate(() => {
+    const focus = document.activeElement;
+    const clicked = window.__sprintClickFocus;
+    if (!focus || focus === document.body || !clicked || clicked === document.body) return false;
+    return focus === clicked || clicked.contains(focus);
+  }).catch(() => false);
+}
+
+/** Typed text for a focused box must stay on one line, so typing can never press Enter. */
+export function hasLineBreak(text) {
+  return /[\r\n]/.test(String(text ?? ''));
+}
+

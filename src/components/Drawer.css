@@ -1,0 +1,25 @@
+.form-drawer {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto 0 var(--sheet-bottom, 0px);
+  margin: 0 auto;
+  width: 100%;
+  max-width: 32rem;
+  max-height: min(86vh, var(--sheet-max-height, 86vh));
+  max-height: min(86dvh, var(--sheet-max-height, 86dvh));
+  padding: 1.25rem;
+  padding-inline: max(1.25rem, env(safe-area-inset-left)) max(1.25rem, env(safe-area-inset-right));
+  padding-bottom: max(1.25rem, calc(env(safe-area-inset-bottom) + 0.5rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--cream);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -12px 40px rgb(0 0 0 / 50%);
+}
+
+.form-drawer::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
