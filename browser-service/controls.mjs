@@ -181,32 +181,62 @@ async function describeCover(locator) {
   }).catch(() => 'another element');
 }
 
-/** Click a control by its inspect index. Falls back to a real mouse click when the control is reachable but Playwright's checks fail. */
+/**
+ * Click a control by its inspect index.
+ * Playwright already waits until the element is visible, stable, enabled, and not covered before it clicks.
+ * We rely on those checks instead of our own reachability guess, and we report Playwright's real reason.
+ */
 export async function clickControl(page, id) {
   const locator = page.locator(`[data-sprint-id="${id}"]`).first();
+  await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
   try {
-    await locator.click({ timeout: 4000 });
-    return;
+    await locator.click({ timeout: 8000 });
   } catch (error) {
     const message = String(error?.message ?? error);
     if (/intercepts pointer events/i.test(message)) {
       const cover = await describeCover(locator);
       throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
     }
+    throw error;
   }
-  const point = await locator.evaluate((el) => {
-    el.scrollIntoView({ block: 'center', inline: 'center' });
-    const r = el.getBoundingClientRect();
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    const top = document.elementFromPoint(x, y);
-    const reachable = Boolean(top && (top === el || el.contains(top)));
-    return { x, y, reachable };
-  }).catch(() => null);
-  if (!point?.reachable) {
-    throw new Error('Click timed out — that control is hidden or not clickable yet. Inspect the page again, or try clicking its visible text.');
+}
+
+/**
+ * Describe the first visible element whose text matches, for controls our inspect list did not rank
+ * (for example a heading or card name on a visual builder). Returns null when nothing visible matches.
+ */
+export async function describeTextMatch(page, query) {
+  const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
+  if ((await locator.count()) === 0) return null;
+  return locator.evaluate((el) => {
+    const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
+    const anchor = el.closest('a');
+    return {
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || (anchor ? 'link' : (/^H[1-6]$/.test(el.tagName) ? 'heading' : 'control')),
+      label: clean(el.getAttribute('aria-label') || el.innerText || el.textContent),
+      type: (el.getAttribute('type') || '').toLowerCase(),
+      formId: Boolean(el.closest('form')),
+      disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      href: anchor?.href || '',
+    };
+  });
+}
+
+/** Click the first visible element with this text, using Playwright's own click checks. */
+export async function clickTextMatch(page, query) {
+  const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
+  await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+  try {
+    await locator.click({ timeout: 8000 });
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    if (/intercepts pointer events/i.test(message)) {
+      const cover = await describeCover(locator);
+      throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
+    }
+    throw error;
   }
-  await page.mouse.click(point.x, point.y);
 }
 
 export async function typeIntoControl(page, id, text) {
@@ -256,6 +286,79 @@ export async function goBackSafely(page) {
     await page.goto('about:blank').catch(() => {});
     throw new Error('Going back led to an address that is not allowed in the hosted browser. The page was cleared.');
   }
+}
+
+export const VIEWPORT_FALLBACK = { width: 1280, height: 800 };
+export const CLICK_BUTTONS = ['left', 'right', 'double'];
+
+/** Coordinates are whole pixels from the latest screenshot and must sit inside the page. */
+export function clampPoint(x, y, viewport = VIEWPORT_FALLBACK) {
+  const width = viewport?.width || VIEWPORT_FALLBACK.width;
+  const height = viewport?.height || VIEWPORT_FALLBACK.height;
+  if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Give x and y as whole pixels from the latest screenshot.');
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    throw new Error(`Those coordinates are outside the page. Use x from 0 to ${width - 1} and y from 0 to ${height - 1}.`);
+  }
+  return { x, y };
+}
+
+export function clickButtonFor(button) {
+  if (button === undefined || button === null || button === '') return 'left';
+  if (!CLICK_BUTTONS.includes(button)) throw new Error('Choose left, right, or double for the click.');
+  return button;
+}
+
+/** Decide whether a click on this control can run. Submit, sensitive, and consequential controls go to the person. */
+export function pointClickDecision(target) {
+  if (!target) return { allowed: true };
+  if (target.disabled) return { allowed: false, human: false, reason: 'That control is disabled right now. Inspect the page again.' };
+  if (requiresHumanControl(target)) {
+    return { allowed: false, human: true, reason: 'That spot is a control that may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.' };
+  }
+  return { allowed: true };
+}
+
+/** What is under a point: the control it belongs to (or the element itself). Runs in the page. */
+export async function elementAtPoint(page, x, y) {
+  return page.evaluate(({ x, y }) => {
+    const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return null;
+    const control = hit.closest('a,button,input,select,textarea,label,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable="true"],[contenteditable=""]') || hit;
+    const anchor = hit.closest('a');
+    return {
+      tag: control.tagName.toLowerCase(),
+      type: (control.getAttribute('type') || '').toLowerCase(),
+      role: control.getAttribute('role') || '',
+      label: clean(control.getAttribute('aria-label') || control.getAttribute('title') || control.innerText || control.textContent || control.value || ''),
+      formId: Boolean(control.closest('form')),
+      disabled: Boolean(control.disabled || control.getAttribute('aria-disabled') === 'true'),
+      href: anchor?.href || '',
+    };
+  }, { x, y });
+}
+
+/** A visible cursor drawn inside the page, so you can see where Thiã clicks. It ignores all pointer input. */
+export async function drawCursor(page, x, y, button) {
+  await page.evaluate(({ x, y, button }) => {
+    let cursor = document.getElementById('__thia_cursor');
+    if (!cursor) {
+      cursor = document.createElement('div');
+      cursor.id = '__thia_cursor';
+      cursor.setAttribute('aria-hidden', 'true');
+      cursor.style.cssText = 'position:fixed;left:0;top:0;width:22px;height:22px;pointer-events:none;z-index:2147483647;transition:left .25s ease,top .25s ease;';
+      cursor.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" style="display:block"><path d="M3 2l15 8-6.5 1.8L8.4 19z" fill="#faf9f5" stroke="#141413" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+        + '<span style="position:absolute;left:18px;top:18px;white-space:nowrap;font:600 11px system-ui,sans-serif;padding:2px 6px;border-radius:6px;background:#c96442;color:#faf9f5"></span>';
+      document.documentElement.appendChild(cursor);
+    }
+    cursor.style.left = `${x}px`;
+    cursor.style.top = `${y}px`;
+    cursor.querySelector('span').textContent = button === 'right' ? 'Right click' : button === 'double' ? 'Double click' : 'Click';
+  }, { x, y, button });
+}
+
+export async function removeCursor(page) {
+  await page.evaluate(() => document.getElementById('__thia_cursor')?.remove()).catch(() => {});
 }
 
 export { collectControlsInPage };

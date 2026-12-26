@@ -46,3 +46,29 @@ test('a hidden control is not reported as covered by an overlay', () => {
   const covered = formatPlaywrightError('click', new Error('<div>…</div> intercepts pointer events'));
   assert.match(covered, /covered by another popup or overlay/);
 });
+
+import { clampPoint, clickButtonFor, pointClickDecision } from './controls.mjs';
+
+test('click coordinates must be whole pixels inside the page', () => {
+  assert.deepEqual(clampPoint(10, 20, { width: 1280, height: 800 }), { x: 10, y: 20 });
+  assert.deepEqual(clampPoint(1279, 799, { width: 1280, height: 800 }), { x: 1279, y: 799 });
+  assert.throws(() => clampPoint(1280, 10, { width: 1280, height: 800 }), /outside the page/);
+  assert.throws(() => clampPoint(-1, 10, { width: 1280, height: 800 }), /outside the page/);
+  assert.throws(() => clampPoint(10.5, 10, { width: 1280, height: 800 }), /whole pixels/);
+  assert.throws(() => clampPoint('10', 10), /whole pixels/);
+});
+
+test('click buttons are left, right, or double only', () => {
+  assert.equal(clickButtonFor(undefined), 'left');
+  assert.equal(clickButtonFor('right'), 'right');
+  assert.equal(clickButtonFor('double'), 'double');
+  assert.throws(() => clickButtonFor('middle'), /left, right, or double/);
+});
+
+test('a point click is blocked when the spot is a submit, sensitive, or disabled control', () => {
+  assert.deepEqual(pointClickDecision(null), { allowed: true });
+  assert.deepEqual(pointClickDecision({ tag: 'h2', label: 'David Achimugu', disabled: false }), { allowed: true });
+  assert.equal(pointClickDecision({ tag: 'button', label: 'Publish site', formId: true }).human, true);
+  assert.equal(pointClickDecision({ tag: 'input', type: 'password', label: '' }).human, true);
+  assert.equal(pointClickDecision({ tag: 'button', label: 'Okay', disabled: true }).allowed, false);
+});

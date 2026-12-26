@@ -40,8 +40,19 @@ export interface BrowserDownload {
   tooLarge: boolean;
 }
 
+export interface BrowserScreenshot { mime: string; base64: string; width: number; height: number }
+
+export interface BrowserActionResult {
+  page?: BrowserPageState;
+  needsHuman?: boolean;
+  reason?: string;
+  screenshot?: BrowserScreenshot;
+}
+
 export type BrowserAction =
   | { action: 'inspect' }
+  | { action: 'screenshot' }
+  | { action: 'click_at'; x: number; y: number; button?: 'left' | 'right' | 'double' }
   | { action: 'navigate'; url: string }
   | { action: 'click'; index: number }
   | { action: 'click_text'; text: string }
@@ -53,7 +64,7 @@ export type BrowserAction =
   | { action: 'wait'; ms?: number };
 
 /** Actions that change the page or send input, so they require the origin to be trusted. */
-export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'type', 'press_key', 'select_option']);
+export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'click_at', 'type', 'press_key', 'select_option']);
 
 const SESSION_EVENT = 'sc:browser-session';
 let lastPageUrl: string | null = null;
@@ -135,9 +146,9 @@ export async function resumeBrowserSession(sessionId: string): Promise<BrowserSe
   return result;
 }
 
-export async function runBrowserAction(sessionId: string, action: BrowserAction): Promise<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }> {
+export async function runBrowserAction(sessionId: string, action: BrowserAction): Promise<BrowserActionResult> {
   try {
-    const { result } = await request<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }>(
+    const { result } = await request<BrowserActionResult>(
       `/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, { method: 'POST', body: JSON.stringify(action) },
     );
     return result;
@@ -183,7 +194,7 @@ export async function getBrowserDownload(sessionId: string, downloadId: string):
   return new File([bytes], result.filename, { type: result.mimeType || 'application/octet-stream' });
 }
 
-export async function runActiveBrowserAction(action: BrowserAction): Promise<{ page?: BrowserPageState; needsHuman?: boolean; reason?: string }> {
+export async function runActiveBrowserAction(action: BrowserAction): Promise<BrowserActionResult> {
   const sessionId = await activeBrowserSessionId();
   if (!sessionId) throw new Error('Start a browser session in the workspace before asking Thiã to browse.');
   let page: BrowserPageState | undefined;

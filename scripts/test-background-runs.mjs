@@ -265,3 +265,34 @@ test('short browser follow-ups continue a task only with an open, trusted browse
   assert.equal(runner.hasRecentBrowserContext([{ id: 'a', role: 'assistant', text: '', ts: 1, chips: [{ label: 'Clicked “David Achimugu” in hosted browser', ok: true }] }]), true);
   assert.equal(runner.hasRecentBrowserContext([{ id: 'b', role: 'user', text: 'hi', ts: 1 }]), false);
 });
+
+test('each browser tool runs its own action: clicks do not fall into screenshots, and screenshots return an image', async () => {
+  const ctx = { controlEnabled: true };
+  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  // Plain click and inspect keep their own actions.
+  await toolsMod.executeTool('browser_click', { index: 0 }, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click', index: 0 });
+  await toolsMod.executeTool('browser_inspect', {}, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'inspect' });
+
+  // Screenshot returns an image for the model and sends only the screenshot action.
+  globalThis.browserResult = {
+    page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null },
+    screenshot: { mime: 'image/jpeg', base64: 'AAAA', width: 1280, height: 800 },
+  };
+  const shot = await toolsMod.executeTool('browser_screenshot', {}, ctx);
+  assert.equal(shot.ok, true);
+  assert.equal(shot.image, 'data:image/jpeg;base64,AAAA');
+  assert.match(shot.detail, /0 to 1279 across and 0 to 799 down/);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'screenshot' });
+
+  // Click at a point: left by default, right and double when asked, and bad input is never sent.
+  const before = globalThis.browserActions.length;
+  assert.equal((await toolsMod.executeTool('browser_click_at', { x: 640, y: 400 }, ctx)).ok, true);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click_at', x: 640, y: 400, button: 'left' });
+  await toolsMod.executeTool('browser_click_at', { x: 10, y: 20, button: 'right' }, ctx);
+  assert.deepEqual(globalThis.browserActions.at(-1), { action: 'click_at', x: 10, y: 20, button: 'right' });
+  assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1.5, y: 2 }, ctx)).ok, false);
+  assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1, y: 2, button: 'middle' }, ctx)).ok, false);
+  assert.equal(globalThis.browserActions.length, before + 2);
+});

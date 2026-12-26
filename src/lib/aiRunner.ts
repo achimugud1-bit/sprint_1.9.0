@@ -25,6 +25,8 @@ import { pushChat } from './aiSync';
 import { activeBrowserSessionId, lastBrowserPageUrl } from './browserService';
 import { isBrowserSiteTrusted } from './browserPreferences';
 
+const SCREENSHOT_NOTE = 'Screenshot of the hosted browser page.';
+
 export type RunStatus = 'running' | 'stopping';
 
 export interface AiRun {
@@ -290,6 +292,7 @@ async function execute(
       : basePrompt;
     const apiMsgs: ChatMsg[] = [{ role: 'system', content: systemPrompt }, ...conversation];
     const failures = new Map<string, number>();
+    let pendingImage: string | null = null;
     let completed = false;
     let stuckLabel = '';
     rounds: for (let round = 0; round < maxRounds; round++) {
@@ -346,6 +349,7 @@ async function execute(
           patch(chatId, { needsYou: true });
         }
         if (write || (!result.ok && isBrowser)) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
+        if (result.image) pendingImage = result.image;
         ac.signal.throwIfAborted();
         apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
         if (!result.ok && isBrowser) {
@@ -354,6 +358,24 @@ async function execute(
           failures.set(signature, count);
           if (count >= 2) stuckLabel = result.label;
         }
+      }
+      if (pendingImage) {
+        // Keep only the newest screenshot in the conversation; older ones become a short note.
+        for (let i = 0; i < apiMsgs.length; i++) {
+          const msg = apiMsgs[i];
+          if (!Array.isArray(msg.content)) continue;
+          const first = msg.content[0];
+          if (first?.type !== 'text' || !first.text.startsWith(SCREENSHOT_NOTE)) continue;
+          apiMsgs[i] = { ...msg, content: msg.content.map((part) => (part.type === 'image_url' ? { type: 'text' as const, text: '[Earlier screenshot removed]' } : part)) };
+        }
+        apiMsgs.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: `${SCREENSHOT_NOTE} Use browser_click_at with x and y in pixels from this image.` },
+            { type: 'image_url', image_url: { url: pendingImage } },
+          ],
+        });
+        pendingImage = null;
       }
       if (stuckLabel) {
         // Same failing browser step twice: stop with a clear explanation instead of looping.

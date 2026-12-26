@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
-  ALLOWED_KEYS, MAX_ELEMENTS, activeControl, checkKeyPress, clampScroll, clampWait, clickControl, goBackSafely, inspectPage,
+  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
   matchControlText, scrollPage, selectControlOption, typeIntoControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
@@ -282,6 +282,32 @@ async function runAction(state, input) {
   switch (input.action) {
     case 'inspect':
       return { page: await inspectPage(page) };
+    case 'screenshot': {
+      // A screenshot lets Thiã click what it sees when the page's own controls are hard to target.
+      const viewport = page.viewportSize() ?? VIEWPORT_FALLBACK;
+      await removeCursor(page);
+      const bytes = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 15_000 });
+      return {
+        screenshot: { mime: 'image/jpeg', base64: bytes.toString('base64'), width: viewport.width, height: viewport.height },
+        page: await inspectPage(page),
+      };
+    }
+    case 'click_at': {
+      const viewport = page.viewportSize() ?? VIEWPORT_FALLBACK;
+      const point = clampPoint(input.x, input.y, viewport);
+      const button = clickButtonFor(input.button);
+      const target = await elementAtPoint(page, point.x, point.y);
+      if (target) {
+        const decision = pointClickDecision(target);
+        if (decision.human) return needsHuman(decision.reason);
+        if (!decision.allowed) throw new Error(decision.reason);
+        if (target.href) browserUrl(target.href);
+      }
+      await drawCursor(page, point.x, point.y, button);
+      await page.mouse.move(point.x, point.y, { steps: 8 });
+      await page.mouse.click(point.x, point.y, { button: button === 'right' ? 'right' : 'left', clickCount: button === 'double' ? 2 : 1 });
+      return finish(450);
+    }
     case 'navigate': {
       const target = browserUrl(input.url);
       try {
@@ -306,11 +332,20 @@ async function runAction(state, input) {
       if (!query || query.length > 200) throw new Error('Enter the visible text of the control to click.');
       const current = await inspectPage(page);
       const target = matchControlText(current.elements, query);
-      if (!target) throw new Error(`No visible control says "${query}". Inspect the page again.`);
-      if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      if (requiresHumanControl(target) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
-      if (target.tag === 'a' && target.href) browserUrl(target.href);
-      try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      if (target) {
+        if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
+        if (requiresHumanControl(target) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+        if (target.tag === 'a' && target.href) browserUrl(target.href);
+        try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+        return finish(450);
+      }
+      // Not in the inspect list: look for the visible text itself (headings and card names on visual builders).
+      const textTarget = await describeTextMatch(page, query);
+      if (!textTarget) throw new Error(`No visible control says "${query}". Inspect the page again.`);
+      if (textTarget.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
+      if (requiresHumanControl(textTarget) || requiresHumanControl({ label: query })) return needsHuman('This control may submit information or make a consequential change. Complete it yourself in the live browser, then ask Thiã to continue.');
+      if (textTarget.href) browserUrl(textTarget.href);
+      try { await clickTextMatch(page, query); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       return finish(450);
     }
     case 'type': {
