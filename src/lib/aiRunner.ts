@@ -303,6 +303,8 @@ async function execute(
       ...READ_TOOLS,
       ...(browserEnabled ? BROWSER_READ_TOOLS : []),
       ...(canWrite ? [...APP_TOOLS, ...(browserActions ? BROWSER_ACTION_TOOLS : [])] : []),
+      // One web search, offered only in the first round, so Thiã learns the site before it acts.
+      ...(browserActions && !turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
     ]);
     const allowedCalls = new Set(tools.flatMap((tool) => (tool.function ? [tool.function.name] : [])));
     const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
@@ -324,10 +326,12 @@ async function execute(
     let stuckLabel = '';
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
+      // Browser tasks think harder; the user accepts slower replies for a better result.
+      const roundTools = browserActions && round > 0 ? tools.filter((tool) => tool.type !== 'browser_search') : tools;
       const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
         signal: ac.signal,
-        tools,
-        deepThinking: turnPrefs.deepThinking,
+        tools: roundTools,
+        deepThinking: turnPrefs.deepThinking || browserActions,
         onDelta: (value) => {
           ac.signal.throwIfAborted();
           partial = value;
