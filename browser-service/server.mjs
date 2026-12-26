@@ -362,7 +362,17 @@ async function runAction(state, input) {
         || (target.editable && target.tag !== 'input' && target.tag !== 'textarea')
       );
       if (!fieldOk) {
-        return needsHuman('This field is not an ordinary text field. Enter sensitive details yourself in the live browser.');
+        // Visual editors (like Carrd's text boxes) focus an editable element after a click.
+        // Type into that focused element when it is an ordinary text entry.
+        const focused = await activeControl(page);
+        if (focused?.editable && !['password', 'file'].includes(focused.type)) {
+          const gate = gateFor({ tag: focused.tag, type: focused.type, label: focused.label }, '', input);
+          if (gate) return gate;
+          if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
+          await page.keyboard.type(input.text, { delay: 15 });
+          return finish();
+        }
+        return needsHuman('Thiã could not find an editable text box to type into. Click the text box first, then ask Thiã to inspect the page again.');
       }
       if (target.type === 'password' || target.type === 'file') return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
       const gate = gateFor(target, '', input); if (gate) return gate;
