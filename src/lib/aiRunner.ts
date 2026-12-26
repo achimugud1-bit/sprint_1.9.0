@@ -314,7 +314,7 @@ async function execute(
       }
       saveAiPrefs({ ...loadAiPrefs(), controlEnabled: true });
     }
-    const canWrite = !retry?.readOnly && mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
+    const canWrite = !retry?.readOnly && mode === 'action' && !retry && loadAiPrefs().controlEnabled;
     const browserActions = browserEnabled && canWrite;
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });

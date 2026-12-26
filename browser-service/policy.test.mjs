@@ -41,3 +41,16 @@ test('consequential controls ask the user first, while passwords and files stay 
   assert.equal(gateFor({ tag: 'input', label: 'Password', type: 'password' }, '', { approved: true }).needsHuman, true);
   assert.equal(gateFor({ tag: 'input', label: 'Upload', type: 'file' }, '', { approved: true }).needsHuman, true);
 });
+
+test('an approved control must still be the one the person saw', async () => {
+  const { gateFor, sameControl } = await import('./policy.mjs');
+  const publish = { tag: 'button', label: 'Publish', type: '' };
+  assert.equal(gateFor(publish, '', { approved: true, expectLabel: 'Publish' }), null);
+  const moved = gateFor({ tag: 'button', label: 'Delete', type: '' }, '', { approved: true, expectLabel: 'Publish' });
+  assert.equal(moved.needsApproval, true);
+  assert.equal(moved.approvalLabel, 'Delete');
+  assert.equal(gateFor(publish, 'Publish', {}).approvalLabel, 'Publish', 'no doubled label');
+  assert.equal(sameControl('  Publish ', 'publish'), true);
+  assert.equal(sameControl('', 'this control'), true);
+  assert.equal(sameControl('Save', 'this control'), false);
+});

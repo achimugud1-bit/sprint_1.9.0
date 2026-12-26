@@ -341,10 +341,26 @@ test('"Turn on and continue" turns AI control on and carries on with the task', 
     assert.equal((await outcome).status, 'done');
     assert.equal(streamed, 1);
     assert.equal(loadAiPrefsForTest().controlEnabled, true);
+    assert.equal(promptCalls.at(-1).browserActionsAvailable, true, 'browser actions are on for the run that was just turned on');
     assert.match(savedMessages('c1').at(-1).text, /The pricing page is open/);
   } finally {
     toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
   }
+});
+
+test('an approved click sends the label the person approved, so a moved control is not clicked', async () => {
+  globalThis.browserResult = { needsApproval: true, approvalLabel: 'Publish', reason: 'Thiã wants to use a control that may make a consequential change.' };
+  const asked = [];
+  const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
+    controlEnabled: true,
+    askBrowserApproval: async (label) => { asked.push(label); return 'once'; },
+  });
+  assert.deepEqual(asked, ['Publish']);
+  const sent = globalThis.browserActions.at(-1);
+  assert.equal(sent.approved, true);
+  assert.equal(sent.expectLabel, 'Publish');
+  assert.equal(result.ok, false);
+  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
 });
 
 test('Stop pressed before the AI control question does not leave the run waiting', async () => {

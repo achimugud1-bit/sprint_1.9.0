@@ -561,7 +561,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
             return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
           }
           if (choice === 'always') ctx.onBrowserAlwaysAllow?.();
-          result = await runActiveBrowserAction({ ...action.value, approved: true } as unknown as Parameters<typeof runActiveBrowserAction>[0]);
+          result = await runActiveBrowserAction({ ...action.value, approved: true, expectLabel: result.approvalLabel ?? '' } as unknown as Parameters<typeof runActiveBrowserAction>[0]);
         }
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };

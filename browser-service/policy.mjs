@@ -47,10 +47,23 @@ export function gateFor(target, text, input) {
     return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
   }
   if (!requiresHumanControl(target) && !(text && requiresHumanControl({ label: text }))) return null;
-  if (input?.approved === true) return null;
+  const shown = (target?.label || target?.text || text || 'this control').slice(0, 120);
+  if (input?.approved === true) {
+    if (input.expectLabel === undefined || sameControl(target?.label || target?.text || '', input.expectLabel)) return null;
+    return { needsApproval: true, approvalLabel: shown, reason: 'The control changed after you approved it. Review it and approve again.' };
+  }
   return {
     needsApproval: true,
-    approvalLabel: (label || target?.label || 'this control').slice(0, 120),
+    approvalLabel: shown,
     reason: 'Thiã wants to use a control that may make a consequential change.',
   };
+}
+
+/** The control the person approved is still the one about to be used. Unlabeled controls match the generic prompt label. */
+export function sameControl(current, expected) {
+  const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120);
+  const a = norm(current);
+  const b = norm(expected);
+  if (b === 'this control' || b === 'this spot') return a === '';
+  return a === b;
 }

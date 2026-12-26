@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { browserUrl, gateFor, requiresHumanControl } from './policy.mjs';
+import { browserUrl, gateFor, requiresHumanControl, sameControl } from './policy.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
@@ -299,6 +299,9 @@ async function runAction(state, input) {
       const target = await elementAtPoint(page, point.x, point.y);
       if (target) {
         const decision = pointClickDecision(target);
+        if (decision.human && input.approved === true && input.expectLabel !== undefined && !sameControl(target.label || target.text || '', input.expectLabel)) {
+          return { needsApproval: true, approvalLabel: (target.label || target.text || 'this spot').slice(0, 120), reason: 'The control changed after you approved it. Review it and approve again.' };
+        }
         if (decision.human && input.approved !== true) {
           return { needsApproval: true, approvalLabel: (target.label || target.text || 'this spot').slice(0, 120), reason: 'Thiã wants to use a control that may make a consequential change.' };
         }
