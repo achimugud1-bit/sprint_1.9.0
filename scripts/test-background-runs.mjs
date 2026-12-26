@@ -264,6 +264,106 @@ test('pixel clicks need the user to ask for a cursor, right click, or double cli
   assert.notEqual(allowed.detail?.match(/Pixel clicks are only for/), true);
 });
 
+test('a reply that asks the user a question is not nudged; a plain statement still is', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open the pricing page');
+  seedChats([['c1', 'Site', [user]]]);
+  mockGroq.chat = async () => '{"mode":"action"}';
+  let rounds = 0;
+  mockGroq.stream = async () => { rounds++; return { text: 'Which page should I open?', toolCalls: [], webSearchSkipped: false }; };
+  const asked = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+  assert.equal(rounds, 1);
+  assert.equal(asked.status, 'done');
+  assert.equal(savedMessages('c1').at(-1).text, 'Which page should I open?');
+
+  rounds = 0;
+  mockGroq.stream = async () => { rounds++; return { text: 'Still working on it.', toolCalls: [], webSearchSkipped: false }; };
+  await runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+  assert.equal(rounds, 5, 'one reply plus the four nudges');
+});
+
+test('two "Do it myself" answers end the task with a plain reason', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Click Save');
+  seedChats([['c1', 'Carrd', [user]]]);
+  mockGroq.chat = async () => '{"mode":"action"}';
+  let rounds = 0;
+  mockGroq.stream = async () => {
+    rounds++;
+    if (rounds > 4) return { text: 'should not reach', toolCalls: [], webSearchSkipped: false };
+    return { text: '', toolCalls: [{ id: `t${rounds}`, type: 'function', function: { name: 'browser_click_text', arguments: `{"text":"Save ${rounds}"}` } }], webSearchSkipped: false };
+  };
+  mockGroq.tool = async () => ({ label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' });
+  const outcome = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Carrd', history: [user] });
+  assert.equal(rounds, 2);
+  assert.equal(outcome.status, 'needs-you');
+  const last = savedMessages('c1').at(-1);
+  assert.match(last.text, /You chose to do this step yourself, so I stopped here/);
+  assert.notEqual(last.error, true);
+});
+
+test('AI control left off ends as a plain reply, not an error, and nothing runs', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open the pricing page');
+  seedChats([['c1', 'Site', [user]]]);
+  toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: false });
+  mockGroq.chat = async () => '{"mode":"action"}';
+  let streamed = 0;
+  mockGroq.stream = async () => { streamed++; return { text: 'DONE', toolCalls: [], webSearchSkipped: false }; };
+  try {
+    const outcome = runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+    await tick();
+    runner.answerBrowserApproval('c1', 'manual');
+    const result = await outcome;
+    assert.equal(streamed, 0);
+    assert.notEqual(result.status, 'failed');
+    const last = savedMessages('c1').at(-1);
+    assert.match(last.text, /AI control stayed off/);
+    assert.notEqual(last.error, true);
+  } finally {
+    toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
+  }
+});
+
+const loadAiPrefsForTest = () => JSON.parse(localStorage.getItem('sc.ai.prefs') ?? '{}');
+test('"Turn on and continue" turns AI control on and carries on with the task', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open the pricing page');
+  seedChats([['c1', 'Site', [user]]]);
+  toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: false });
+  mockGroq.chat = async () => '{"mode":"action"}';
+  let streamed = 0;
+  mockGroq.stream = async () => { streamed++; return { text: 'DONE. The pricing page is open.', toolCalls: [], webSearchSkipped: false }; };
+  try {
+    const outcome = runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+    await tick();
+    runner.answerBrowserApproval('c1', 'once');
+    assert.equal((await outcome).status, 'done');
+    assert.equal(streamed, 1);
+    assert.equal(loadAiPrefsForTest().controlEnabled, true);
+    assert.match(savedMessages('c1').at(-1).text, /The pricing page is open/);
+  } finally {
+    toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
+  }
+});
+
+test('Stop pressed before the AI control question does not leave the run waiting', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open the pricing page');
+  seedChats([['c1', 'Site', [user]]]);
+  toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: false });
+  mockGroq.chat = async () => '{"mode":"action"}';
+  mockGroq.stream = async () => ({ text: 'DONE', toolCalls: [], webSearchSkipped: false });
+  try {
+    const outcome = runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+    runner.stopRun('c1');
+    const finished = await Promise.race([outcome, new Promise((resolve) => setTimeout(() => resolve('HUNG'), 2000))]);
+    assert.notEqual(finished, 'HUNG');
+  } finally {
+    toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
+  }
+});
+
 test('short browser follow-ups continue a task only with an open, trusted browser and recent browser context', () => {
   const ready = { browserOpen: true, siteTrusted: true, controlEnabled: true, recentBrowserContext: true };
   assert.equal(runner.isBrowserFollowUpIntent('scroll down', ready), true);

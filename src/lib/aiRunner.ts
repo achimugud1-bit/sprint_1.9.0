@@ -62,6 +62,8 @@ export function answerBrowserApproval(chatId: string, choice: BrowserChoice): vo
 }
 
 function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, reason: string, kind: 'action' | 'control' = 'action'): Promise<BrowserChoice> {
+  // A Stop pressed before this question must not leave the run waiting: an abort event that already fired never comes again.
+  if (signal.aborted) return Promise.resolve('manual');
   return new Promise((resolve) => {
     const onAbort = () => finish('manual');
     const finish = (choice: BrowserChoice) => {
@@ -91,6 +93,9 @@ export interface StartRunInput {
   retry?: RetrySource;
   images?: string[];
 }
+
+/** Ends a run with a plain reply (not an error) when the user chooses to leave AI control off. */
+class ControlPaused extends Error {}
 
 /** A reply that says DONE finishes the browser task. Anything else with no tool call is nudged to keep going. */
 const DONE_MARK = /^\s*DONE\b[:.\s-]*/;
@@ -302,12 +307,10 @@ async function execute(
       browserOpen: sessionOpen, siteTrusted: trusted, controlEnabled: turnPrefs.controlEnabled, recentBrowserContext: hasRecentBrowserContext(history),
     })) mode = 'action';
     // AI control is a Settings kill switch. A browser task pauses here with a one-tap choice instead of failing.
-    if (browserEnabled && mode === 'action' && !retry && turnPrefs.controlEnabled && !loadAiPrefs().controlEnabled) {
+    if (browserEnabled && mode === 'action' && !retry && !loadAiPrefs().controlEnabled) {
       const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off in Settings. Turn it on to let Thiã work in the browser.', 'control');
       if (answer === 'manual') {
-        finalText = 'AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.';
-        failed = true;
-        throw new Error(finalText);
+        throw new ControlPaused('AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.');
       }
       saveAiPrefs({ ...loadAiPrefs(), controlEnabled: true });
     }
@@ -345,6 +348,8 @@ async function execute(
     let stuckLabel = '';
     let stuckDetail = '';
     let nudges = 0;
+    let declines = 0;
+    let declineStop = false;
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
       // Browser tasks think harder; the user accepts slower replies for a better result.
@@ -362,7 +367,8 @@ async function execute(
       if (skippedSearch) webSearchSkipped = true;
       ac.signal.throwIfAborted();
       if (!toolCalls.length) {
-        if (browserActions && !DONE_MARK.test(response) && nudges < MAX_NUDGES && round < maxRounds - 1) {
+        const asksUser = /\?\s*$/.test(response.trim());
+        if (browserActions && !asksUser && !DONE_MARK.test(response) && nudges < MAX_NUDGES && round < maxRounds - 1) {
           // Thiã stopped to talk instead of working. Ask it to keep going on the task.
           nudges += 1;
           apiMsgs.push({ role: 'assistant', content: response });
@@ -421,7 +427,11 @@ async function execute(
         if (result.image) pendingImage = result.image;
         ac.signal.throwIfAborted();
         apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
-        if (!result.ok && isBrowser) {
+        const declined = !result.ok && result.label.startsWith(NEEDS_YOU_LABEL) && /chose to do this step/.test(result.detail ?? '');
+        if (declined) {
+          declines += 1;
+          if (declines >= 2) declineStop = true;
+        } else if (!result.ok && isBrowser) {
           const signature = `${name}:${tc.function.arguments}`;
           const count = (failures.get(signature) ?? 0) + 1;
           failures.set(signature, count);
@@ -446,6 +456,11 @@ async function execute(
         });
         pendingImage = null;
       }
+      if (declineStop) {
+        finalText = 'You chose to do this step yourself, so I stopped here. Tell me when it is done and I can continue.';
+        completed = true;
+        break rounds;
+      }
       if (stuckLabel) {
         // The same step failed twice. Stop this task and say exactly what happened, instead of guessing again.
         finalText = `I tried "${stuckLabel}" twice and it did not work. ${stuckDetail} I stopped here so I do not click the wrong thing. You can handle this step in the live view, then ask me to continue.`;
@@ -464,7 +479,10 @@ async function execute(
   } catch (e) {
     aborted = ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError') || (e instanceof Error && e.name === 'AbortError');
     failed = !aborted;
-    if (aborted) finalText = chips.length ? 'Reply stopped. See the recorded app action results.' : partial ? `${partial} (stopped)` : '';
+    if (e instanceof ControlPaused) {
+      finalText = e.message;
+      failed = false;
+    } else if (aborted) finalText = chips.length ? 'Reply stopped. See the recorded app action results.' : partial ? `${partial} (stopped)` : '';
     else {
       finalText = formatErrorReply(e instanceof Error ? e.message : String(e), partial);
       cause = splitErrorReply(finalText).cause;
