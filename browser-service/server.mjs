@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { browserUrl, gateFor, requiresHumanControl } from './policy.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
-  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
+  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
   matchControlText, scrollPage, selectControlOption, typeIntoControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
@@ -308,6 +308,7 @@ async function runAction(state, input) {
       await drawCursor(page, point.x, point.y, button);
       await page.mouse.move(point.x, point.y, { steps: 8 });
       await page.mouse.click(point.x, point.y, { button: button === 'right' ? 'right' : 'left', clickCount: button === 'double' ? 2 : 1 });
+      await rememberClickFocus(page);
       return finish(450);
     }
     case 'navigate': {
@@ -327,6 +328,7 @@ async function runAction(state, input) {
       const gate = gateFor(target, '', input); if (gate) return gate;
       if (target.tag === 'a' && target.href) browserUrl(target.href);
       try { await clickControl(page, id); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      await rememberClickFocus(page);
       return finish();
     }
     case 'click_text': {
@@ -339,6 +341,7 @@ async function runAction(state, input) {
         const gate = gateFor(target, query, input); if (gate) return gate;
         if (target.tag === 'a' && target.href) browserUrl(target.href);
         try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+        await rememberClickFocus(page);
         return finish(450);
       }
       // Not in the inspect list: look for the visible text itself (headings and card names on visual builders).
@@ -348,6 +351,7 @@ async function runAction(state, input) {
       const gate = gateFor(textTarget, query, input); if (gate) return gate;
       if (textTarget.href) browserUrl(textTarget.href);
       try { await clickTextMatch(page, query); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      await rememberClickFocus(page);
       return finish(450);
     }
     case 'type': {
@@ -366,9 +370,15 @@ async function runAction(state, input) {
         // Type into that focused element when it is an ordinary text entry.
         const focused = await activeControl(page);
         if (focused?.editable && !['password', 'file'].includes(focused.type)) {
+          // Only the box the last click focused counts. Any other focused field is refused.
+          if (!(await focusMatchesLastClick(page))) {
+            return needsHuman('Thiã could not tell which text box you clicked. Click the text box first, then ask Thiã to inspect the page again.');
+          }
           const gate = gateFor({ tag: focused.tag, type: focused.type, label: focused.label }, '', input);
           if (gate) return gate;
           if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
+          // Typing a newline would press Enter, which can submit a form. Keep it on one line.
+          if (hasLineBreak(input.text)) throw new Error('Text for this box must be on one line.');
           await page.keyboard.type(input.text, { delay: 15 });
           return finish();
         }

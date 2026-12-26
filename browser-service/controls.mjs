@@ -362,3 +362,27 @@ export async function removeCursor(page) {
 }
 
 export { collectControlsInPage };
+
+/**
+ * Remember the element that has focus right after a click. Visual editors open a text box on click,
+ * and that box is the one Thiã may type into next.
+ */
+export async function rememberClickFocus(page) {
+  await page.evaluate(() => { window.__sprintClickFocus = document.activeElement; }).catch(() => {});
+}
+
+/** True when the element that has focus now is the one the last click focused (or is inside it). */
+export async function focusMatchesLastClick(page) {
+  return page.evaluate(() => {
+    const focus = document.activeElement;
+    const clicked = window.__sprintClickFocus;
+    if (!focus || focus === document.body || !clicked || clicked === document.body) return false;
+    return focus === clicked || clicked.contains(focus) || focus.contains(clicked);
+  }).catch(() => false);
+}
+
+/** Typed text for a focused box must stay on one line, so typing can never press Enter. */
+export function hasLineBreak(text) {
+  return /[\r\n]/.test(String(text ?? ''));
+}
+

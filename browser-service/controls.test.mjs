@@ -72,3 +72,10 @@ test('a point click is blocked when the spot is a submit, sensitive, or disabled
   assert.equal(pointClickDecision({ tag: 'input', type: 'password', label: '' }).human, true);
   assert.equal(pointClickDecision({ tag: 'button', label: 'Okay', disabled: true }).allowed, false);
 });
+
+test('typing into a focused box stays on one line so Enter is never pressed', async () => {
+  const { hasLineBreak } = await import('./controls.mjs');
+  assert.equal(hasLineBreak('Shopify Developer and store builder'), false);
+  assert.equal(hasLineBreak('first line\nsecond line'), true);
+  assert.equal(hasLineBreak('carriage\rreturn'), true);
+});
