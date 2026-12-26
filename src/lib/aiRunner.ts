@@ -15,7 +15,7 @@ import { parseMode, type ChatMode } from './artifacts';
 import { addPlan, takePlan } from './plans';
 import { speak } from './speech';
 import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from './aiTools';
-import { loadAiPrefs } from './aiPrefs';
+import { loadAiPrefs, saveAiPrefs } from './aiPrefs';
 import {
   buildChatContext, classifierInput, emitAiChatsChanged, formatErrorReply, isBrowserFollowUpIntent, loadAiStore, msgId,
   saveAiStore, sameTranscript, splitErrorReply, updateChatTranscript, hasRecentBrowserContext,
@@ -49,7 +49,7 @@ export interface AiRun {
   controller: AbortController;
   needsYou: boolean;
   /** A consequential browser control is waiting for the user's answer. */
-  browserApproval?: { label: string; reason: string } | null;
+  browserApproval?: { label: string; reason: string; kind: 'action' | 'control' } | null;
 }
 
 export type BrowserChoice = 'once' | 'always' | 'manual';
@@ -61,7 +61,7 @@ export function answerBrowserApproval(chatId: string, choice: BrowserChoice): vo
   browserApprovalWaiters.get(chatId)?.(choice);
 }
 
-function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, reason: string): Promise<BrowserChoice> {
+function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, reason: string, kind: 'action' | 'control' = 'action'): Promise<BrowserChoice> {
   return new Promise((resolve) => {
     const finish = (choice: BrowserChoice) => {
       if (browserApprovalWaiters.get(chatId) === finish) browserApprovalWaiters.delete(chatId);
@@ -70,7 +70,7 @@ function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, 
     };
     browserApprovalWaiters.set(chatId, finish);
     signal.addEventListener('abort', () => finish('manual'), { once: true });
-    patch(chatId, { browserApproval: { label, reason } });
+    patch(chatId, { browserApproval: { label, reason, kind } });
   });
 }
 
@@ -90,6 +90,9 @@ export interface StartRunInput {
   images?: string[];
 }
 
+/** A reply that says DONE finishes the browser task. Anything else with no tool call is nudged to keep going. */
+const DONE_MARK = /^\s*DONE\b[:.\s-]*/;
+const MAX_NUDGES = 4;
 /** One browser task runs up to this many steps in a single reply; the session reopens automatically if it ends. */
 const BROWSER_STEP_LIMIT = 70;
 const BROWSER_BUSY_TEXT = 'Another chat is using the hosted browser right now. Tell the user to wait for that reply or stop it, or to open that chat.';
@@ -294,6 +297,16 @@ async function execute(
     if (mode !== 'action' && browserEnabled && isBrowserFollowUpIntent(lastUser.text, {
       browserOpen: sessionOpen, siteTrusted: trusted, controlEnabled: turnPrefs.controlEnabled, recentBrowserContext: hasRecentBrowserContext(history),
     })) mode = 'action';
+    // AI control is a Settings kill switch. A browser task pauses here with a one-tap choice instead of failing.
+    if (browserEnabled && mode === 'action' && !retry && turnPrefs.controlEnabled && !loadAiPrefs().controlEnabled) {
+      const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off in Settings. Turn it on to let Thiã work in the browser.', 'control');
+      if (answer === 'manual') {
+        finalText = 'AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.';
+        failed = true;
+        throw new Error(finalText);
+      }
+      saveAiPrefs({ ...loadAiPrefs(), controlEnabled: true });
+    }
     const canWrite = !retry?.readOnly && mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
     const browserActions = browserEnabled && canWrite;
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
@@ -324,6 +337,7 @@ async function execute(
     let pendingImage: string | null = null;
     let completed = false;
     let stuckLabel = '';
+    let nudges = 0;
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
       // Browser tasks think harder; the user accepts slower replies for a better result.
@@ -331,7 +345,7 @@ async function execute(
       const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
         signal: ac.signal,
         tools: roundTools,
-        deepThinking: turnPrefs.deepThinking || browserActions,
+        deepThinking: turnPrefs.deepThinking,
         onDelta: (value) => {
           ac.signal.throwIfAborted();
           partial = value;
@@ -340,7 +354,20 @@ async function execute(
       });
       if (skippedSearch) webSearchSkipped = true;
       ac.signal.throwIfAborted();
-      if (!toolCalls.length) { finalText = response; completed = true; break; }
+      if (!toolCalls.length) {
+        if (browserActions && !DONE_MARK.test(response) && nudges < MAX_NUDGES && round < maxRounds - 1) {
+          // Thiã stopped to talk instead of working. Ask it to keep going on the task.
+          nudges += 1;
+          apiMsgs.push({ role: 'assistant', content: response });
+          apiMsgs.push({ role: 'user', content: 'The task is not finished. Take the next step now with a tool. If the task is finished, reply starting with DONE and a short report.' });
+          partial = '';
+          patch(chatId, { streamText: '', segment: round + 1, step: 'Thinking' });
+          continue rounds;
+        }
+        finalText = response.replace(DONE_MARK, '').trim() || response.trim();
+        completed = true;
+        break;
+      }
       apiMsgs.push({ role: 'assistant', content: response, tool_calls: toolCalls });
       for (const tc of toolCalls) {
         ac.signal.throwIfAborted();
@@ -412,10 +439,10 @@ async function execute(
         pendingImage = null;
       }
       if (stuckLabel) {
-        // Same failing browser step twice: stop with a clear explanation instead of looping.
-        finalText = `I tried the same browser step twice and it did not work (${stuckLabel}), so I stopped. Look at the page yourself, or ask me to try a different control or the visible text.`;
-        completed = true;
-        break;
+        // Same failing browser step twice: change approach instead of stopping. The step limit still applies.
+        apiMsgs.push({ role: 'user', content: `The same browser step failed twice (${stuckLabel}). Do not repeat it. Choose another way: inspect the page again, use browser_find_controls, browser_click_text with the visible words, or browser_screenshot and browser_click_at. Tell the user briefly what you tried.` });
+        stuckLabel = '';
+        failures.clear();
       }
       partial = '';
       patch(chatId, { streamText: '', segment: round + 1, step: 'Thinking' });

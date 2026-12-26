@@ -816,9 +816,18 @@ export default function AiChat() {
         <div className="ai-approval" role="alert">
           <p><strong>Thiã wants to use “{currentRun.browserApproval.label}”.</strong> {currentRun.browserApproval.reason}</p>
           <div className="ai-approval-actions">
-            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Allow once</button>
-            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'always')}>Allow always in this chat</button>
-            <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Do it myself</button>
+            {currentRun.browserApproval.kind === 'control' ? (
+              <>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Turn on and continue</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Stop here</button>
+              </>
+            ) : (
+              <>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Allow once</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'always')}>Allow always until reload</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Do it myself</button>
+              </>
+            )}
           </div>
         </div>
       )}

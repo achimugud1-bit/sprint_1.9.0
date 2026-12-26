@@ -191,7 +191,7 @@ test('one chat drives the hosted browser; another chat keeps answering without b
   const gateA = deferred();
   mockGroq.chat = async (messages) => (hasText(messages, 'Open the pricing page') ? '{"mode":"action"}' : '{"mode":"answer"}');
   mockGroq.stream = async (messages) => {
-    if (hasText(messages, 'Open the pricing page')) { await gateA.promise; return { text: 'Done.', toolCalls: [], webSearchSkipped: false }; }
+    if (hasText(messages, 'Open the pricing page')) { await gateA.promise; return { text: 'DONE. Pricing page is open.', toolCalls: [], webSearchSkipped: false }; }
     return { text: 'Net income is what remains after costs.', toolCalls: [], webSearchSkipped: false };
   };
   const first = runner.startAiRun({ chatId: 'ca', chatTitle: 'Site', history: [a] });
@@ -226,16 +226,18 @@ test('Stop ends only that chat and keeps its partial reply as stopped', async ()
   await other;
 });
 
-test('a browser step that fails twice stops with a plain explanation and shows human step text', async () => {
+test('a browser step that fails twice changes approach instead of stopping, and the reply can finish with DONE', async () => {
   globalThis.browserSession = 'session-1';
   const user = userMsg('u1', 'Open David Achimugu');
   seedChats([['c1', 'Carrd', [user]]]);
   mockGroq.chat = async () => '{"mode":"action"}';
   let rounds = 0;
+  let sawNewApproach = false;
   const steps = [];
-  mockGroq.stream = async () => {
+  mockGroq.stream = async (messages) => {
     rounds++;
-    if (rounds > 4) return { text: 'should not reach', toolCalls: [], webSearchSkipped: false };
+    if (messages.some((m) => typeof m.content === 'string' && m.content.includes('Choose another way'))) sawNewApproach = true;
+    if (rounds === 4) return { text: 'DONE. I could not click it after trying other ways.', toolCalls: [], webSearchSkipped: false };
     return {
       text: '',
       toolCalls: [{ id: `t${rounds}`, type: 'function', function: { name: 'browser_click_text', arguments: '{"text":"David Achimugu"}' } }],
@@ -247,10 +249,14 @@ test('a browser step that fails twice stops with a plain explanation and shows h
     return { label: 'Click timed out (8s) — control is hidden or not clickable yet', ok: false, detail: 'Inspect the page again.' };
   };
   const outcome = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Carrd', history: [user] });
-  assert.equal(rounds, 2);
+  assert.equal(rounds, 4);
   assert.match(steps[0], /Clicking "David Achimugu"/);
+  assert.equal(sawNewApproach, true);
   assert.equal(outcome.status, 'done');
-  assert.match(savedMessages('c1').at(-1).text, /tried the same browser step twice/);
+  const last = savedMessages('c1').at(-1).text;
+  assert.match(last, /could not click it/);
+  assert.doesNotMatch(last, /^DONE/);
+  assert.doesNotMatch(last, /tried the same browser step twice/);
 });
 
 test('short browser follow-ups continue a task only with an open, trusted browser and recent browser context', () => {
