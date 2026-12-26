@@ -75,6 +75,11 @@ function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, 
     browserApprovalWaiters.set(chatId, finish);
     signal.addEventListener('abort', onAbort, { once: true });
     patch(chatId, { browserApproval: { label, reason, kind } });
+    // The question shows only in its own chat. If that chat is not on screen, say so, so the run is not left waiting unnoticed.
+    if (!isViewing(chatId)) {
+      const title = loadAiStore().chats.find((c) => c.id === chatId)?.title ?? 'a chat';
+      useStore.getState().toast(`Thiã needs your answer in “${title}”.`, undefined, { label: 'Open', run: () => openAiChat(chatId) });
+    }
   });
 }
 
@@ -308,7 +313,7 @@ async function execute(
     })) mode = 'action';
     // AI control is a Settings kill switch. A browser task pauses here with a one-tap choice instead of failing.
     if (browserEnabled && mode === 'action' && !retry && !loadAiPrefs().controlEnabled) {
-      const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off in Settings. Turn it on to let Thiã work in the browser.', 'control');
+      const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off. Turn it on so Thiã can work in the browser and make app changes.', 'control');
       if (answer === 'manual') {
         throw new ControlPaused('AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.');
       }

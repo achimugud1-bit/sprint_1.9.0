@@ -363,6 +363,27 @@ test('an approved click sends the label the person approved, so a moved control 
   globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
 });
 
+test('a question waiting in a chat you are not viewing is announced with an Open action', async () => {
+  globalThis.browserSession = 'session-1';
+  const user = userMsg('u1', 'Open the pricing page');
+  seedChats([['c1', 'Site', [user]]]);
+  toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: false });
+  mockGroq.chat = async () => '{"mode":"action"}';
+  mockGroq.stream = async () => ({ text: 'DONE', toolCalls: [], webSearchSkipped: false });
+  globalThis.toasts = [];
+  try {
+    const outcome = runner.startAiRun({ chatId: 'c1', chatTitle: 'Site', history: [user] });
+    await tick();
+    const told = toasts.find((t) => /needs your answer in “Site”/.test(t.text));
+    assert.ok(told, 'a toast names the chat');
+    assert.equal(told.action?.label, 'Open');
+    runner.answerBrowserApproval('c1', 'manual');
+    await outcome;
+  } finally {
+    toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
+  }
+});
+
 test('Stop pressed before the AI control question does not leave the run waiting', async () => {
   globalThis.browserSession = 'session-1';
   const user = userMsg('u1', 'Open the pricing page');
