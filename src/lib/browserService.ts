@@ -112,6 +112,11 @@ export function onBrowserPageChange(listener: (sessionId: string, page: BrowserP
 
 const RETRY_DELAY_MS = 2000;
 
+/** A waking or restarting service answers 502, 503, or 504 before it is ready. Only read-only requests retry on these. */
+export function shouldRetryStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
 async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean } = {}): Promise<{ userId: string; result: T }> {
   const base = browserServiceUrl();
   if (!base) throw new Error('The hosted browser service is not configured for this web app yet.');
@@ -129,16 +134,21 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
   });
   // Only read-only requests are retried, so a retry can never repeat a click or a form submit.
   // The service can take a while to wake after it has been idle; one retry covers that.
+  const unavailable = 'The hosted browser service did not respond. Try again in a moment.';
   let response: Response;
   try {
     response = await send();
+    if (options.retry && shouldRetryStatus(response.status)) {
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      response = await send();
+    }
   } catch {
-    if (!options.retry) throw new Error('The hosted browser service did not respond. Try again in a moment.');
+    if (!options.retry) throw new Error(unavailable);
     await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
     try {
       response = await send();
     } catch {
-      throw new Error('The hosted browser service did not respond. Try again in a moment.');
+      throw new Error(unavailable);
     }
   }
   const body = await response.json().catch(() => ({})) as T & { error?: string };

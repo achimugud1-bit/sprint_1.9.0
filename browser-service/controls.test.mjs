@@ -79,3 +79,13 @@ test('typing into a focused box stays on one line so Enter is never pressed', as
   assert.equal(hasLineBreak('first line\nsecond line'), true);
   assert.equal(hasLineBreak('carriage\rreturn'), true);
 });
+
+test('typing by index only goes into the box that was just clicked', async () => {
+  const { indexIsLastClick } = await import('./controls.mjs');
+  assert.equal(indexIsLastClick(null, 3, { label: 'Name' }), false);
+  assert.equal(indexIsLastClick({ index: 3, label: 'Name' }, 3, { label: 'Name' }), true);
+  assert.equal(indexIsLastClick({ index: 3, label: 'Name' }, 9, { label: 'Name' }), true);
+  assert.equal(indexIsLastClick({ index: 3, label: 'Name' }, 9, { label: 'Email' }), false);
+  assert.equal(indexIsLastClick({ index: null, label: 'Heading' }, 9, undefined), true);
+  assert.equal(indexIsLastClick({ index: 3, label: '' }, 9, { label: 'Name' }), false);
+});

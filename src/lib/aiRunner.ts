@@ -63,13 +63,15 @@ export function answerBrowserApproval(chatId: string, choice: BrowserChoice): vo
 
 function askBrowserApproval(chatId: string, signal: AbortSignal, label: string, reason: string, kind: 'action' | 'control' = 'action'): Promise<BrowserChoice> {
   return new Promise((resolve) => {
+    const onAbort = () => finish('manual');
     const finish = (choice: BrowserChoice) => {
       if (browserApprovalWaiters.get(chatId) === finish) browserApprovalWaiters.delete(chatId);
+      signal.removeEventListener('abort', onAbort);
       patch(chatId, { browserApproval: null });
       resolve(choice);
     };
     browserApprovalWaiters.set(chatId, finish);
-    signal.addEventListener('abort', () => finish('manual'), { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
     patch(chatId, { browserApproval: { label, reason, kind } });
   });
 }
@@ -311,13 +313,15 @@ async function execute(
     const browserActions = browserEnabled && canWrite;
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });
+    // Browser tasks get one web search, in the first round only. Research mode keeps its own search.
+    const browserSearch = browserActions && !turnPrefs.researchMode;
     const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
       ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
       ...READ_TOOLS,
       ...(browserEnabled ? BROWSER_READ_TOOLS : []),
       ...(canWrite ? [...APP_TOOLS, ...(browserActions ? BROWSER_ACTION_TOOLS : [])] : []),
       // One web search, offered only in the first round, so Thiã learns the site before it acts.
-      ...(browserActions && !turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
+      ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
     ]);
     const allowedCalls = new Set(tools.flatMap((tool) => (tool.function ? [tool.function.name] : [])));
     const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
@@ -341,7 +345,7 @@ async function execute(
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
       // Browser tasks think harder; the user accepts slower replies for a better result.
-      const roundTools = browserActions && round > 0 ? tools.filter((tool) => tool.type !== 'browser_search') : tools;
+      const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
       const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
         signal: ac.signal,
         tools: roundTools,

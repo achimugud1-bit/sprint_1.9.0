@@ -280,6 +280,12 @@ export function buildChatContext(history: readonly AiMsg[]): ChatMsg[] {
       }
       continue;
     }
+    if (m.role === 'assistant' && m.chips?.length) {
+      // Keep what already ran, so "continue" after a stopped or half-finished task knows where it left off.
+      const steps = m.chips.slice(-8).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})${c.detail ? `: ${c.detail.slice(0, 160)}` : ''}`).join('; ');
+      usable.push({ ...m, text: `${m.text}\n[Steps recorded in this reply: ${steps}]` });
+      continue;
+    }
     usable.push(m);
   }
   const recent = usable.slice(-MAX_CONTEXT_MESSAGES);

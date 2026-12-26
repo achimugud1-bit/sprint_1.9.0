@@ -364,20 +364,42 @@ export async function removeCursor(page) {
 export { collectControlsInPage };
 
 /**
- * Remember the element that has focus right after a click. Visual editors open a text box on click,
+ * Remember what a click focused, and which control it was. Visual editors open a text box on click,
  * and that box is the one Thiã may type into next.
  */
-export async function rememberClickFocus(page) {
-  await page.evaluate(() => { window.__sprintClickFocus = document.activeElement; }).catch(() => {});
+export async function rememberClickFocus(page, index = null, label = '') {
+  await page.evaluate(({ index, label }) => {
+    window.__sprintClickFocus = document.activeElement;
+    window.__sprintClickIndex = index;
+    window.__sprintClickLabel = label;
+  }, { index: Number.isInteger(index) ? index : null, label: String(label ?? '').slice(0, 200) }).catch(() => {});
 }
 
-/** True when the element that has focus now is the one the last click focused (or is inside it). */
+/** The last click's control, or null if nothing was clicked on this page. */
+export async function lastClickInfo(page) {
+  return page.evaluate(() => (window.__sprintClickFocus
+    ? { index: window.__sprintClickIndex ?? null, label: window.__sprintClickLabel ?? '' }
+    : null)).catch(() => null);
+}
+
+/**
+ * Typing by index is allowed into the focused box only when that index is the control that was clicked:
+ * the same index, the same label, or an index that is no longer on the page (overlay editors).
+ */
+export function indexIsLastClick(clicked, index, target) {
+  if (!clicked) return false;
+  if (!target) return true;
+  if (clicked.index !== null && clicked.index === index) return true;
+  return Boolean(clicked.label) && target.label === clicked.label;
+}
+
+/** True when the element that has focus now is the one the last click focused, or sits inside it. */
 export async function focusMatchesLastClick(page) {
   return page.evaluate(() => {
     const focus = document.activeElement;
     const clicked = window.__sprintClickFocus;
     if (!focus || focus === document.body || !clicked || clicked === document.body) return false;
-    return focus === clicked || clicked.contains(focus) || focus.contains(clicked);
+    return focus === clicked || clicked.contains(focus);
   }).catch(() => false);
 }
 

@@ -246,7 +246,7 @@ body::before {
   .c-chev { color: var(--muted); font-size: 18px; line-height: 1; flex: none; transition: transform .15s; }
   .c-chev.open { transform: rotate(90deg); }
   .c-collapse-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 2px; margin-bottom: 4px; background: none; border: 0; color: var(--cream); text-align: left; cursor: pointer; }
-  .c-collapse-head:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; border-radius: 6px; }
+  .c-collapse-head:focus-visible { outline: 2px solid var(--green-deep); outline-offset: 2px; border-radius: 6px; }
   .c-collapse-meta { margin-left: auto; }
 
   .c-bar { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 10px 0 8px; }
@@ -476,7 +476,7 @@ html.ai-route, html.ai-route body { overflow: hidden; overscroll-behavior: none;
   flex-shrink: 0;
   margin: 0 12px 8px;
   padding: 10px 12px;
-  border: 1px solid var(--clay);
+  border: 1px solid var(--green-deep);
   border-radius: 10px;
   background: var(--surface-2);
 }
