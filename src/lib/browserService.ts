@@ -107,11 +107,13 @@ export function onBrowserPageChange(listener: (sessionId: string, page: BrowserP
   return () => window.removeEventListener(PAGE_EVENT, receive);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<{ userId: string; result: T }> {
+const RETRY_DELAY_MS = 2000;
+
+async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean } = {}): Promise<{ userId: string; result: T }> {
   const base = browserServiceUrl();
   if (!base) throw new Error('The hosted browser service is not configured for this web app yet.');
   const credential = await getBrowserServiceCredential();
-  const response = await fetch(`${base}${path}`, {
+  const send = () => fetch(`${base}${path}`, {
     ...init,
     headers: {
       'content-type': 'application/json',
@@ -122,6 +124,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<{ userId: s
     },
     cache: 'no-store',
   });
+  // Only read-only requests are retried, so a retry can never repeat a click or a form submit.
+  // The service can take a while to wake after it has been idle; one retry covers that.
+  let response: Response;
+  try {
+    response = await send();
+  } catch {
+    if (!options.retry) throw new Error('The hosted browser service did not respond. Try again in a moment.');
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    try {
+      response = await send();
+    } catch {
+      throw new Error('The hosted browser service did not respond. Try again in a moment.');
+    }
+  }
   const body = await response.json().catch(() => ({})) as T & { error?: string };
   if (!response.ok) {
     const rawError = body.error || 'The hosted browser request failed.';
@@ -142,7 +158,7 @@ export async function activeBrowserSessionId(): Promise<string | null> {
 }
 
 export async function resumeBrowserSession(sessionId: string): Promise<BrowserSession> {
-  const { result } = await request<BrowserSession>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`);
+  const { result } = await request<BrowserSession>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, undefined, { retry: true });
   return result;
 }
 
@@ -151,8 +167,10 @@ class BrowserSessionGoneError extends Error {}
 
 export async function runBrowserAction(sessionId: string, action: BrowserAction): Promise<BrowserActionResult> {
   try {
+    const readOnly = action.action === 'inspect' || action.action === 'screenshot';
     const { result } = await request<BrowserActionResult>(
       `/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, { method: 'POST', body: JSON.stringify(action) },
+      { retry: readOnly },
     );
     return result;
   } catch (error) {

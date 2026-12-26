@@ -146,6 +146,7 @@ function describeStep(name: string, args: Record<string, unknown>): string {
   const text = typeof args.text === 'string' ? args.text.trim().slice(0, 60) : '';
   switch (name) {
     case 'browser_inspect': return 'Looking at the page';
+    case 'browser_find_controls': return 'Looking for matching buttons';
     case 'browser_navigate': {
       try { return `Opening ${new URL(String(args.url)).hostname}`; } catch { return 'Opening a page'; }
     }
