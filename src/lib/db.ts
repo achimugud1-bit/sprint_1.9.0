@@ -32,15 +32,15 @@ export interface KvRow { key: string; value: unknown }
 export interface EvidenceBlob { id: string; data: Blob; updatedAt?: number; objectId?: string }
 
 class SprintDB extends Dexie {
-  taskCompletion!: Table<TaskCompletionRow, string>;
-  touches!: Table<TouchRow, string>;
-  money!: Table<MoneyRow, string>;
-  rituals!: Table<RitualRow, number>;
-  evidence!: Table<EvidenceRow, string>;
-  guides!: Table<GuideRow, number>;
-  outbox!: Table<OutboxRow, number>;
-  kv!: Table<KvRow, string>;
-  blobs!: Table<EvidenceBlob, string>;
+  taskCompletiondeclare TaskCompletionRow, string>;
+  touchesdeclare TouchRow, string>;
+  moneydeclare MoneyRow, string>;
+  ritualsdeclare RitualRow, number>;
+  evidencedeclare EvidenceRow, string>;
+  guidesdeclare GuideRow, number>;
+  outboxdeclare OutboxRow, number>;
+  kvdeclare KvRow, string>;
+  blobsdeclare EvidenceBlob, string>;
 
   constructor() {
     super('sprint-command');
