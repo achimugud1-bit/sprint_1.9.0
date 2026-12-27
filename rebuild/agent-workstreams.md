@@ -1,5 +1,7 @@
 # Parallel Rebuild Workstreams
 
+> **Current delivery scope (owner clarification): website/PWA only. Native Android APK builds and physical-device/WebView checks are out of scope for this delivery. Keep existing Android project files intact; do not make them release gates.**
+
 ## Branches created from the protected baseline
 
 All three branches were created from the exact current Arena head:
@@ -30,7 +32,7 @@ Do not change:
 - shared root package/build/Capacitor configuration without first proposing the exact change for integration review;
 - the protected Arena branch.
 
-Implement against the shared browser API contract. Use a mock adapter for backend work not yet integrated. Preserve all current screens, routes, local-first behaviour, 84-day plan, PWA and Android functionality. Add explicit local-data migration and backup round-trip tests.
+Implement against the shared browser API contract. Use a mock adapter for backend work not yet integrated. Preserve all current screens, routes, local-first behaviour, 84-day plan and website/PWA functionality. Native Android packaging is retained but out of scope for this delivery. Add explicit local-data migration and backup round-trip tests.
 
 ## Arena — backend workstream
 
