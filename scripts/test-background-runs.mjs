@@ -31,15 +31,15 @@ Object.defineProperty(globalThis, 'localStorage', {
 
 // ── real aiTools with only the device-bound modules replaced ─────────────
 const toolMocks = {
-  '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
-  './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
-  './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  './browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+  '../../../../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
+  '../../../../lib/db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
+  '../../../../lib/fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
+  '../../../browser/client/browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; if (action.approvalToken && globalThis.browserApprovedResult) return globalThis.browserApprovedResult; return globalThis.browserResult; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/lib\/(?:db|fileQueue)|\/browser\/client\/browserService)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: toolMocks[path] }));
   },
 };
@@ -53,6 +53,7 @@ beforeEach(() => {
   globalThis.browserActions = [];
   globalThis.browserNeedsHuman = null;
   globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  globalThis.browserApprovedResult = null;
   toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
 });
 
@@ -101,8 +102,8 @@ test('browser actions stay off when AI control is disabled', async () => {
 
 // ── background runner, with model, tools, and persistence doubles ───────
 const runnerMocks = {
-  '../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
-  './groq': `export const GROQ_VISION_MODEL = 'vision';
+  '../../../../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
+  '../../providers/groq/groq': `export const GROQ_VISION_MODEL = 'vision';
     export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
     export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
     export const isGroqAuthError = () => false;
@@ -110,28 +111,28 @@ const runnerMocks = {
     export const toolsForGroq = (_messages, tools) => tools;
     export const groqChat = (...args) => globalThis.mockGroq.chat(...args);
     export const groqStream = (...args) => globalThis.mockGroq.stream(...args);`,
-  './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
+  '../../tools/model/aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
     export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
     export const APP_TOOLS = [];
     export const requiresApproval = () => false;
     export const prepareApproval = () => null;
     export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
-  './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
+  '../../orchestration/model/aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
-  './browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
+  '../../../browser/client/browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
     export const lastBrowserPageUrl = () => null;
     export const runActiveBrowserAction = async () => ({});`,
-  './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
-  './plans': 'export const addPlan = () => true; export const takePlan = () => null;',
-  './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
-  './artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
+  '../../../../lib/speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
+  '../../approvals/model/plans': 'export const addPlan = () => true; export const takePlan = () => null;',
+  '../../chat/api/aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
+  '../../chat/model/artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
 };
 const runnerPlugin = {
   name: 'runner-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync|artifacts)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/providers\/groq\/groq|\/tools\/model\/aiTools|\/orchestration\/model\/aiPrompt|\/browser\/client\/browserService|\/lib\/speech|\/approvals\/model\/plans|\/chat\/api\/aiSync|\/chat\/model\/artifacts|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
   },
 };
@@ -348,19 +349,42 @@ test('"Turn on and continue" turns AI control on and carries on with the task', 
   }
 });
 
-test('an approved click sends the label the person approved, so a moved control is not clicked', async () => {
-  globalThis.browserResult = { needsApproval: true, approvalLabel: 'Publish', reason: 'Thiã wants to use a control that may make a consequential change.' };
+test('an approved click sends the server-issued token and no client approval flags', async () => {
+  globalThis.browserResult = {
+    needsApproval: true, approvalLabel: 'Publish',
+    reason: 'Thiã wants to use a control that may make a consequential change.',
+    approvalToken: 'server-token-123',
+  };
+  globalThis.browserApprovedResult = {
+    page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null },
+  };
   const asked = [];
   const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
     controlEnabled: true,
     askBrowserApproval: async (label) => { asked.push(label); return 'once'; },
   });
   assert.deepEqual(asked, ['Publish']);
+  assert.equal(globalThis.browserActions.length, 2);
+  assert.equal(globalThis.browserActions[0].approvalToken, undefined);
   const sent = globalThis.browserActions.at(-1);
-  assert.equal(sent.approved, true);
-  assert.equal(sent.expectLabel, 'Publish');
+  assert.equal(sent.approvalToken, 'server-token-123');
+  assert.equal(sent.approved, undefined);
+  assert.equal(sent.expectLabel, undefined);
+  assert.equal(result.ok, true);
+});
+
+test('a missing server approval token fails closed without retrying the action', async () => {
+  globalThis.browserResult = {
+    needsApproval: true, approvalLabel: 'Publish',
+    reason: 'This action needs approval.',
+  };
+  const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
+    controlEnabled: true,
+    askBrowserApproval: async () => 'once',
+  });
   assert.equal(result.ok, false);
-  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  assert.match(result.detail, /did not issue an approval token/);
+  assert.equal(globalThis.browserActions.length, 1);
 });
 
 test('a question waiting in a chat you are not viewing is announced with an Open action', async () => {

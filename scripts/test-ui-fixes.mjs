@@ -35,15 +35,15 @@ const groqMod = await loadModule(`export { GroqError, extractGroqErrorDetails } 
 const renderMdMod = await loadModule(`export { default as RenderMd } from './src/components/RenderMd';`);
 
 const mocks = {
-  '../store/useStore': `export const useStore = {
+  '../../../../store/useStore': `export const useStore = {
     getState: () => globalThis.testApp,
     setState: (patch) => Object.assign(globalThis.testApp, patch(globalThis.testApp)),
   };`,
-  './db': `export const db = { guides: { put: async () => {} }, outbox: {}, transaction: async (...args) => args.pop()() };
+  '../../../../lib/db': `export const db = { guides: { put: async () => {} }, outbox: {}, transaction: async (...args) => args.pop()() };
     export const enqueue = async () => {};
     export const newId = () => 'new-id';`,
-  './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
-  './browserService': `export const runActiveBrowserAction = async (action) => {
+  '../../../../lib/fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
+  '../../../browser/client/browserService': `export const runActiveBrowserAction = async (action) => {
     globalThis.browserActions.push(action);
     if (globalThis.browserThrow) throw new Error(globalThis.browserThrow);
     return globalThis.browserResult;
@@ -52,7 +52,7 @@ const mocks = {
 const aiToolsMod = await loadModule(`export { executeTool } from './src/lib/aiTools'; export { saveAiPrefs, DEFAULT_AI_PREFS } from './src/lib/aiPrefs';`, [{
   name: 'mock-app',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/lib\/(?:db|fileQueue)|\/browser\/client\/browserService)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   },
 }]);

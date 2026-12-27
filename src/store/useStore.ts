@@ -1,26 +1,23 @@
 import { create } from 'zustand';
-import type { Table } from 'dexie';
-import { currentDayNumber, dayByN } from '../data/days';
-import {
-  db, enqueue, newId,
-  type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
-} from '../lib/db';
+import { currentDayNumber, dayByN } from '../data/plan/days';
+import { newId, type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow } from '../lib/db';
 import { feePctFor, netOf } from '../lib/fees';
-import { attachTaskIds, splitGuide } from '../lib/guideSplit';
-import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
-import { arrangeGuide, getGroqKey } from '../lib/groq';
-import { tasksForScenario } from '../lib/compute';
+import { attachTaskIds, splitGuide } from '../features/sprint/guide/model/guideSplit';
+import { composeRaw, upsertTaskSection } from '../features/sprint/guide/model/guideEdit';
+import { arrangeGuide, getGroqKey } from '../features/ai/providers/groq/groq';
+import { tasksForScenario } from '../features/sprint/day/model/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
+import { listTaskCompletions, setTaskCompletion } from '../features/sprint/day/api/taskCompletionRepository';
+import { listGuideRows, saveGuideRow, seedGuideRowIfMissing } from '../features/sprint/guide/api/guideRepository';
+import { DEFAULT_SETTINGS, type Settings } from '../entities/user/model/settings';
+import { loadSettings, persistSettings } from '../features/settings/api/settingsRepository';
+import { deleteEvidenceRow, listEvidenceRows } from '../features/evidence/api/evidenceRepository';
+import { deleteMoneyRow, insertMoneyRow, listMoneyRows, updateMoneyRow } from '../features/money/api/moneyRepository';
+import { deleteTouchRow, insertTouchRow, listTouchRows, updateTouchRow } from '../features/outreach/api/outreachRepository';
+import { listRitualRows, saveRitualRow } from '../features/ritual/api/ritualRepository';
 
-export interface Settings {
-  clearance: boolean;
-  clearanceDate: string | null;
-  scenario: 'A' | 'B' | 'C';
-  muted: boolean;
-  folderMap: Record<string, string>;
-  rootName: string;
-}
+export type { Settings } from '../entities/user/model/settings';
 
 export interface ToastAction { label: string; run: () => void }
 export interface Toast { id: number; text: string; undo?: () => void; action?: ToastAction }
@@ -70,42 +67,9 @@ interface State {
   dismissToast: (id: number) => void;
 }
 
-const DEFAULT_SETTINGS: Settings = {
-  clearance: false,
-  clearanceDate: null,
-  scenario: 'B',
-  muted: false,
-  folderMap: {},
-  rootName: 'sprint',
-};
+
 
 let toastSeq = 1;
-
-async function saveRow<T, K extends string | number>(table: Table<T, K>, name: string, id: K, row: T): Promise<void> {
-  await db.transaction('rw', table, db.outbox, async () => {
-    await table.put(row);
-    await enqueue(name, 'upsert', String(id), row);
-  });
-}
-
-async function removeRow<T>(table: Table<T, string>, name: string, id: string): Promise<void> {
-  await db.transaction('rw', table, db.outbox, async () => {
-    await table.delete(id);
-    await enqueue(name, 'delete', id, { id });
-  });
-}
-
-async function persistSettings(s: Settings, previous: Settings): Promise<void> {
-  await db.transaction('rw', db.kv, db.outbox, async () => {
-    await db.kv.put({ key: 'settings', value: s });
-    if (s.clearance !== previous.clearance || s.clearanceDate !== previous.clearanceDate ||
-      s.scenario !== previous.scenario || s.muted !== previous.muted) {
-      const updatedAt = Date.now();
-      await db.kv.put({ key: 'syncSettingsAt', value: updatedAt });
-      await enqueue('settings', 'upsert', 'me', { ...s, updatedAt });
-    }
-  });
-}
 
 export const useStore = create<State>((set, get) => ({
   hydrated: false,
@@ -148,7 +112,7 @@ export const useStore = create<State>((set, get) => ({
     }
     sections = attachTaskIds(sections, ids);
     const row: GuideRow = { dayN, title, raw, sections, updatedAt: Date.now() };
-    await saveRow(db.guides, 'guides', dayN, row);
+    await saveGuideRow(row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
     return sections.length;
   },
@@ -161,19 +125,19 @@ export const useStore = create<State>((set, get) => ({
     const title = old?.title ?? `DAY ${dayN}`;
     const sections = upsertTaskSection(old?.sections ?? [], taskId, `TASK ${index + 1} · ${tasks[index].title}`, body);
     const row: GuideRow = { dayN, title, raw: composeRaw(title, sections), sections, updatedAt: Date.now() };
-    await saveRow(db.guides, 'guides', dayN, row);
+    await saveGuideRow(row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   },
 
   hydrate: async () => {
-    const kvSettings = await db.kv.get('settings');
-    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
-    const completionRows = await db.taskCompletion.toArray();
+    const kvSettings = await loadSettings();
+    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...kvSettings } : DEFAULT_SETTINGS;
+    const completionRows = await listTaskCompletions();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
 
     // guides: load, then seed the Day 1 walkthrough on first run
-    let guideRows = await db.guides.toArray();
+    let guideRows = await listGuideRows();
     if (!guideRows.some((g) => g.dayN === 1)) {
       const tasks1 = tasksForScenario(dayByN(1), settings.scenario);
       const split = splitGuide(GUIDE_DAY1_RAW, tasks1.map((t) => t.title));
@@ -184,13 +148,7 @@ export const useStore = create<State>((set, get) => ({
         sections: attachTaskIds(split.sections, tasks1.map((t) => t.id)),
         updatedAt: 0, // bundled starter must never overwrite a guide edited on another device
       };
-      const starter = await db.transaction('rw', db.guides, db.outbox, async () => {
-        const latest = await db.guides.get(1);
-        if (latest) return latest;
-        await db.guides.put(row);
-        await enqueue('guides', 'upsert', '1', row);
-        return row;
-      });
+      const starter = await seedGuideRowIfMissing(row);
       guideRows = [...guideRows, starter];
     }
     const guides: Record<number, GuideRow> = {};
@@ -199,10 +157,10 @@ export const useStore = create<State>((set, get) => ({
     set({
       settings,
       completion,
-      touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
-      money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
-      rituals: await db.rituals.toArray(),
-      evidence: (await db.evidence.toArray()).sort((a, b) => b.createdAt - a.createdAt),
+      touches: (await listTouchRows()).sort((a, b) => b.date.localeCompare(a.date)),
+      money: (await listMoneyRows()).sort((a, b) => b.updatedAt - a.updatedAt),
+      rituals: await listRitualRows(),
+      evidence: (await listEvidenceRows()).sort((a, b) => b.createdAt - a.createdAt),
       guides,
       hydrated: true,
     });
@@ -218,34 +176,27 @@ export const useStore = create<State>((set, get) => ({
   },
 
   toggleTask: async (taskId, done) => {
-    const now = Date.now();
-    const row = { taskId, done, doneAt: done ? now : null, updatedAt: now };
-    await saveRow(db.taskCompletion, 'taskCompletion', taskId, row);
+    const row = await setTaskCompletion(taskId, done, Date.now());
     set((s) => ({ completion: { ...s.completion, [taskId]: { done: row.done, doneAt: row.doneAt } } }));
   },
 
   addTouch: async (t) => {
     if (!isIsoCalendarDate(t.date)) throw new Error('Choose a valid outreach date.');
-    const row: TouchRow = { ...t, updatedAt: Date.now() };
-    await saveRow(db.touches, 'touches', row.id, row);
+    const row = await insertTouchRow(t);
     set((s) => ({ touches: [row, ...s.touches] }));
   },
 
   updateTouch: async (id, patch) => {
-    const row = await db.transaction('rw', db.touches, db.outbox, async () => {
-      const current = await db.touches.get(id);
-      if (!current) throw new Error('This outreach entry is no longer available.');
+    const row = await updateTouchRow(id, (current) => {
       const merged = { ...current, ...patch, id, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
       if (!isIsoCalendarDate(merged.date)) throw new Error('Choose a valid outreach date.');
-      await db.touches.put(merged);
-      await enqueue('touches', 'upsert', id, merged);
       return merged;
     });
     set((s) => ({ touches: s.touches.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteTouch: async (id) => {
-    await removeRow(db.touches, 'touches', id);
+    await deleteTouchRow(id);
     set((s) => ({ touches: s.touches.filter((x) => x.id !== id) }));
   },
 
@@ -254,53 +205,37 @@ export const useStore = create<State>((set, get) => ({
     if (dateError) throw new Error(dateError);
     const feePct = m.feePct ?? feePctFor(m.platform);
     const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() };
-    await saveRow(db.money, 'money', row.id, row);
+    await insertMoneyRow(row);
     set((s) => ({ money: [row, ...s.money] }));
   },
 
   updateMoney: async (id, patch) => {
-    const row = await db.transaction('rw', db.money, db.outbox, async () => {
-      const current = await db.money.get(id);
-      if (!current) throw new Error('This money entry is no longer available.');
+    const row = await updateMoneyRow(id, (current) => {
       const merged = { ...current, ...patch, id };
       const dateError = moneyDateError(merged);
       if (dateError) throw new Error(dateError);
       const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : current.feePct);
-      const row: MoneyRow = {
+      return {
         ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       };
-      await db.money.put(row);
-      await enqueue('money', 'upsert', id, row);
-      return row;
     });
     set((s) => ({ money: s.money.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteMoney: async (id) => {
-    await removeRow(db.money, 'money', id);
+    await deleteMoneyRow(id);
     set((s) => ({ money: s.money.filter((x) => x.id !== id) }));
   },
 
   saveRitual: async (r, expectedUpdatedAt) => {
-    const row = await db.transaction('rw', db.rituals, db.outbox, async () => {
-      const current = await db.rituals.get(r.week);
-      if (expectedUpdatedAt !== undefined && (current?.updatedAt ?? null) !== expectedUpdatedAt) return null;
-      const updated = { ...r, updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1) };
-      await db.rituals.put(updated);
-      await enqueue('rituals', 'upsert', String(updated.week), updated);
-      return updated;
-    });
+    const row = await saveRitualRow(r, expectedUpdatedAt);
     if (!row) return false;
     set((s) => ({ rituals: [...s.rituals.filter((x) => x.week !== row.week), row] }));
     return true;
   },
 
   removeEvidence: async (id) => {
-    await db.transaction('rw', db.evidence, db.blobs, db.outbox, async () => {
-      await db.evidence.delete(id);
-      await db.blobs.delete(id);
-      await enqueue('evidence', 'delete', id, { id });
-    });
+    await deleteEvidenceRow(id);
     set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
   },
 
