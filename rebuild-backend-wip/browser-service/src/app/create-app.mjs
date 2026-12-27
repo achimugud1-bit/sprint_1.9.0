@@ -6,6 +6,9 @@ import { ApiError, errorBody, toApiError } from '../http/errors.mjs';
 import { readJsonBody, sendJson } from '../http/respond.mjs';
 import { createRouter } from '../http/router.mjs';
 import { createLogger } from '../observability/redact.mjs';
+import { createSupabaseRegistry } from '../registry/supabase-registry.mjs';
+import { createHyperbrowserClient } from '../provider/hyperbrowser/client.mjs';
+import { createSessionService } from '../sessions/service.mjs';
 import { resolveRequestId } from '../observability/request-id.mjs';
 import { BROWSER_ROUTES } from './routes.mjs';
 
@@ -13,19 +16,40 @@ const NOT_CONFIGURED_HANDLER = async () => {
   throw new ApiError('SERVICE_UNAVAILABLE', 'This browser operation is not available yet.');
 };
 
+/** Placeholder browser port until the Playwright/CDP adapter is wired in. Never pretends to succeed. */
+export const unavailableBrowser = {
+  async connect() { throw new ApiError('SERVICE_UNAVAILABLE', 'Browser control is not available in this build yet.'); },
+  async inspect() { throw new ApiError('SERVICE_UNAVAILABLE', 'Browser control is not available in this build yet.'); },
+  async close() {},
+};
+
+/** Route handlers backed by the session service. Other routes keep the stable 503 until implemented. */
+export function createSessionHandlers(sessionService) {
+  return {
+    createSession: ({ identity }) => sessionService.start(identity),
+    getSession: ({ identity, params }) => sessionService.get(identity, params.sessionId),
+    stopSession: ({ identity, params }) => sessionService.stop(identity, params.sessionId),
+  };
+}
+
 /**
  * Builds the HTTP server. `handlers` maps route names to async (ctx) => { status?, body, headers? }.
  * Routes without a handler return a stable 503 until implemented.
  */
 export function createBrowserService({
   config,
-  handlers = {},
+  handlers: extraHandlers = {},
   fetchImpl = fetch,
   logger = createLogger(),
+  registry = createSupabaseRegistry({ fetchImpl }),
+  provider = createHyperbrowserClient({ apiKey: config?.hyperbrowserApiKey, fetchImpl, timeoutMs: config?.timeouts.providerMs }),
+  browser = unavailableBrowser,
 } = {}) {
   if (!config) throw new Error('createBrowserService requires a config');
   const authenticate = createAuthenticator({ config, fetchImpl });
   const router = createRouter(BROWSER_ROUTES);
+  const sessionService = createSessionService({ registry, provider, browser, logger });
+  const handlers = { ...createSessionHandlers(sessionService), ...extraHandlers };
 
   return createServer(async (req, res) => {
     const started = Date.now();
