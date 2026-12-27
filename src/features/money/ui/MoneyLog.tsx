@@ -5,7 +5,7 @@ import { newId, type MoneyRow } from '../../../lib/db';
 import { feePctFor, sumReceivedNet } from '../../../lib/fees';
 import { isIsoCalendarDate, moneyDateError } from '../../../lib/recordDates';
 import { toCsv, downloadText } from '../../../lib/csv';
-import { PLATFORMS, TARGET_STRETCH, TARGET_SUCCESS } from '../../../data/planConstants';
+import { PLATFORMS, TARGET_STRETCH, TARGET_SUCCESS } from '../../../data/plan/planConstants';
 import Drawer from '../../../components/Drawer';
 import CollapsibleSection from '../../../components/CollapsibleSection';
 
