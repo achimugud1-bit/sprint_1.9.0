@@ -31,7 +31,13 @@ globalThis.fetch = async (_url, init) => {
   return Response.json({ page });
 };
 
-storage.set('sc.browser.session:user-1', 'session-1');
+storage.set(api.browserSessionStorageKey('https://project.example.test', 'user-1'), 'session-1');
+
+test('browser session storage keys do not collide across Supabase projects or users', () => {
+  const first = api.browserSessionStorageKey('https://project.example.test', 'user-1');
+  assert.notEqual(first, api.browserSessionStorageKey('https://other.example.test', 'user-1'));
+  assert.notEqual(first, api.browserSessionStorageKey('https://project.example.test', 'user-2'));
+});
 
 test('AI browser clicks wait for a persistent user-approved origin; navigation remains available', async () => {
   const blocked = await api.runActiveBrowserAction({ action: 'click', index: 0 });
