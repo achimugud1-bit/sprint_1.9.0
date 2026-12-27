@@ -6,7 +6,7 @@ import { followupsDue, invoicesDue, localIso, tasksForScenario } from '../model/
 import { sumReceivedNet } from '../../../../lib/fees';
 import WeekStrip from '../../../../components/WeekStrip';
 import TaskRow from '../../../../components/TaskRow';
-import CollapsibleSection from '../../../../components/CollapsibleSection';
+import CollapsibleSection from '../../../../shared/components/CollapsibleSection';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
