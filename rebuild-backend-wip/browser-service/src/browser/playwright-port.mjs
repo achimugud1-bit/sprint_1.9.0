@@ -39,7 +39,7 @@ export function createPlaywrightPort({ loader = () => import('playwright-core'),
       }
       const context = browser.contexts()[0] ?? await browser.newContext();
       const page = context.pages()[0] ?? await context.newPage();
-      return { sessionId, browser, page, elements: [] };
+      return { sessionId, browser, context, page, elements: [] };
     },
 
     async inspect(handle) {
@@ -56,6 +56,24 @@ export function createPlaywrightPort({ loader = () => import('playwright-core'),
 
     async close(handle) {
       await handle.browser.close().catch(() => {});
+    },
+
+    async fileInputCount(handle) {
+      return handle.page.locator('input[type="file"]').count();
+    },
+
+    /** Attaches a provider-side file to the Nth file input, through CDP (the same method as today). */
+    async attachFile(handle, inputIndex, remotePath) {
+      const cdp = await handle.context.newCDPSession(handle.page);
+      try {
+        const { root } = await cdp.send('DOM.getDocument');
+        const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'input[type="file"]' });
+        const nodeId = nodeIds[inputIndex];
+        if (!nodeId) throw new ApiError('SESSION_STATE_CONFLICT', 'The file input changed before the upload could be attached.');
+        await cdp.send('DOM.setFileInputFiles', { files: [remotePath], nodeId });
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
     },
 
     /** Describes the element at a point, or null when there is none. */

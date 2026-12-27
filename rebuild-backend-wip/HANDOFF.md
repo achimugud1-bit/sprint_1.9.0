@@ -1,10 +1,12 @@
-# Backend rebuild holding folder (WIP, NOT COMMITTED)
+# Backend rebuild holding folder
 
-Purpose: keep the browser-service v2 backend work safe in the workspace until it can be moved to the approved branch.
+Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-9-0`.
+Nothing here is deployed. The Render service still runs the legacy `browser-service/`.
 
-- Status: scaffold only. No implementation yet.
-- Not committed, not pushed, no branch created or switched.
-- Spec copied from `rebuild/v2-backend-arena` @ 0caaac11d142395301bd9b88b76b341de28ca225 into `spec/`.
-- Intended final location: `browser-service/` on the branch approved by the owner.
-  Folder layout here mirrors the target structure in REBUILD_BLUEPRINT.md section 3.
-- Before moving: confirm branch, then copy `browser-service/` contents into place and review diffs.
+- Spec copies: `spec/` (blueprint, decisions, workstreams, browser API contract).
+- Implementation: `browser-service/` (see its README for run, test, config, routes, and limitations).
+- Database tests: `browser-service/test/db/`, run separately against a local Postgres.
+- Contracts: `browser-service/contracts/` (OpenAPI JSON and error codes).
+
+Status: the service API surface is implemented and tested against fakes and local Postgres.
+Still open: real provider/browser verification, root `npm test` wiring (root `package.json` change), and owner review before any move out of this folder.

@@ -1,0 +1,168 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Sprint Command Browser API",
+    "version": "SC-BROWSER-API-1",
+    "description": "Shared contract (rebuild/contracts/browser-api.md). JSON form so no YAML parser is needed. Error bodies keep the legacy string `error` and add code, retryable and requestId."
+  },
+  "components": {
+    "securitySchemes": {
+      "supabaseUser": { "type": "http", "scheme": "bearer", "description": "Supabase access token of the signed-in user" }
+    },
+    "parameters": {
+      "projectHeader": { "name": "x-supabase-project", "in": "header", "required": true, "schema": { "type": "string" } },
+      "anonKeyHeader": { "name": "x-supabase-anon-key", "in": "header", "required": true, "schema": { "type": "string" } },
+      "sessionId": { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } },
+      "downloadId": { "name": "downloadId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } }
+    },
+    "responses": {
+      "Error": {
+        "description": "Error",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error", "code", "retryable", "requestId"],
+        "properties": {
+          "error": { "type": "string" },
+          "code": { "type": "string" },
+          "retryable": { "type": "boolean" },
+          "requestId": { "type": "string" }
+        }
+      },
+      "BrowserControl": {
+        "type": "object",
+        "required": ["index", "tag", "type", "label", "role", "disabled", "href", "formId"],
+        "properties": {
+          "index": { "type": "integer" }, "tag": { "type": "string" }, "type": { "type": "string" },
+          "label": { "type": "string" }, "role": { "type": "string" }, "disabled": { "type": "boolean" },
+          "href": { "type": "string" }, "formId": { "type": "boolean" }
+        }
+      },
+      "BrowserPageState": {
+        "type": "object",
+        "required": ["url", "title", "text", "elements"],
+        "properties": {
+          "url": { "type": "string" }, "title": { "type": "string" }, "text": { "type": "string" },
+          "elements": { "type": "array", "items": { "$ref": "#/components/schemas/BrowserControl" } },
+          "activeDialog": { "type": ["string", "null"] }, "moreControls": { "type": "integer" }
+        }
+      },
+      "BrowserSession": {
+        "type": "object",
+        "required": ["sessionId", "liveViewUrl", "page"],
+        "properties": {
+          "sessionId": { "type": "string" }, "liveViewUrl": { "type": "string" },
+          "page": { "$ref": "#/components/schemas/BrowserPageState" }
+        }
+      },
+      "BrowserActionResult": {
+        "type": "object",
+        "properties": {
+          "page": { "$ref": "#/components/schemas/BrowserPageState" },
+          "needsHuman": { "type": "boolean" }, "needsApproval": { "type": "boolean" },
+          "approvalLabel": { "type": "string" }, "reason": { "type": "string" },
+          "approvalToken": { "type": "string", "description": "Short-lived, single-use, bound to user/session/action/target" },
+          "screenshot": { "type": "object", "properties": { "mime": { "type": "string" }, "base64": { "type": "string" }, "width": { "type": "integer" }, "height": { "type": "integer" } } }
+        }
+      },
+      "BrowserDownload": {
+        "type": "object",
+        "required": ["id", "filename", "mimeType", "size", "tooLarge"],
+        "properties": {
+          "id": { "type": "string" }, "filename": { "type": "string" }, "mimeType": { "type": "string" },
+          "size": { "type": "integer" }, "tooLarge": { "type": "boolean" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": { "summary": "Liveness (Render health check)", "responses": { "200": { "description": "OK" } } }
+    },
+    "/health/ready": {
+      "get": { "summary": "Readiness: 200 only when configuration is complete", "responses": { "200": { "description": "Ready" }, "503": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/api/browser/sessions": {
+      "post": {
+        "summary": "Start or return the caller's active session",
+        "security": [{ "supabaseUser": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/projectHeader" }, { "$ref": "#/components/parameters/anonKeyHeader" }],
+        "responses": {
+          "201": { "description": "Session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BrowserSession" } } } },
+          "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" }, "502": { "$ref": "#/components/responses/Error" }, "504": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/browser/sessions/{sessionId}": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }],
+      "get": {
+        "summary": "Resume the session and inspect the page",
+        "security": [{ "supabaseUser": [] }],
+        "responses": {
+          "200": { "description": "Session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BrowserSession" } } } },
+          "404": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "Stop only the caller's session (idempotent)",
+        "security": [{ "supabaseUser": [] }],
+        "responses": {
+          "200": { "description": "Stopped", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "warning": { "type": "string" }, "alreadyStopped": { "type": "boolean" } } } } } },
+          "404": { "$ref": "#/components/responses/Error" }, "502": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/browser/sessions/{sessionId}/action": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }],
+      "post": {
+        "summary": "Perform one browser action (server-side approval gate)",
+        "security": [{ "supabaseUser": [] }],
+        "responses": {
+          "200": { "description": "Result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BrowserActionResult" } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }, "422": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/browser/sessions/{sessionId}/upload": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }],
+      "post": {
+        "summary": "Upload a workspace file into a page file input",
+        "security": [{ "supabaseUser": [] }],
+        "responses": {
+          "200": { "description": "Page after attach", "content": { "application/json": { "schema": { "type": "object", "required": ["page"], "properties": { "page": { "$ref": "#/components/schemas/BrowserPageState" }, "fileName": { "type": "string" } } } } } },
+          "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" }, "502": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/browser/sessions/{sessionId}/downloads": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }],
+      "get": {
+        "summary": "List downloads (existing shape)",
+        "security": [{ "supabaseUser": [] }],
+        "responses": { "200": { "description": "Downloads", "content": { "application/json": { "schema": { "type": "object", "required": ["downloads"], "properties": { "status": { "type": "string" }, "downloads": { "type": "array", "items": { "$ref": "#/components/schemas/BrowserDownload" } } } } } } } }
+      }
+    },
+    "/api/browser/sessions/{sessionId}/downloads/{downloadId}": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }, { "$ref": "#/components/parameters/downloadId" }],
+      "get": {
+        "summary": "Legacy JSON/base64 download (kept during transition)",
+        "security": [{ "supabaseUser": [] }],
+        "responses": { "200": { "description": "JSON with base64", "content": { "application/json": { "schema": { "type": "object", "required": ["filename", "mimeType", "base64"] } } } }, "409": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/api/browser/sessions/{sessionId}/downloads/{downloadId}/content": {
+      "parameters": [{ "$ref": "#/components/parameters/sessionId" }, { "$ref": "#/components/parameters/downloadId" }],
+      "get": {
+        "summary": "Raw archive bytes (additive streaming-compatible route)",
+        "security": [{ "supabaseUser": [] }],
+        "responses": { "200": { "description": "Archive", "content": { "application/zip": { "schema": { "type": "string", "format": "binary" } } } }, "409": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+      }
+    }
+  }
+}

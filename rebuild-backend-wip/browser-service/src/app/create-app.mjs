@@ -12,6 +12,7 @@ import { createSessionService } from '../sessions/service.mjs';
 import { createPlaywrightPort } from '../browser/playwright-port.mjs';
 import { runAction } from '../browser/actions.mjs';
 import { createApprovalStore } from '../policy/approval-tokens.mjs';
+import { createTransferService } from '../transfers/service.mjs';
 import { resolveRequestId } from '../observability/request-id.mjs';
 import { BROWSER_ROUTES } from './routes.mjs';
 
@@ -20,8 +21,12 @@ const NOT_CONFIGURED_HANDLER = async () => {
 };
 
 /** Route handlers backed by the session service. Other routes keep the stable 503 until implemented. */
-export function createSessionHandlers(sessionService, { port, store }) {
+export function createSessionHandlers(sessionService, { port, store, transfers }) {
   return {
+    uploadFile: ({ identity, params, body }) => transfers.upload(identity, params.sessionId, body),
+    listDownloads: ({ identity, params }) => transfers.listDownloads(identity, params.sessionId),
+    getDownload: ({ identity, params }) => transfers.getDownload(identity, params.sessionId, params.downloadId),
+    getDownloadContent: ({ identity, params }) => transfers.getDownloadContent(identity, params.sessionId, params.downloadId),
     createSession: ({ identity }) => sessionService.start(identity),
     getSession: ({ identity, params }) => sessionService.get(identity, params.sessionId),
     stopSession: ({ identity, params }) => sessionService.stop(identity, params.sessionId),
@@ -51,7 +56,8 @@ export function createBrowserService({
   const authenticate = createAuthenticator({ config, fetchImpl });
   const router = createRouter(BROWSER_ROUTES);
   const sessionService = createSessionService({ registry, provider, browser, logger });
-  const handlers = { ...createSessionHandlers(sessionService, { port: browser, store: approvalStore }), ...extraHandlers };
+  const transfers = createTransferService({ provider, browser, sessions: sessionService, limits: config.limits, fetchImpl });
+  const handlers = { ...createSessionHandlers(sessionService, { port: browser, store: approvalStore, transfers }), ...extraHandlers };
 
   return createServer(async (req, res) => {
     const started = Date.now();

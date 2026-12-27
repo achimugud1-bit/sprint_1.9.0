@@ -75,7 +75,7 @@ export function loadConfig(env = process.env) {
     limits: Object.freeze({
       maxUploadBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BYTES, 25 * 1024 * 1024, 'BROWSER_MAX_UPLOAD_BYTES', problems),
       maxDownloadBytes: parsePositiveInt(env.BROWSER_MAX_DOWNLOAD_BYTES, 25 * 1024 * 1024, 'BROWSER_MAX_DOWNLOAD_BYTES', problems),
-      maxUploadBodyBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BODY_BYTES, 40 * 1024 * 1024, 'BROWSER_MAX_UPLOAD_BODY_BYTES', problems),
+      maxUploadBodyBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BODY_BYTES, Math.ceil(25 * 1024 * 1024 * 4 / 3) + 32_000, 'BROWSER_MAX_UPLOAD_BODY_BYTES', problems),
       maxActionBodyBytes: 16_000,
     }),
     timeouts: Object.freeze({

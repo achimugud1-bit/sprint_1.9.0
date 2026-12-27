@@ -51,6 +51,15 @@ export function createFakeProvider({ failStop = false, failCreate = false, incom
       return incomplete ? { id, wsEndpoint: null, liveUrl: null } : { id, wsEndpoint: `wss://fake/${id}`, liveUrl: `https://live/${id}` };
     },
     async getLiveUrl(id) { api.calls.push(['live', id]); return `https://live/${id}`; },
+    downloads: { status: 'pending', downloadsUrl: null },
+    uploadResult: { filePath: '/tmp/uploads/x' },
+    uploadFail: false,
+    async downloadsStatus(id) { api.calls.push(['downloads', id]); return { ...api.downloads }; },
+    async uploadFile(id, file) {
+      api.calls.push(['upload', id, file.name]);
+      if (api.uploadFail) throw new ApiError('UPSTREAM_UNAVAILABLE', 'upload failed');
+      return api.uploadResult.filePath;
+    },
     async stopSession(id) {
       api.calls.push(['stop', id]);
       if (api.failStop) return false;
@@ -75,13 +84,15 @@ export function createFakeBrowser({ failInspect = false } = {}) {
 }
 
 /** Fake page port for action tests: records every operation, with scripted elements and targets. */
-export function createActionPort({ elements = [], at = null, focused = null, textTarget = null } = {}) {
+export function createActionPort({ elements = [], at = null, focused = null, textTarget = null, fileInputs = 0 } = {}) {
   const ops = [];
   let inspections = 0;
   return {
     ops,
     async connect({ sessionId }) { return { sessionId, elements: [] }; },
     async close() {},
+    async fileInputCount() { return fileInputs; },
+    async attachFile(handle, index, path) { ops.push(['attachFile', index, path]); },
     async inspect(handle) {
       inspections += 1;
       handle.elements = elements;

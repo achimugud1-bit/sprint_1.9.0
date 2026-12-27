@@ -7,4 +7,5 @@ export const BROWSER_ROUTES = [
   { name: 'uploadFile', method: 'POST', pattern: '/api/browser/sessions/:sessionId/upload', auth: true, bodyLimit: 'upload' },
   { name: 'listDownloads', method: 'GET', pattern: '/api/browser/sessions/:sessionId/downloads', auth: true },
   { name: 'getDownload', method: 'GET', pattern: '/api/browser/sessions/:sessionId/downloads/:downloadId', auth: true },
+  { name: 'getDownloadContent', method: 'GET', pattern: '/api/browser/sessions/:sessionId/downloads/:downloadId/content', auth: true },
 ];

@@ -31,7 +31,8 @@ export function createHyperbrowserClient({ apiKey, fetchImpl = fetch, timeoutMs 
     try {
       response = await fetchImpl(`${baseUrl}${path}`, {
         method,
-        headers: { 'x-api-key': apiKey, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        // Only string bodies are JSON. FormData sets its own multipart content-type.
+        headers: { 'x-api-key': apiKey, ...(typeof body === 'string' ? { 'content-type': 'application/json' } : {}) },
         body,
         signal: AbortSignal.timeout(timeout),
       });
@@ -97,6 +98,28 @@ export function createHyperbrowserClient({ apiKey, fetchImpl = fetch, timeoutMs 
         throw new ApiError('SESSION_STATE_CONFLICT', 'The browser session is no longer active. Stop it and start a new one.');
       }
       return live.liveUrl;
+    },
+
+    /** Download archive status: { status, downloadsUrl? }. Read-only. */
+    async downloadsStatus(sessionId) {
+      const response = await call(`/api/session/${encodeURIComponent(sessionId)}/downloads-url`, { timeout: 12_000 });
+      if (!response.ok) throw new ApiError('UPSTREAM_UNAVAILABLE', 'Could not check files downloaded in this browser session.');
+      return json(response, 'Could not check files downloaded in this browser session.');
+    },
+
+    /**
+     * Uploads one file to the provider. Non-idempotent: never retried.
+     * Returns the provider's remote path when it reports one.
+     */
+    async uploadFile(sessionId, { name, mimeType, bytes }) {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type: mimeType }), name);
+      const response = await call(`/api/session/${encodeURIComponent(sessionId)}/uploads`, { method: 'POST', body: form, timeout: 60_000 });
+      if (!response.ok) {
+        throw new ApiError('UPSTREAM_UNAVAILABLE', 'The file could not be transferred to the hosted browser. Check Hyperbrowser upload limits and try again.');
+      }
+      const uploaded = await response.json().catch(() => ({}));
+      return typeof uploaded.filePath === 'string' && uploaded.filePath.length <= 300 ? uploaded.filePath : null;
     },
 
     /** Returns true only when the provider confirms the stop. */

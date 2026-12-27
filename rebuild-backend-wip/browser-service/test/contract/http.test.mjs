@@ -187,11 +187,13 @@ test('unknown paths are 404 NOT_FOUND and wrong methods are 405', async () => {
 });
 
 test('a route without a handler is a stable 503, not a fake success', async () => {
-  const r = await call(svc.port, { method: 'GET', path: '/api/browser/sessions/s1/downloads', headers: authHeaders() });
+  const s = await start({ handlers: { listDownloads: undefined } });
+  const r = await call(s.port, { method: 'GET', path: '/api/browser/sessions/s1/downloads', headers: authHeaders() });
   assert.equal(r.status, 503);
   assert.equal(r.body.code, 'SERVICE_UNAVAILABLE');
   assert.equal(r.body.retryable, true);
   assert.equal(typeof r.body.error, 'string');
+  await new Promise((resolve) => s.server.close(resolve));
 });
 
 test('invalid JSON is 400 INVALID_REQUEST and an oversized body is 413 TRANSFER_TOO_LARGE', async () => {
