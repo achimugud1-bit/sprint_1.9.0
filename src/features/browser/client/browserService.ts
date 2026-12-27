@@ -41,7 +41,7 @@ async function readDownloadBody(response: Response, signal: AbortSignal): Promis
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim() || 'application/octet-stream';
   const reader = response.body?.getReader();
   if (!reader) return new Blob([], { type: contentType });
-  const chunks: Uint8Array[] = [];
+  const chunks: ArrayBuffer[] = [];
   let total = 0;
   try {
     while (true) {
@@ -53,7 +53,8 @@ async function readDownloadBody(response: Response, signal: AbortSignal): Promis
         await reader.cancel();
         throw new Error('That browser download exceeds the 25 MB workspace limit.');
       }
-      chunks.push(value);
+      // Copy into an ordinary ArrayBuffer so BlobPart stays compatible with SharedArrayBuffer-aware TS libs.
+      chunks.push(new Uint8Array(value).buffer as ArrayBuffer);
     }
   } catch (error) {
     try { await reader.cancel(); } catch { /* response is already closed */ }
