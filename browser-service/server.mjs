@@ -79,13 +79,21 @@ async function startHyperbrowserSession(profileId) {
 }
 
 /** Stop only this authenticated user's recorded sessions left by a service restart. */
-async function stopOwnedOrphanSessions(identity) {
+async function stopOwnedOrphanSessions(identity, stoppedStore = locallyStoppedSessions) {
   const records = await listOwnedActiveSessions(identity);
   return cleanupOwnedRecords({
     records,
     isLocallyTracked: (record) => sessions.get(record.session_id)?.userId === identity.userId,
     stopRecord: async (record) => {
       const id = record.session_id;
+      const markerKey = `${identity.userId}:${id}`;
+      // The provider stop was already confirmed earlier by this instance. Reconcile the
+      // registry row only; never send a second provider stop for it.
+      if (stoppedStore.has(markerKey)) {
+        await updateSessionStatus(identity, id, 'stopped');
+        stoppedStore.delete(markerKey);
+        return true;
+      }
       const result = await stopProviderSession({
         identity, sessionId: id, updateStatus: updateSessionStatus,
         stopProvider: async () => {
@@ -252,7 +260,7 @@ async function stopNewlyCreatedSession(identity, sessionId) {
   return false;
 }
 
-async function createSessionInternal(identity) {
+async function createSessionInternal(identity, stoppedStore = locallyStoppedSessions) {
   const { userId } = identity;
   const running = [...sessions.values()].find((state) => state.userId === userId);
   if (running) {
@@ -280,7 +288,7 @@ async function createSessionInternal(identity) {
 
   // Retry cleanup for this user's durable orphan records on each start attempt.
   // Cleanup is best-effort and never blocks creation indefinitely.
-  await stopOwnedOrphanSessions(identity).catch(() => {});
+  await stopOwnedOrphanSessions(identity, stoppedStore).catch(() => {});
   const created = await startHyperbrowserSession(profileId);
   if (!created.ok) throw new Error('Could not start the hosted browser. Check Hyperbrowser service setup and usage limits.');
 
@@ -358,7 +366,7 @@ async function createSessionInternal(identity) {
   }
 }
 
-async function endSession(id, state = sessions.get(id), sessionStore = sessions) {
+async function endSession(id, state = sessions.get(id), sessionStore = sessions, stoppedStore = locallyStoppedSessions) {
   if (!state) return;
 
   sessionStore.delete(id);
@@ -378,11 +386,12 @@ async function endSession(id, state = sessions.get(id), sessionStore = sessions)
   if (!result.stopped) {
     throw new Error('The browser could not confirm that the session stopped. It may still be running and has been marked for cleanup; retry the stop.');
   }
+  stoppedStore.set(`${state.userId}:${id}`, true);
   return result;
 }
 
-async function createSession(identity) {
-  return runUserStart(identity.userId, () => createSessionInternal(identity));
+async function createSession(identity, stoppedStore = locallyStoppedSessions) {
+  return runUserStart(identity.userId, () => createSessionInternal(identity, stoppedStore));
 }
 
 async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedStore = locallyStoppedSessions) {
@@ -405,7 +414,7 @@ async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedSt
 
   let stopped;
   if (state?.userId === identity.userId) {
-    const result = await endSession(id, state, sessionStore);
+    const result = await endSession(id, state, sessionStore, stoppedStore);
     stopped = result.stopped;
   } else {
     const result = await stopProviderSession({
@@ -423,9 +432,9 @@ async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedSt
     }
   }
 
-  if (stopped && (registryUnavailable || !state)) stoppedStore.set(stoppedKey, true);
+  if (stopped) stoppedStore.set(stoppedKey, true);
   return registryUnavailable
-    ? { ok: true, warning: 'The provider confirmed the stop using this service instance’s ownership record while the registry was unavailable. Its registry row will be reconciled before another stop attempt.' }
+    ? { ok: true, warning: 'The provider confirmed the stop while the registry was unavailable. The session record will be marked stopped when the registry is available again.' }
     : { ok: true };
 }
 
@@ -620,7 +629,7 @@ export function createBrowserService({ sessionStore = sessions, stoppedStore = l
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'POST' && url.pathname === '/api/browser/sessions') {
         const identity = await authenticate(req);
-        const session = await createSession(identity);
+        const session = await createSession(identity, stoppedStore);
         return send(res, 201, session, corsOrigin);
       }
       const uploadMatch = url.pathname.match(/^\/api\/browser\/sessions\/([a-zA-Z0-9_-]+)\/upload$/);
