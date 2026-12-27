@@ -24,7 +24,7 @@ const { outputFiles } = await build({
     export { default as Coach } from './src/screens/Coach';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', jsx: 'automatic', write: false,
   plugins: [{ name: 'mock-ui-boundaries', setup(builder) {
-    builder.onResolve({ filter: /^(react(?:\/jsx-runtime)?|lucide-react|\.\.\.\.\/store\/useStore|\.\.\.\/evidence\/ui\/EvidenceSlot|\.\.\/guide\/ui\/TaskGuide)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:react|lucide-react|store\/useStore|evidence\/ui\/EvidenceSlot|guide\/ui\/TaskGuide)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
