@@ -1,7 +1,7 @@
 # Backend rebuild holding folder
 
 Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-9-0`.
-**Nothing here is deployed.** The Render service still runs the legacy `browser-service/` at the repository root. This folder is not wired to Render, not wired to the root `npm test`, and not integrated with the frontend or any integration branch.
+**Nothing here is deployed.** The Render service still runs the legacy `browser-service/` at the repository root. This WIP folder is now included in `rebuild/v2-integration` (merge commit `bc52e25e8b0e52db2bd7ea2f3d9c3c9eeda66c7b`) alongside the website rebuild. It remains unwired to Render. The root `npm test` covers the website; dedicated integration CI jobs run the backend service and RLS suites.
 
 ## Where things are
 
@@ -13,8 +13,8 @@ Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-
 
 ## Status
 
-- Service API surface is implemented.
-- Verified by fakes and by local Postgres RLS tests only. See the README's "Not tested" section.
+- Service API surface is implemented and included in the integration candidate.
+- The backend service and local Postgres RLS suites are configured as separate integration CI jobs; live provider/Supabase behaviour remains unverified. See the README's "Not tested" section.
 - Security hardening from the review is in place: literal-IP classification covers every special-purpose range, navigation checks DNS, backend downloads pin the validated address, the raw download route streams with a 25 MB byte cap enforced while reading, rate limits apply per user (process-local), ownership is checked on every session route, and configuration cannot raise the 25 MB transfer limit.
 
 ## Open items
@@ -24,7 +24,7 @@ Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-
 3. **Repeated provider stop after restart.** The provider's response to stopping an already-stopped session is unverified (README "Known risks").
 4. **Download size shape.** Resolved: the website's canonical contract and the backend's copied spec now define `size` and `tooLarge` as nullable when the upstream cannot provide a measured size. The OpenAPI schema matches.
 5. **Single instance.** Sessions, approval tokens, stop markers and rate counters are in memory.
-6. **Root wiring.** Root `npm test` does not run this folder. Wiring needs a root `package.json` change, which needs owner review.
+6. **Test invocation.** Root `npm test` does not run this WIP folder. The integration workflow runs the backend service and RLS suites in separate jobs; no root package change is required for that.
 7. **Additive API fields/routes.** `/health/ready` and `fileName` on upload remain documented additive behaviour. The unmeasured download-size shape is now part of the canonical and copied API contracts.
 
 ## Approvals needed before any further step
