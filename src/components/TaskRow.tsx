@@ -3,7 +3,7 @@ import { Check, Zap, Lock, BookOpen } from 'lucide-react';
 import type { Day, Task } from '../data/types';
 import { useStore } from '../store/useStore';
 import EvidenceSlotView from './EvidenceSlot';
-import TaskGuide from './TaskGuide';
+import TaskGuide from '../features/sprint/guide/ui/TaskGuide';
 
 const DEVICE_LABEL = { laptop: 'Laptop', either: 'Either', phone: 'Phone' } as const;
 
