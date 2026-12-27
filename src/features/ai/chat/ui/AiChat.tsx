@@ -27,7 +27,7 @@ import StreamingReply from './StreamingReply';
 import { ASSISTANT_NAME } from '../../../../lib/assistant';
 import ChatSidebar from './ChatSidebar';
 import UserChatMessage from './UserChatMessage';
-import AiWorkspace from '../../../../components/AiWorkspace';
+import AiWorkspace from '../../../browser/workspace/ui/AiWorkspace';
 import type { BrowserSession } from '../../../browser/client/browserService';
 import { formatToolChip } from '../../../browser/client/browserErrors';
 
