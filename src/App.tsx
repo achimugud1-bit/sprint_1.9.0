@@ -8,7 +8,7 @@ import { useStore } from './store/useStore';
 import { invalidateSync, runSync, startSyncLoop } from './lib/sync';
 import { isDocFile, extractDocText } from './lib/docText';
 import { saveEvidence } from './lib/fileQueue';
-import { tasksForScenario } from './lib/compute';
+import { tasksForScenario } from './features/sprint/day/model/compute';
 import { newId } from './lib/db';
 import { onAuthChange, onSupabaseConfigChange } from './lib/supabase';
 import { sumReceivedNet } from './lib/fees';
