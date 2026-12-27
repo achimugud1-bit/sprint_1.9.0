@@ -32,12 +32,9 @@ export interface ToolCtx {
   approval?: PendingPlan; // exact object returned by a scoped takePlan
   controlEnabled?: boolean;
   /** Ask the user about one consequential browser control. Resolves to their choice. */
-  askBrowserApproval?: (label: string, reason: string) => Promise<'once' | 'always' | 'manual'>;
+  askBrowserApproval?: (label: string, reason: string) => Promise<'once' | 'manual'>;
   /** The user asked for a point click (cursor, right, or double). Without it, click by name or index only. */
   pointClicksAllowed?: boolean;
-  /** The user already chose "allow always in this chat". */
-  browserAlwaysAllowed?: boolean;
-  onBrowserAlwaysAllow?: () => void;
 }
 
 /** Read-only, so it is offered even when app control is off. */
@@ -552,14 +549,13 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         if (!action.ok) return fail(action.message);
         let result = await runActiveBrowserAction(action.value);
         if (result.needsApproval) {
-          const choice = ctx.browserAlwaysAllowed ? 'once' : ctx.askBrowserApproval
+          const choice = ctx.askBrowserApproval
             ? await ctx.askBrowserApproval(result.approvalLabel ?? 'this control', result.reason ?? '')
             : 'manual';
           if (choice === 'manual') {
             return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
           }
-          if (choice === 'always') ctx.onBrowserAlwaysAllow?.();
-          result = await runActiveBrowserAction({ ...action.value, approved: true, expectLabel: result.approvalLabel ?? '' } as unknown as Parameters<typeof runActiveBrowserAction>[0]);
+                    result = await runActiveBrowserAction({ ...action.value, approvalToken: result.approvalToken });
         }
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
