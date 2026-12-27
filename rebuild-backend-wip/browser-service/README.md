@@ -72,7 +72,7 @@ Clients should branch on `code`, not on the message text.
 - **Single instance only.** Session connections and approval tokens live in process memory.
 - **DNS is not resolved** in the URL policy. A public-looking name that resolves to a private address is not caught. This matches the current service.
 - **The raw download route buffers** up to the byte limit before sending. It is bounded, but it is not true streaming.
-- **Rate limiting** is the per-user start window only. There is no global or per-route limiter yet.
+- **No rate limiting is implemented.** `RATE_LIMITED` (429) exists in the error table, but no limiter runs and `src/limits/` is empty.
 - **Not tested against live services:** real Playwright/CDP, Hyperbrowser, and Supabase REST/Auth. Those paths are covered only by fakes and the local Postgres RLS tests.
 - **Upload from the workspace** is allowed as before, and is not gated by the action policy.
 - **Root `npm test`** does not run this folder yet. Wiring it in means changing the root `package.json`, which needs owner review.
