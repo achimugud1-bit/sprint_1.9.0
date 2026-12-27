@@ -13,7 +13,7 @@ const { outputFiles } = await build({
   bundle: true, format: 'esm', platform: 'node', write: false,
   define: { 'import.meta.env': JSON.stringify({ VITE_BROWSER_SERVICE_URL: 'https://browser.example.test' }) },
   plugins: [{ name: 'mock-supabase', setup(builder) {
-    builder.onResolve({ filter: /^(?:\.\/supabase|\.\.\.\/lib\/supabase)$/, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /supabase$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
