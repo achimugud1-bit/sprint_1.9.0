@@ -30,6 +30,8 @@ import AiChat from './screens/AiChat';
 import Ritual from './screens/Ritual';
 import EvidenceScreen from './screens/Evidence';
 import SettingsScreen from './screens/Settings';
+import AppErrorBoundary from './app/providers/AppErrorBoundary';
+import NotFoundPage from './app/router/NotFoundPage';
 
 /* ── the preview's five icons (22px, 1.8 stroke) ─────── */
 const svgProps = {
@@ -98,7 +100,7 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
   }`;
 
 export default function App() {
-  return <HashRouter><AppShell /></HashRouter>;
+  return <HashRouter><AppErrorBoundary><AppShell /></AppErrorBoundary></HashRouter>;
 }
 
 function AppShell() {
@@ -400,6 +402,7 @@ function AppShell() {
               <Route path="/ritual" element={<Ritual />} />
               <Route path="/evidence" element={<EvidenceScreen />} />
               <Route path="/settings" element={<SettingsScreen />} />
+              <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </main>
         </div>
