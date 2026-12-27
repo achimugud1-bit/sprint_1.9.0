@@ -247,6 +247,7 @@ export async function getBrowserDownload(sessionId: string, downloadId: string):
       if (!response.ok) throw await browserResponseError(response);
       const declared = Number(response.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > MAX_BROWSER_DOWNLOAD_BYTES) {
+        await response.body?.cancel();
         throw new Error('That browser download exceeds the 25 MB workspace limit.');
       }
       const blob = await readDownloadBody(response, controller.signal);
