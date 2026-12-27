@@ -22,8 +22,8 @@ import {
   type AiMsg, type AiToolChip, type RetrySource,
 } from '../../chat/model/aiChat';
 import { pushChat } from '../../../../lib/aiSync';
-import { activeBrowserSessionId, lastBrowserPageUrl } from '../../../../lib/browserService';
-import { isBrowserSiteTrusted } from '../../../../lib/browserPreferences';
+import { activeBrowserSessionId, lastBrowserPageUrl } from '../../../browser/client/browserService';
+import { isBrowserSiteTrusted } from '../../../browser/client/browserPreferences';
 
 const SCREENSHOT_NOTE = 'Screenshot of the hosted browser page.';
 
