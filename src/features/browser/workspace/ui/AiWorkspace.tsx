@@ -90,6 +90,8 @@ export default function AiWorkspace({
 
   useEffect(() => {
     let live = true;
+    let unsubscribeAuth = () => {};
+    const authIdentity = { uid: undefined as string | null | undefined };
     const refreshForCurrentOwner = () => {
       const revision = ++filesRevision.current;
       setFiles([]);
@@ -99,24 +101,40 @@ export default function AiWorkspace({
       setNotice('');
       void refreshFiles(revision);
     };
-    refreshForCurrentOwner();
-    const unsubscribe = onAuthChange(() => { if (live) refreshForCurrentOwner(); });
-    const unsubscribeConfig = onSupabaseConfigChange(() => {
-      if (!live) return;
+    const resetBrowserForOwnerChange = (message: string) => {
       projectRevision.current += 1;
-      // A browser session and its workspace files belong to the project that created them.
       onSession(null);
-      refreshForCurrentOwner();
       setRemoteDownloads([]);
       setDownloadsOpen(false);
       setConfirmUpload(false);
       setUrl('https://example.com');
-      setNotice('Cloud project changed. Start a new hosted browser session.');
+      setNotice(message);
+    };
+    const subscribeAuth = () => {
+      unsubscribeAuth = onAuthChange((_email, uid) => {
+        if (!live) return;
+        if (authIdentity.uid !== undefined && authIdentity.uid !== uid) {
+          resetBrowserForOwnerChange('Cloud account changed. Start a new hosted browser session.');
+        }
+        authIdentity.uid = uid;
+        refreshForCurrentOwner();
+      });
+    };
+    refreshForCurrentOwner();
+    subscribeAuth();
+    const unsubscribeConfig = onSupabaseConfigChange(() => {
+      if (!live) return;
+      resetBrowserForOwnerChange('Cloud project changed. Start a new hosted browser session.');
+      authIdentity.uid = undefined;
+      refreshForCurrentOwner();
+      // Config changes disconnect the old Supabase client; subscribe to the new one.
+      unsubscribeAuth();
+      subscribeAuth();
     });
     return () => {
       live = false;
       filesRevision.current += 1;
-      unsubscribe();
+      unsubscribeAuth();
       unsubscribeConfig();
     };
   }, []);
