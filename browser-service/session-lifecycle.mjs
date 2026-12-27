@@ -25,6 +25,24 @@ export async function cleanupOwnedRecords({ records, isLocallyTracked, stopRecor
   return failed;
 }
 
+/**
+ * Drop markers for this user whose session is no longer listed as needing reconciliation.
+ * Call only with a successfully fetched record list: an unlisted session is either
+ * already stopped or absent from the registry, so its marker has nothing left to fix.
+ */
+export function pruneStaleMarkers({ userId, records, stoppedStore }) {
+  const listed = new Set(records.map((record) => record?.session_id).filter((id) => typeof id === 'string'));
+  const prefix = `${userId}:`;
+  let removed = 0;
+  for (const key of [...stoppedStore.keys()]) {
+    if (key.startsWith(prefix) && !listed.has(key.slice(prefix.length))) {
+      stoppedStore.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 /** Resolve stop ownership. Registry outages permit only a matching in-memory owner. */
 export async function resolveOwnedStop({ identity, sessionId, lookup, getLocal }) {
   let record;

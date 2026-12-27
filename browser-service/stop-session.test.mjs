@@ -11,7 +11,7 @@ test('provider stop proceeds when the pre-stop registry write fails', async () =
     stopProvider: async () => { events.push('provider:stop'); return true; },
   });
   assert.deepEqual(events, ['db:stopping', 'provider:stop', 'db:stopped']);
-  assert.deepEqual(result, { stopped: true });
+  assert.deepEqual(result, { stopped: true, registryUpdated: true });
 });
 
 test('confirmed provider stop remains successful when final stopped write fails', async () => {
@@ -21,7 +21,7 @@ test('confirmed provider stop remains successful when final stopped write fails'
     stopProvider: async () => true,
   });
   assert.deepEqual(statuses, ['stopping', 'stopped']);
-  assert.deepEqual(result, { stopped: true });
+  assert.deepEqual(result, { stopped: true, registryUpdated: false });
 });
 
 test('provider stop failure records cleanup_failed and reports an unconfirmed stop', async () => {

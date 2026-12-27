@@ -11,7 +11,7 @@ import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTE
 import { registerSession, updateSessionStatus, listOwnedActiveSessions, getOwnedActiveSession, getOwnedSession } from './session-registry.mjs';
 import { createUserStartGate } from './session-start-lock.mjs';
 import { stopProviderSession } from './stop-session.mjs';
-import { cleanupOwnedRecords, logBrowserActionDuration, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
+import { cleanupOwnedRecords, logBrowserActionDuration, pruneStaleMarkers, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const sessions = new Map();
 // A stop confirmed during a registry outage is reconciled before any later stop attempt.
@@ -81,6 +81,8 @@ async function startHyperbrowserSession(profileId) {
 /** Stop only this authenticated user's recorded sessions left by a service restart. */
 async function stopOwnedOrphanSessions(identity, stoppedStore = locallyStoppedSessions) {
   const records = await listOwnedActiveSessions(identity);
+  // Markers only matter while the registry still lists the session; prune the rest.
+  pruneStaleMarkers({ userId: identity.userId, records, stoppedStore });
   return cleanupOwnedRecords({
     records,
     isLocallyTracked: (record) => sessions.get(record.session_id)?.userId === identity.userId,
@@ -260,6 +262,23 @@ async function stopNewlyCreatedSession(identity, sessionId) {
   return false;
 }
 
+// Stop a session that never became a usable local session (for example, the browser
+// connection failed). Keeps a marker only if the provider stop is confirmed but the
+// registry row could not be updated, so later cleanup reconciles it without stopping again.
+async function stopUnusableSession(identity, sessionId, stoppedStore) {
+  const result = await stopProviderSession({
+    identity, sessionId, updateStatus: updateSessionStatus,
+    stopProvider: async () => {
+      const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(sessionId)}/stop`, {
+        method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      return Boolean(response?.ok);
+    },
+  });
+  if (result.stopped && !result.registryUpdated) stoppedStore.set(`${identity.userId}:${sessionId}`, true);
+  return result;
+}
+
 async function createSessionInternal(identity, stoppedStore = locallyStoppedSessions) {
   const { userId } = identity;
   const running = [...sessions.values()].find((state) => state.userId === userId);
@@ -351,13 +370,13 @@ async function createSessionInternal(identity, stoppedStore = locallyStoppedSess
     if (state) {
       await endSession(session.id, state).catch(() => {});
     } else {
-      await updateSessionStatus(identity, session.id, 'stopping').catch(() => {});
-      const stopped = await fetch(`${sessionEndpoint}/${encodeURIComponent(session.id)}/stop`, {
-        method: 'PUT',
-        headers: hyperHeaders(),
-        signal: AbortSignal.timeout(8000),
-      }).catch(() => null);
-      await updateSessionStatus(identity, session.id, stopped?.ok ? 'stopped' : 'cleanup_failed').catch(() => {});
+      const stop = await stopUnusableSession(identity, session.id, stoppedStore);
+      if (stop.stopped && !stop.registryUpdated) {
+        throw new Error(
+          'The browser connection failed. The provider confirmed the session was stopped, but its record could not be updated. It will be marked stopped when the registry is available again.',
+          { cause: error },
+        );
+      }
     }
     if (error?.message?.includes('playwright-core')) {
       throw new Error('Browser service dependency is missing. Redeploy browser-service dependencies.');
@@ -386,7 +405,8 @@ async function endSession(id, state = sessions.get(id), sessionStore = sessions,
   if (!result.stopped) {
     throw new Error('The browser could not confirm that the session stopped. It may still be running and has been marked for cleanup; retry the stop.');
   }
-  stoppedStore.set(`${state.userId}:${id}`, true);
+  // Keep a marker only when the registry row still needs reconciling.
+  if (!result.registryUpdated) stoppedStore.set(`${state.userId}:${id}`, true);
   return result;
 }
 
@@ -413,9 +433,12 @@ async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedSt
   });
 
   let stopped;
+  let registryUpdated;
   if (state?.userId === identity.userId) {
+    // endSession manages the marker itself.
     const result = await endSession(id, state, sessionStore, stoppedStore);
     stopped = result.stopped;
+    registryUpdated = result.registryUpdated;
   } else {
     const result = await stopProviderSession({
       identity, sessionId: id, updateStatus: updateSessionStatus,
@@ -427,14 +450,15 @@ async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedSt
       },
     });
     stopped = result.stopped;
+    registryUpdated = result.registryUpdated;
     if (!stopped) {
       throw new Error('The provider could not confirm the stop. This session may still be running; retry the stop or check your Hyperbrowser sessions.');
     }
+    if (!registryUpdated) stoppedStore.set(stoppedKey, true);
   }
 
-  if (stopped) stoppedStore.set(stoppedKey, true);
-  return registryUnavailable
-    ? { ok: true, warning: 'The provider confirmed the stop while the registry was unavailable. The session record will be marked stopped when the registry is available again.' }
+  return !registryUpdated
+    ? { ok: true, warning: 'The provider confirmed the stop, but the session record could not be updated. It will be marked stopped when the registry is available again.' }
     : { ok: true };
 }
 

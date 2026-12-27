@@ -6,8 +6,9 @@ export async function stopProviderSession({ identity, sessionId, updateStatus, s
   const stopped = await stopProvider().catch(() => false);
   if (stopped) {
     // A confirmed provider stop remains successful even if Supabase is unavailable.
-    await updateStatus(identity, sessionId, 'stopped').catch(() => {});
-    return { stopped: true };
+    // registryUpdated tells the caller whether a retained marker is still needed.
+    const registryUpdated = await updateStatus(identity, sessionId, 'stopped').then(() => true, () => false);
+    return { stopped: true, registryUpdated };
   }
   await updateStatus(identity, sessionId, 'cleanup_failed').catch(() => {});
   return { stopped: false };

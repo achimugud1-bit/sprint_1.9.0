@@ -72,11 +72,19 @@ attempts and can also be stopped manually by their owner. The manual stop route
 accepts `active`, `stopping` and `cleanup_failed` rows. A registry outage does not block stopping a process-local session whose
 in-memory owner matches the authenticated user. This fallback applies only to
 stop requests; inspect, actions, live view and transfers still fail closed.
-The response warns that provider confirmation may still be pending. Whenever this
-service instance confirms a provider stop, it records a process-local stop marker.
-If Supabase was unavailable at that point, the stale registry row is reconciled to
-`stopped` the next time that session's owner sends a stop request or a new session
-is started. Reconciliation never sends a second provider stop for a marked session.
+The response warns when the provider confirmed a stop but the registry row could not
+be updated. This applies to stops during a registry outage, and to a browser
+connection failure whose stop was confirmed but not recorded. In that case the
+service keeps a process-local stop marker for the session. When the owner next sends
+a stop request or a new session is started, the stale row is reconciled to `stopped`
+and the marker is removed. Reconciliation never sends a second provider stop for a
+marked session. If reconciliation fails, the marker is kept for the next attempt.
+A successful stop with a successful registry update keeps no marker.
+When a session start runs cleanup, any marker whose session the registry no longer
+lists as needing cleanup (already `stopped`, or absent) is discarded without a
+provider call. If a browser connection fails after the provider confirmed a stop but
+the registry update failed, the error says the session was stopped and its record
+will be updated later.
 
 The marker is not durable. If the browser service restarts before reconciliation,
 the row is treated as an ordinary owned record, and the next cleanup may send one

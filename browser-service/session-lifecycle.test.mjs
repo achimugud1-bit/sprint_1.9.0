@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cleanupOwnedRecords, logBrowserActionDuration, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
+import { cleanupOwnedRecords, logBrowserActionDuration, pruneStaleMarkers, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const identity = { userId: 'user-a' };
 
@@ -73,4 +73,26 @@ test('action logging contains duration only, never request or page secrets', () 
   logBrowserActionDuration((message) => entries.push(message), 23);
   assert.deepEqual(entries, ['browser action 23 ms']);
   assert.doesNotMatch(entries.join(' '), /password|token|secret|page text/i);
+});
+
+test('stale markers are pruned only when the registry no longer lists the session', () => {
+  const stoppedStore = new Map([
+    ['user-a:still-listed', true],
+    ['user-a:already-stopped', true],
+    ['user-a:row-absent', true],
+    ['user-b:other-user-listed-elsewhere', true],
+  ]);
+  const removed = pruneStaleMarkers({
+    userId: 'user-a',
+    records: [{ session_id: 'still-listed', status: 'cleanup_failed' }],
+    stoppedStore,
+  });
+  assert.equal(removed, 2);
+  assert.deepEqual([...stoppedStore.keys()].sort(), ['user-a:still-listed', 'user-b:other-user-listed-elsewhere']);
+});
+
+test('marker pruning ignores malformed records and leaves an empty store empty', () => {
+  const stoppedStore = new Map();
+  assert.equal(pruneStaleMarkers({ userId: 'user-a', records: [null, {}, { session_id: 7 }], stoppedStore }), 0);
+  assert.equal(stoppedStore.size, 0);
 });
