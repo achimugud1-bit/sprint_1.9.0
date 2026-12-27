@@ -101,3 +101,13 @@ test('manual stop lookup includes only this user active, stopping, or cleanup_fa
   assert.equal(parsed.searchParams.get('status'), 'in.(active,stopping,cleanup_failed)');
   assert.equal(row.status, 'cleanup_failed');
 });
+
+
+test('registry errors never leak response bodies or credentials into messages', async () => {
+  globalThis.fetch = async () => new Response('SECRET_TOKEN=private-key database detail', { status: 503 });
+  await assert.rejects(listOwnedActiveSessions(identityA), (error) => {
+    assert.match(error.message, /503/);
+    assert.doesNotMatch(error.message, /SECRET_TOKEN|private-key|database detail/);
+    return true;
+  });
+});

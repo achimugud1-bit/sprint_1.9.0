@@ -11,6 +11,7 @@ import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTE
 import { registerSession, updateSessionStatus, listOwnedActiveSessions, getOwnedActiveSession, getOwnedSession } from './session-registry.mjs';
 import { createUserStartGate } from './session-start-lock.mjs';
 import { stopProviderSession } from './stop-session.mjs';
+import { cleanupOwnedRecords, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
@@ -78,21 +79,13 @@ async function startHyperbrowserSession(profileId) {
 /** Stop only this authenticated user's recorded sessions left by a service restart. */
 async function stopOwnedOrphanSessions(identity) {
   const records = await listOwnedActiveSessions(identity);
-  let failed = 0;
-
-  for (const record of records) {
-    const id = record.session_id;
-    if (typeof id !== 'string' || !id) continue;
-    const tracked = sessions.get(id);
-    if (tracked?.userId === identity.userId) continue;
-
-    try {
-      // Each row is isolated: a failed status write must not prevent stopping
-      // the exact provider session identified by this user's durable registry row.
+  return cleanupOwnedRecords({
+    records,
+    isLocallyTracked: (record) => sessions.get(record.session_id)?.userId === identity.userId,
+    stopRecord: async (record) => {
+      const id = record.session_id;
       const result = await stopProviderSession({
-        identity,
-        sessionId: id,
-        updateStatus: updateSessionStatus,
+        identity, sessionId: id, updateStatus: updateSessionStatus,
         stopProvider: async () => {
           const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
             method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
@@ -100,13 +93,9 @@ async function stopOwnedOrphanSessions(identity) {
           return response.ok;
         },
       });
-      if (!result.stopped) failed += 1;
-    } catch {
-      failed += 1;
-      await updateSessionStatus(identity, id, 'cleanup_failed').catch(() => {});
-    }
-  }
-  return failed;
+      return result.stopped;
+    },
+  });
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -309,15 +298,16 @@ async function createSessionInternal(identity) {
   }
 
   // The session is not usable until its owner has been durably recorded.
-  try {
-    await registerSession(identity, session.id);
-  } catch (error) {
-    const stopped = await stopNewlyCreatedSession(identity, session.id);
+  const registration = await registerSessionSafely({
+    register: () => registerSession(identity, session.id),
+    stop: () => stopNewlyCreatedSession(identity, session.id),
+  });
+  if (!registration.registered) {
     throw new Error(
-      stopped
+      registration.stopped
         ? 'The browser session could not be safely registered. The provider confirmed it was stopped; check cloud sync and try again.'
         : 'The browser session could not be registered, and the provider did not confirm that it stopped. It may still be active. Check your Hyperbrowser sessions before retrying.',
-      { cause: error },
+      { cause: registration.registrationError },
     );
   }
 
@@ -392,25 +382,12 @@ async function createSession(identity) {
 }
 
 async function stopOwnedSession(identity, id) {
-  let record;
-  let registryUnavailable = false;
-  try {
-    record = await getOwnedSession(identity, id);
-  } catch (error) {
-    const local = sessions.get(id);
-    if (!local || local.userId !== identity.userId) throw error;
-    // Narrow outage fallback: only a process-local session already bound to this
-    // authenticated user can be stopped. Never use this fallback for other routes.
-    registryUnavailable = true;
-  }
-
-  const state = sessions.get(id);
-  if (!registryUnavailable && (!record || record.user_id !== identity.userId || !['active', 'stopping', 'cleanup_failed'].includes(record.status))) {
-    throw Object.assign(new Error('Browser session not found or not owned by this account.'), { status: 404 });
-  }
-  if (!registryUnavailable && state && state.userId !== identity.userId) {
-    throw Object.assign(new Error('Browser session not found or not owned by this account.'), { status: 404 });
-  }
+  // DELETE bypasses the active-only route gate above. This lookup accepts active,
+  // stopping and cleanup_failed rows; during an outage only a matching local owner
+  // is sufficient to stop, never to inspect or control the session.
+  const { state, registryUnavailable } = await resolveOwnedStop({
+    identity, sessionId: id, lookup: getOwnedSession, getLocal: (sessionId) => sessions.get(sessionId),
+  });
 
   if (state?.userId === identity.userId) {
     await endSession(id, state);

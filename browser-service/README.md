@@ -65,7 +65,16 @@ editor. That dedicated WP1 migration is safe to apply repeatedly.
 Session ownership is checked against the Supabase registry on every browser
 operation (inspect/live view, action, upload, downloads and stop), in addition
 to the in-memory connection. The registry status is `stopped` for a confirmed
-provider stop. Failed cleanup records are retried during later session-start attempts and can
-also be stopped manually by their owner. A registry outage does not block stopping
-a process-local session whose in-memory owner matches the authenticated user;
-the response warns that provider confirmation may still be pending.
+provider stop. Failed cleanup records (`cleanup_failed`) are retried during later session-start
+attempts and can also be stopped manually by their owner. The manual stop route
+accepts `active`, `stopping` and `cleanup_failed` rows. A registry outage does not block stopping a process-local session whose
+in-memory owner matches the authenticated user. This fallback applies only to
+stop requests; inspect, actions, live view and transfers still fail closed.
+The response warns that provider confirmation may still be pending.
+
+
+The five-second per-user start guard is reserved before profile lookup or
+provider creation. A failed registration attempt therefore counts as an
+attempt; a new start is delayed for five seconds from that attempt to reduce
+the risk of duplicate billable sessions. Concurrent starts for the same user
+are also coalesced into one in-flight start.
