@@ -70,16 +70,21 @@ export function createFakeProvider({ failStop = false, failCreate = false, incom
   return api;
 }
 
-export function createFakeBrowser({ failInspect = false } = {}) {
+export function createFakeBrowser({ failInspect = false, fileInputs = 0 } = {}) {
   const handles = [];
+  const ops = []; // every browser-port call, for asserting that a refused request never reached the browser
   return {
     handles,
-    async connect({ sessionId }) { const h = { sessionId, closed: false }; handles.push(h); return h; },
+    ops,
+    async connect({ sessionId }) { ops.push(['connect', sessionId]); const h = { sessionId, closed: false }; handles.push(h); return h; },
     async inspect(handle) {
+      ops.push(['inspect']);
       if (failInspect) throw new Error('detached');
       return { url: 'https://example.com/', title: 'Example', text: '', elements: [] };
     },
-    async close(handle) { handle.closed = true; },
+    async fileInputCount() { ops.push(['fileInputCount']); return fileInputs; },
+    async attachFile(handle, index, path) { ops.push(['attachFile', index, path]); },
+    async close(handle) { ops.push(['close']); handle.closed = true; },
   };
 }
 

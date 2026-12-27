@@ -73,7 +73,7 @@
         "required": ["id", "filename", "mimeType", "size", "tooLarge"],
         "properties": {
           "id": { "type": "string" }, "filename": { "type": "string" }, "mimeType": { "type": "string" },
-          "size": { "type": "integer" }, "tooLarge": { "type": "boolean" }
+          "size": { "type": ["integer", "null"], "description": "Measured archive size in bytes; null when the upstream does not report it." }, "tooLarge": { "type": ["boolean", "null"], "description": "Null when size is unknown." }
         }
       }
     }

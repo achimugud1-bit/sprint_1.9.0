@@ -119,7 +119,8 @@ test('downloads: a pending archive lists nothing; a completed one lists the arch
     ctx.provider.downloads = { status: 'completed', downloadsUrl: 'https://files.example/archive.zip' };
     const done = await call(ctx.port, { path: `/api/browser/sessions/${ctx.id}/downloads` });
     assert.equal(done.body.status, 'completed');
-    assert.deepEqual(done.body.downloads[0], { id: 'downloads-zip', filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', size: 0, tooLarge: false });
+    // The fake archive is 'ZIPDATA' (7 bytes) and declares that length, so the measured size is 7.
+    assert.deepEqual(done.body.downloads[0], { id: 'downloads-zip', filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', size: 7, tooLarge: false });
   } finally { await ctx.close(); }
 });
 

@@ -107,7 +107,7 @@ test('navigate to a public address proceeds', async () => {
   assert.deepEqual(performed(port), ['navigate']);
 });
 
-test('Enter on an unknown focused element is handed to the person', async () => {
+test('Enter with no known focus is handed to the person (intentional; legacy allowed it)', async () => {
   const port = createActionPort({ focused: null });
   const r = await run(port, createApprovalStore(), { action: 'press_key', key: 'Enter' });
   assert.equal(r.needsHuman, true);
@@ -126,10 +126,9 @@ test('Enter on a form control is for the person (legacy rule), not an approval; 
   assert.deepEqual(performed(port2), ['press_key']);
 });
 
-test('a text click with no matching control is handed to the person', async () => {
+test('a text click with no matching control is refused as a page-changed conflict (legacy), never a guessed click', async () => {
   const port = createActionPort({ textTarget: null });
-  const r = await run(port, createApprovalStore(), { action: 'click_text', text: 'Read more' });
-  assert.equal(r.needsHuman, true);
+  await assert.rejects(run(port, createApprovalStore(), { action: 'click_text', text: 'Read more' }), (e) => e.code === 'SESSION_STATE_CONFLICT');
   assert.equal(performed(port).length, 0);
 });
 

@@ -41,11 +41,16 @@ export function parseOriginList(value) {
   return { origins: [...new Set(origins)], problems };
 }
 
-function parsePositiveInt(value, fallback, name, problems) {
+// The contract fixes transfers at 25 MB. Configuration may lower these limits but never raise them above that.
+const MAX_TRANSFER_BYTES = 25 * 1024 * 1024;
+const MAX_UPLOAD_BODY_BYTES = Math.ceil((MAX_TRANSFER_BYTES * 4) / 3) + 32_000;
+
+/** Parses a positive integer within [1, max]. Out-of-range or non-integer values are a named startup problem. */
+function parsePositiveInt(value, fallback, name, problems, max = Number.MAX_SAFE_INTEGER) {
   if (value === undefined || value === '') return fallback;
   const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
-    problems.push(`${name} must be a positive integer`);
+  if (!Number.isInteger(n) || n <= 0 || n > max) {
+    problems.push(`${name} must be a positive integer no greater than ${max}`);
     return fallback;
   }
   return n;
@@ -69,24 +74,24 @@ export function loadConfig(env = process.env) {
   if (!hyperbrowserApiKey) problems.push('HYPERBROWSER_API_KEY must be set');
 
   const config = {
-    port: parsePositiveInt(env.PORT, 8787, 'PORT', problems),
+    port: parsePositiveInt(env.PORT, 8787, 'PORT', problems, 65535),
     supabase: Object.freeze({ projectOrigin }),
     allowedOrigins: Object.freeze(origins),
     limits: Object.freeze({
-      maxUploadBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BYTES, 25 * 1024 * 1024, 'BROWSER_MAX_UPLOAD_BYTES', problems),
-      maxDownloadBytes: parsePositiveInt(env.BROWSER_MAX_DOWNLOAD_BYTES, 25 * 1024 * 1024, 'BROWSER_MAX_DOWNLOAD_BYTES', problems),
-      maxUploadBodyBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BODY_BYTES, Math.ceil(25 * 1024 * 1024 * 4 / 3) + 32_000, 'BROWSER_MAX_UPLOAD_BODY_BYTES', problems),
+      maxUploadBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BYTES, MAX_TRANSFER_BYTES, 'BROWSER_MAX_UPLOAD_BYTES', problems, MAX_TRANSFER_BYTES),
+      maxDownloadBytes: parsePositiveInt(env.BROWSER_MAX_DOWNLOAD_BYTES, MAX_TRANSFER_BYTES, 'BROWSER_MAX_DOWNLOAD_BYTES', problems, MAX_TRANSFER_BYTES),
+      maxUploadBodyBytes: parsePositiveInt(env.BROWSER_MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_BODY_BYTES, 'BROWSER_MAX_UPLOAD_BODY_BYTES', problems, MAX_UPLOAD_BODY_BYTES),
       maxActionBodyBytes: 16_000,
     }),
     timeouts: Object.freeze({
-      providerMs: parsePositiveInt(env.BROWSER_PROVIDER_TIMEOUT_MS, 20000, 'BROWSER_PROVIDER_TIMEOUT_MS', problems),
-      authMs: parsePositiveInt(env.BROWSER_AUTH_TIMEOUT_MS, 8000, 'BROWSER_AUTH_TIMEOUT_MS', problems),
+      providerMs: parsePositiveInt(env.BROWSER_PROVIDER_TIMEOUT_MS, 20000, 'BROWSER_PROVIDER_TIMEOUT_MS', problems, 120_000),
+      authMs: parsePositiveInt(env.BROWSER_AUTH_TIMEOUT_MS, 8000, 'BROWSER_AUTH_TIMEOUT_MS', problems, 30_000),
     }),
     // Per-user rate limits. Process-local (single instance); see src/limits/rate-limiter.mjs.
     rates: Object.freeze({
-      startCooldownMs: parsePositiveInt(env.BROWSER_RATE_START_COOLDOWN_MS, 5000, 'BROWSER_RATE_START_COOLDOWN_MS', problems),
-      startsPerHour: parsePositiveInt(env.BROWSER_RATE_STARTS_PER_HOUR, 20, 'BROWSER_RATE_STARTS_PER_HOUR', problems),
-      actionsPerMinute: parsePositiveInt(env.BROWSER_RATE_ACTIONS_PER_MINUTE, 120, 'BROWSER_RATE_ACTIONS_PER_MINUTE', problems),
+      startCooldownMs: parsePositiveInt(env.BROWSER_RATE_START_COOLDOWN_MS, 5000, 'BROWSER_RATE_START_COOLDOWN_MS', problems, 3_600_000),
+      startsPerHour: parsePositiveInt(env.BROWSER_RATE_STARTS_PER_HOUR, 20, 'BROWSER_RATE_STARTS_PER_HOUR', problems, 1000),
+      actionsPerMinute: parsePositiveInt(env.BROWSER_RATE_ACTIONS_PER_MINUTE, 120, 'BROWSER_RATE_ACTIONS_PER_MINUTE', problems, 10_000),
     }),
     // Secret: held in memory only. Never log or return this value.
     hyperbrowserApiKey,

@@ -68,6 +68,32 @@ export function createTransferService({
   headersTimeoutMs = HEADERS_TIMEOUT_MS,
   streamDeadlineMs = STREAM_DEADLINE_MS,
 }) {
+  /**
+   * The archive's real size, from a one-byte ranged GET (Content-Range total, or Content-Length when the
+   * server ignores the range). Returns null when the size cannot be determined. The body is never read.
+   */
+  async function probeArchiveSize(url) {
+    let response;
+    try {
+      response = await fetcher.get(url, { headers: { 'accept-encoding': 'identity', range: 'bytes=0-0' }, headersTimeoutMs });
+    } catch {
+      return null;
+    }
+    try {
+      if (response.status < 200 || response.status > 299) return null;
+      const range = response.headers['content-range'];
+      const total = typeof range === 'string' ? /\/(\d+)\s*$/.exec(range) : null;
+      if (response.status === 206 && total) return Number(total[1]);
+      if (response.status === 200) {
+        const header = response.headers['content-length'];
+        return typeof header === 'string' && /^\d+$/.test(header) ? Number(header) : null;
+      }
+      return null;
+    } finally {
+      response.body.destroy();
+    }
+  }
+
   async function readyArchive(sessionId) {
     const status = await provider.downloadsStatus(sessionId);
     if (status.status !== 'completed' || typeof status.downloadsUrl !== 'string') {
@@ -122,10 +148,18 @@ export function createTransferService({
       await sessions.ownedLocal(identity, sessionId);
       const archive = await readyArchive(sessionId);
       if (archive.status !== 'completed') return { body: { status: archive.status, downloads: [] } };
+      // Report only what was measured. When the size is unknown, size and tooLarge are null, never a guess.
+      const size = await probeArchiveSize(archive.url);
       return {
         body: {
           status: 'completed',
-          downloads: [{ id: ARCHIVE_ID, filename: ARCHIVE_NAME, mimeType: ARCHIVE_TYPE, size: 0, tooLarge: false }],
+          downloads: [{
+            id: ARCHIVE_ID,
+            filename: ARCHIVE_NAME,
+            mimeType: ARCHIVE_TYPE,
+            size,
+            tooLarge: size === null ? null : size > limits.maxDownloadBytes,
+          }],
         },
       };
     },

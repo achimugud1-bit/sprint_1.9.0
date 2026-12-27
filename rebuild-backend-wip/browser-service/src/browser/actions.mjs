@@ -169,7 +169,8 @@ export async function runAction({ port, store, identity, sessionId, handle, body
 
   if (a.action === 'click_text') {
     const target = await guard(() => port.findTextTarget(handle, a.text));
-    if (!target) return { needsHuman: true, reason: 'That text is not a recognized control on the page. Complete it yourself in the live browser.' };
+    // Legacy: no visible control with this text means the page changed. Refuse; never guess a click.
+    if (!target) throw new ApiError('SESSION_STATE_CONFLICT', `No visible control says "${a.text}". Inspect the page again.`);
     const decision = gate('click_text', { ...target, text: a.text });
     if (!decision.proceed) return decision.result;
     if (target.href) await assertNavigableUrl(target.href, { resolve });
@@ -189,11 +190,13 @@ export async function runAction({ port, store, identity, sessionId, handle, body
   }
 
   if (a.action === 'type') {
-    const el = requireElement(a.index);
-    if (el.type === 'password' || el.type === 'file') {
+    // A missing index is not an error here: overlay editors can disappear after a click (legacy rule).
+    // The focused box is then checked against the last click, exactly as for a known control.
+    const el = handle.elements?.[a.index] ?? null;
+    if (el?.type === 'password' || el?.type === 'file') {
       return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
     }
-    const fieldOk = !el.disabled && (
+    const fieldOk = Boolean(el) && !el.disabled && (
       (el.tag === 'input' && !BLOCKED_TYPES.includes(el.type))
       || el.tag === 'textarea'
       || (el.editable && el.tag !== 'input' && el.tag !== 'textarea'));
@@ -203,7 +206,7 @@ export async function runAction({ port, store, identity, sessionId, handle, body
       if (focused?.editable && !['password', 'file'].includes(focused.type)) {
         const clicked = await guard(() => port.lastClick(handle));
         // Legacy indexIsLastClick: same index, or the same label as the element that was clicked.
-        const sameAsClick = Boolean(clicked) && ((clicked.index !== null && clicked.index === a.index) || (Boolean(clicked.label) && el.label === clicked.label));
+        const sameAsClick = Boolean(clicked) && (!el || (clicked.index !== null && clicked.index === a.index) || (Boolean(clicked.label) && el.label === clicked.label));
         if (!sameAsClick || !(await guard(() => port.focusMatchesLastClick(handle)))) {
           return { needsHuman: true, reason: 'Thiã could not tell which text box you clicked. Click the text box first, then ask Thiã to inspect the page again.' };
         }

@@ -146,7 +146,7 @@ export function createPlaywrightPort({ loader = () => import('playwright-core'),
           type: (control.getAttribute('type') || '').toLowerCase(),
           role: control.getAttribute('role') || '',
           label: String(control.getAttribute('aria-label') || control.getAttribute('title') || control.innerText || control.textContent || control.value || '').trim().replace(/\s+/g, ' ').slice(0, 180),
-          href: control.closest('a')?.getAttribute('href') || '',
+          href: control.closest('a')?.href || '', // resolved absolute URL, like the legacy service
           formId: Boolean(control.closest('form')),
           disabled: Boolean(control.disabled || control.getAttribute('aria-disabled') === 'true'),
         };
@@ -168,14 +168,17 @@ export function createPlaywrightPort({ loader = () => import('playwright-core'),
         const lower = needle.toLowerCase();
         const visible = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
         const candidates = [...document.querySelectorAll('a,button,input,select,textarea,label,h1,h2,h3,h4,h5,h6,[role=button],[role=link],div,span,p,li')];
-        const el = candidates.find((c) => visible(c) && (c.innerText || c.textContent || '').trim().toLowerCase().includes(lower));
+        const matches = candidates.filter((c) => visible(c) && (c.innerText || c.textContent || '').trim().toLowerCase().includes(lower));
+        // Take the most specific match (one with no matching descendant), not the outermost container that
+        // happens to contain the text. Otherwise the gate would classify a whole page section.
+        const el = matches.find((c) => !matches.some((o) => o !== c && c.contains(o)));
         if (!el) return null;
         const anchor = el.closest('a');
         return {
           tag: el.tagName.toLowerCase(),
           type: (el.getAttribute('type') || '').toLowerCase(),
           label: String(el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 180),
-          href: anchor?.getAttribute('href') || '',
+          href: anchor?.href || '',
           formId: Boolean(el.closest('form')),
           disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
         };

@@ -111,27 +111,33 @@ test('success: streams the exact bytes with safe headers and the declared length
 });
 
 test('backpressure: a paused client stops the upstream from being read ahead', async () => {
-  const total = 100 * MB;
+  const total = 100 * MB; // 1600 chunks of 64 KB, well past the 25 MB contract limit
   const { source, state } = countingSource(total);
   const fetcher = scriptedFetcher({ makeBody: () => source });
-  const ctx = await setup({ fetcher, env: { BROWSER_MAX_DOWNLOAD_BYTES: String(200 * MB) } });
+  const ctx = await setup({ fetcher });
   try {
-    await new Promise((resolve, reject) => {
+    const samples = await new Promise((resolve, reject) => {
+      const took = [];
       const req = httpRequest({ host: '127.0.0.1', port: ctx.port, path: ctx.archive, headers: { origin: ORIGIN, 'x-supabase-project': PIN, 'x-supabase-anon-key': 'anon', authorization: 'Bearer tok-a' } }, (res) => {
         res.once('data', () => {
-          res.pause();
-          setTimeout(() => { req.destroy(); resolve(); }, 400);
+          res.pause(); // the client stops reading
+          setTimeout(() => {
+            took.push(state.pulled);
+            setTimeout(() => { took.push(state.pulled); req.destroy(); resolve(took); }, 400);
+          }, 400);
         });
       });
-      req.on('error', () => resolve());
+      req.on('error', () => {});
       req.end();
       setTimeout(() => reject(new Error('no first chunk')), 5000).unref();
     });
-    // 100 MB total is 1600 chunks of 64 KB. With the client paused, only socket and stream buffers fill.
-    assert.ok(state.pulled < 400, `read ahead ${state.pulled} chunks (${(state.pulled * 64) / 1024} MB) while the client was paused`);
+    const [early, late] = samples;
+    // While paused, the upstream is not read further: the count does not grow between the two samples.
+    assert.equal(late, early, `read-ahead while paused: ${early} -> ${late}`);
+    // And it is bounded by socket and stream buffers, far from the whole archive.
+    assert.ok(late < 400, `pulled ${late} of 1600 chunks while the client was paused`);
   } finally { await ctx.close(); }
 });
-
 test('oversized, declared: refused with 413 JSON before any byte is streamed', async () => {
   const fetcher = scriptedFetcher({ headers: { 'content-length': String(30 * MB) }, makeBody: () => Readable.from([Buffer.alloc(10)]) });
   const ctx = await setup({ fetcher });
@@ -164,7 +170,8 @@ test('oversized, undeclared: the stream is cut off at the limit and the client n
 test('client disconnect: the upstream is destroyed and reading stops', async () => {
   const { source, state } = countingSource(100 * MB);
   const fetcher = scriptedFetcher({ makeBody: () => source });
-  const ctx = await setup({ fetcher, env: { BROWSER_MAX_DOWNLOAD_BYTES: String(200 * MB) } });
+  // Source is 100 MB, well past the 25 MB contract limit, so only the client leaving can stop it early.
+  const ctx = await setup({ fetcher });
   try {
     await new Promise((resolve) => {
       const req = httpRequest({ host: '127.0.0.1', port: ctx.port, path: ctx.archive, headers: { origin: ORIGIN, 'x-supabase-project': PIN, 'x-supabase-anon-key': 'anon', authorization: 'Bearer tok-a' } }, (res) => {

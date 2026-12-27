@@ -36,3 +36,9 @@ test('the contract keeps the legacy string error field and the stable fields', (
   assert.deepEqual(err.required.sort(), ['code', 'error', 'requestId', 'retryable']);
   assert.equal(err.properties.error.type, 'string');
 });
+
+test('BrowserDownload in the OpenAPI file allows null size and tooLarge, as the list can return them when unmeasured', () => {
+  const d = openapi.components.schemas.BrowserDownload;
+  assert.deepEqual(d.properties.size.type, ['integer', 'null']);
+  assert.deepEqual(d.properties.tooLarge.type, ['boolean', 'null']);
+});
