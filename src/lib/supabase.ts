@@ -16,6 +16,7 @@ const STALE_ERROR = 'Your cloud connection changed. Retry with the current proje
 
 export interface CloudSyncContext { client: SupabaseClient; uid: string; scope: string }
 type AuthListener = (email: string | null, uid: string | null) => void;
+type PasswordRecoveryListener = () => void;
 interface Connection {
   config: CloudConfig;
   client: SupabaseClient;
@@ -31,6 +32,7 @@ interface Connection {
 let connection: Connection | null = null;
 const verifiedContexts = new WeakMap<CloudSyncContext, AbortSignal>();
 const configListeners = new Set<() => void>();
+const passwordRecoveryListeners = new Set<PasswordRecoveryListener>();
 
 function readConfig(): CloudConfig | null {
   try {
@@ -204,8 +206,12 @@ function getConnection(): Connection | null {
         }
       } },
     });
-    const { data } = current.client.auth.onAuthStateChange((_event, session) => {
-      if (connection === current) setIdentity(current, session?.user.id ?? null, session?.user.email ?? null);
+    const { data } = current.client.auth.onAuthStateChange((event, session) => {
+      if (connection !== current) return;
+      setIdentity(current, session?.user.id ?? null, session?.user.email ?? null);
+      if (event === 'PASSWORD_RECOVERY') {
+        for (const listener of passwordRecoveryListeners) listener();
+      }
     });
     current.unsubscribe = () => data.subscription.unsubscribe();
     return current;
@@ -334,6 +340,41 @@ export async function signUpWithEmail(email: string, password: string): Promise<
     assertConnectionCurrent(current);
     if (error) return authError(error, fallback);
     return data.session ? null : 'confirm';
+  } catch (error) { return authError(error, fallback); }
+}
+
+
+/** Subscribe to the one-time Supabase password-recovery callback. */
+export function onPasswordRecovery(listener: PasswordRecoveryListener): () => void {
+  passwordRecoveryListeners.add(listener);
+  return () => { passwordRecoveryListeners.delete(listener); };
+}
+
+/** Send a reset link; the response is deliberately identical for existing and unknown addresses. */
+export async function requestPasswordReset(email: string): Promise<string | null> {
+  const fallback = 'Could not request a password reset. Check your connection and try again.';
+  try {
+    const current = getConnection();
+    if (!current) return 'Cloud sync is not configured yet.';
+    const redirectTo = new URL('/login?recovery=1', window.location.origin).toString();
+    const { error } = await current.client.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+    assertConnectionCurrent(current);
+    return error ? authError(error, fallback) : null;
+  } catch (error) { return authError(error, fallback); }
+}
+
+/** Update the password after Supabase returns a verified recovery session. */
+export async function updatePassword(password: string): Promise<string | null> {
+  const fallback = 'Could not update your password. Request a new reset link and try again.';
+  try {
+    const current = getConnection();
+    if (!current) return 'Cloud sync is not configured yet.';
+    const { data: { session }, error: sessionError } = await current.client.auth.getSession();
+    assertConnectionCurrent(current);
+    if (sessionError || !session) return 'This recovery link is invalid or has expired. Request a new one.';
+    const { error } = await current.client.auth.updateUser({ password });
+    assertConnectionCurrent(current);
+    return error ? authError(error, fallback) : null;
   } catch (error) { return authError(error, fallback); }
 }
 
