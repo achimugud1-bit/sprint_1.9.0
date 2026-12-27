@@ -69,7 +69,9 @@ test('browser approvals use the server-issued single-use token', () => {
   const tools = readFileSync(join(SRC, 'features/ai/tools/model/aiTools.ts'), 'utf8');
   assert.match(types, /approvalToken\?: string/);
   assert.match(tools, /if \(!result\.approvalToken\)/);
-  assert.match(tools, /approvalToken: result\.approvalToken/);
+  assert.match(tools, /function withServerApprovalToken/);
+  assert.match(tools, /withServerApprovalToken\(action\.value,\s*result\.approvalToken\)/);
+  assert.match(tools, /case 'click_at':[\\s\\S]*case 'select_option':[\\s\\S]*default:\\s*return null;/);
   assert.doesNotMatch(tools, /approved:\s*true/);
   assert.doesNotMatch(tools, /browserAlwaysAllowed/);
 });
