@@ -2,10 +2,10 @@ import { useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, Save } from 'lucide-react';
 import { useStore } from '../../../store/useStore';
-import { countsForWeek } from '../../../lib/compute';
+import { countsForWeek } from '../../sprint/day/model/compute';
 import { backupNow } from '../../../lib/backup';
 import { toCsv, downloadText } from '../../../lib/csv';
-import { dayByN } from '../../../data/days';
+import { dayByN } from '../../../data/plan/days';
 import { editRitualDraft, ritualDraftConflicts, ritualFields, type RitualDraft, type RitualFields } from '../../../lib/ritualDraft';
 
 const QUESTIONS = [
