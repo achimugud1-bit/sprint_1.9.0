@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { copyText } from '../lib/copyText';
+import { safeMarkdownHref } from '../shared/lib/security/safeMarkdownHref.mjs';
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
@@ -67,11 +68,17 @@ export function renderInlineMarkdown(text: string, base: string): ReactNode[] {
     } else {
       const mm = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok);
       if (mm) {
-        out.push(
-          <a key={`${base}-${i}`} href={mm[2]} target="_blank" rel="noreferrer" className="text-green underline break-all">
-            {decodeSafeEntities(mm[1])}
-          </a>,
-        );
+        const safeHref = safeMarkdownHref(mm[2]);
+        if (safeHref) {
+          out.push(
+            <a key={`${base}-${i}`} href={safeHref} target="_blank" rel="noopener noreferrer" className="text-green underline break-all">
+              {decodeSafeEntities(mm[1])}
+            </a>,
+          );
+        } else {
+          // Keep the label visible, but never make a dangerous URL clickable.
+          out.push(decodeSafeEntities(mm[1]));
+        }
       } else {
         out.push(tok);
       }
