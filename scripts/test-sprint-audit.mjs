@@ -11,10 +11,10 @@ const mocks = {
   'react/jsx-runtime': `export const jsx = (type, props) => ({ type, props });
     export const jsxs = jsx; export const Fragment = 'fragment';`,
   'lucide-react': `export const Check = 'check-icon', Zap = 'zap-icon', Lock = 'lock-icon', BookOpen = 'book-icon';`,
-  '../store/useStore': `export const useStore = (select) => select(globalThis.sprintTestStore);
+  '../../../../store/useStore': `export const useStore = (select) => select(globalThis.sprintTestStore);
     useStore.getState = () => globalThis.sprintTestStore;`,
-  './EvidenceSlot': `export default 'evidence-slot';`,
-  './TaskGuide': `export default 'task-guide';`,
+  '../../../evidence/ui/EvidenceSlot': `export default 'evidence-slot';`,
+  '../../guide/ui/TaskGuide': `export default 'task-guide';`,
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
@@ -24,7 +24,7 @@ const { outputFiles } = await build({
     export { default as Coach } from './src/screens/Coach';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', jsx: 'automatic', write: false,
   plugins: [{ name: 'mock-ui-boundaries', setup(builder) {
-    builder.onResolve({ filter: /^(react(?:\/jsx-runtime)?|lucide-react|\.\.\/store\/useStore|\.\/(EvidenceSlot|TaskGuide))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(?:react(?:\/jsx-runtime)?|lucide-react|.*store\/useStore|.*evidence\/ui\/EvidenceSlot|.*guide\/ui\/TaskGuide)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
