@@ -34,7 +34,7 @@ const toolMocks = {
   '../../../../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
   '../../../../lib/db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
   '../../../../lib/fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  '../../../browser/client/browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+  '../../../browser/client/browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; if (action.approvalToken && globalThis.browserApprovedResult) return globalThis.browserApprovedResult; return globalThis.browserResult; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',
@@ -53,6 +53,7 @@ beforeEach(() => {
   globalThis.browserActions = [];
   globalThis.browserNeedsHuman = null;
   globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  globalThis.browserApprovedResult = null;
   toolsMod.saveAiPrefs({ ...toolsMod.DEFAULT_AI_PREFS, controlEnabled: true });
 });
 
@@ -348,19 +349,42 @@ test('"Turn on and continue" turns AI control on and carries on with the task', 
   }
 });
 
-test('an approved click sends the label the person approved, so a moved control is not clicked', async () => {
-  globalThis.browserResult = { needsApproval: true, approvalLabel: 'Publish', reason: 'Thiã wants to use a control that may make a consequential change.' };
+test('an approved click sends the server-issued token and no client approval flags', async () => {
+  globalThis.browserResult = {
+    needsApproval: true, approvalLabel: 'Publish',
+    reason: 'Thiã wants to use a control that may make a consequential change.',
+    approvalToken: 'server-token-123',
+  };
+  globalThis.browserApprovedResult = {
+    page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null },
+  };
   const asked = [];
   const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
     controlEnabled: true,
     askBrowserApproval: async (label) => { asked.push(label); return 'once'; },
   });
   assert.deepEqual(asked, ['Publish']);
+  assert.equal(globalThis.browserActions.length, 2);
+  assert.equal(globalThis.browserActions[0].approvalToken, undefined);
   const sent = globalThis.browserActions.at(-1);
-  assert.equal(sent.approved, true);
-  assert.equal(sent.expectLabel, 'Publish');
+  assert.equal(sent.approvalToken, 'server-token-123');
+  assert.equal(sent.approved, undefined);
+  assert.equal(sent.expectLabel, undefined);
+  assert.equal(result.ok, true);
+});
+
+test('a missing server approval token fails closed without retrying the action', async () => {
+  globalThis.browserResult = {
+    needsApproval: true, approvalLabel: 'Publish',
+    reason: 'This action needs approval.',
+  };
+  const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
+    controlEnabled: true,
+    askBrowserApproval: async () => 'once',
+  });
   assert.equal(result.ok, false);
-  globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
+  assert.match(result.detail, /did not issue an approval token/);
+  assert.equal(globalThis.browserActions.length, 1);
 });
 
 test('a question waiting in a chat you are not viewing is announced with an Open action', async () => {
