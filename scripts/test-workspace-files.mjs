@@ -21,8 +21,8 @@ const mocks = {
       }
     }
   `,
-  '../../../../lib/supabase': 'export async function getCloudSyncContext() { return globalThis.workspaceTest.getContext(); }',
-  '../../../../lib/db': 'export const db = globalThis.workspaceTest.accountDb;',
+  '../../../../lib/supabase.ts': 'export async function getCloudSyncContext() { return globalThis.workspaceTest.getContext(); }',
+  '../../../../lib/db.ts': 'export const db = globalThis.workspaceTest.accountDb;',
 };
 
 const rows = new Map();
