@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { useStore } from '../../../store/useStore';
 import { newId, type TouchRow } from '../../../lib/db';
-import { followupsDue, localIso, weekOfDate } from '../../../lib/compute';
+import { followupsDue, localIso, weekOfDate } from '../../sprint/day/model/compute';
 import { isIsoCalendarDate } from '../../../lib/recordDates';
 import { toCsv, downloadText } from '../../../lib/csv';
-import { CHANNELS } from '../../../data/planConstants';
-import { DAYS } from '../../../data/days';
+import { CHANNELS } from '../../../data/plan/planConstants';
+import { DAYS } from '../../../data/plan/days';
 import Drawer from '../../../components/Drawer';
 import CollapsibleSection from '../../../components/CollapsibleSection';
 
