@@ -8,7 +8,7 @@ import { MAX_BACKUP_BYTES } from '../../../lib/backupFormat';
 import { pickFile } from '../../../lib/fileQueue';
 import { CloudSyncError, clearSupabase, getSupabaseConfigurationError, getSupabaseProjectUrl, isConfigured, saveSupabase, signOutNow } from '../../../lib/supabase';
 import { getSyncStatus, runSync, subscribeSyncStatus } from '../../../lib/sync';
-import Drawer from '../../../components/Drawer';
+import Drawer from '../../../shared/components/Drawer';
 
 /** More — the preview's fifth tab: ritual / evidence / settings menu, backup, cloud sync. */
 export default function More() {
