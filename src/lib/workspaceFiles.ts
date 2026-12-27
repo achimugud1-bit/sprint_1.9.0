@@ -1,1 +1,1 @@
-export * from '../features/browser/workspace/api/workspaceFiles.ts';
+export { WORKSPACE_FILE_LIMIT, workspaceFileError } from '../features/browser/workspace/model/fileValidation.ts';
