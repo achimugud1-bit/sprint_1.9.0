@@ -46,6 +46,10 @@ test('browser workspace clears the active live session when the Supabase project
   assert.match(workspaceUi, /onSession\(null\)/);
   assert.match(workspaceUi, /Cloud project changed\. Start a new hosted browser session\./);
   assert.match(workspaceUi, /unsubscribeConfig\(\)/);
+  assert.match(workspaceUi, /const projectRevision = useRef\(0\)/);
+  assert.match(workspaceUi, /projectRevision\.current \+= 1/);
+  assert.match(workspaceUi, /refreshForCurrentOwner\(\)/);
+  assert.match(workspaceUi, /if \(revision !== projectRevision\.current\) return/);
 });
 
 test('website prefers raw streaming downloads and falls back only when the route is absent', () => {
