@@ -404,7 +404,7 @@ export default function AiWorkspace({
               <div className="ai-workspace-section-head"><h3>Downloads from this session</h3><button className="ai-icon" onClick={() => setDownloadsOpen(false)} aria-label="Close downloads"><X size={15} /></button></div>
               {remoteDownloads.length ? <ul>{remoteDownloads.map((download) => <li key={download.id}>
                 <span><strong>{download.filename}</strong><small>{formatSize(download.size)}</small></span>
-                <button className="btn" disabled={transferBusy || download.tooLarge} onClick={() => void saveDownload(download)}>
+                <button className="btn" disabled={transferBusy || download.tooLarge === true} onClick={() => void saveDownload(download)}>
                   {download.tooLarge ? 'Over 25 MB' : transferBusy ? 'Saving…' : 'Save to workspace'}
                 </button>
               </li>)}</ul> : <p>No downloads in this session.</p>}
