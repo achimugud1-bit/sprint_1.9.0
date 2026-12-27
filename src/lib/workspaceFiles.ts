@@ -1,1 +1,1 @@
-export * from '../features/browser/workspace/api/workspaceFiles';
+export * from '../features/browser/workspace/api/workspaceFiles.ts';
