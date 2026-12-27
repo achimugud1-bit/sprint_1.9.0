@@ -15,6 +15,7 @@ export function lastBrowserPageUrl(): string | null { return lastPageUrl; }
 const PAGE_EVENT = 'sc:browser-page';
 const SESSION_KEY = 'sc.browser.session:';
 const MAX_BROWSER_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_BROWSER_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 async function browserResponseError(response: Response): Promise<Error> {
   const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
@@ -205,6 +206,9 @@ function fileBase64(file: File): Promise<string> {
 }
 
 export async function uploadWorkspaceFileToBrowser(sessionId: string, file: File, inputIndex: number): Promise<BrowserPageState> {
+  if (file.size > MAX_BROWSER_UPLOAD_BYTES) {
+    throw new Error('Browser uploads must be 25 MB or smaller.');
+  }
   const base64 = await fileBase64(file);
   const { result } = await request<{ page: BrowserPageState }>(`/api/browser/sessions/${encodeURIComponent(sessionId)}/upload`, {
     method: 'POST', body: JSON.stringify({ name: file.name, mimeType: file.type, base64, inputIndex }),
