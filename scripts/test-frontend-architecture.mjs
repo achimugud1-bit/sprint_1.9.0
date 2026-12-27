@@ -70,3 +70,17 @@ test('legacy plan, screen and model paths remain compatibility re-exports', () =
   assert.match(readFileSync(join(SRC, 'lib/ritualDraft.ts'), 'utf8'), /from ['"]\.\.\/features\/ritual\/model\/ritualDraft['"]/);
   assert.match(readFileSync(join(SRC, 'screens/More.tsx'), 'utf8'), /from ['"]\.\.\/features\/more\/ui\/More['"]/);
 });
+
+test('the root bootstrap preserves the router and application error boundary', () => {
+  const app = readFileSync(join(SRC, 'App.tsx'), 'utf8');
+  assert.match(app, /<HashRouter>/);
+  assert.match(app, /<AppErrorBoundary>/);
+});
+
+test('the central router preserves all eleven routes and the not-found fallback', () => {
+  const router = readFileSync(join(SRC, 'app/router/AppRoutes.tsx'), 'utf8');
+  const actual = [...router.matchAll(/<Route path="([^"]+)"/g)].map((match) => match[1]);
+  const expected = ['/', '/log', '/money', '/coach', '/guide', '/ai', '/more', '/login', '/ritual', '/evidence', '/settings', '*'];
+  assert.deepEqual(actual, expected);
+  assert.ok(router.includes('<Route path="*" element={<NotFoundPage />} />'));
+});
