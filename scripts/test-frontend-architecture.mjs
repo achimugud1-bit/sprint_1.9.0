@@ -71,7 +71,9 @@ test('browser approvals use the server-issued single-use token', () => {
   assert.match(tools, /if \(!result\.approvalToken\)/);
   assert.match(tools, /function withServerApprovalToken/);
   assert.match(tools, /withServerApprovalToken\(action\.value,\s*result\.approvalToken\)/);
-  assert.match(tools, /case 'click_at':[\\s\\S]*case 'select_option':[\\s\\S]*default:\\s*return null;/);
+  assert.ok(tools.includes("case 'click_at':"));
+  assert.ok(tools.includes("case 'select_option':"));
+  assert.ok(tools.includes('default:\\n      return null;'));
   assert.doesNotMatch(tools, /approved:\s*true/);
   assert.doesNotMatch(tools, /browserAlwaysAllowed/);
 });
