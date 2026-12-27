@@ -2,8 +2,8 @@ import { getBrowserServiceCredential } from './supabase';
 import { browserOrigin, isBrowserSiteTrusted, recordBrowserActivity, type BrowserActionName } from './browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from './browserErrors';
 import { fetchWithTimeout } from '../../../shared/lib/http/fetchWithTimeout.mjs';
-import type { BrowserPageState, BrowserControl, BrowserSession, BrowserDownload, BrowserScreenshot, BrowserAction } from '../../../shared/types/browser';
-export type { BrowserPageState, BrowserControl, BrowserSession, BrowserDownload, BrowserScreenshot, BrowserAction } from '../../../shared/types/browser';
+import type { BrowserPageState, BrowserControl, BrowserSession, BrowserDownload, BrowserScreenshot, BrowserAction, BrowserActionResult } from '../../../shared/types/browser';
+export type { BrowserPageState, BrowserControl, BrowserSession, BrowserDownload, BrowserScreenshot, BrowserAction, BrowserActionResult } from '../../../shared/types/browser';
 
 export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'click_at', 'type', 'press_key', 'select_option']);
 
