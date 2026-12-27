@@ -64,6 +64,15 @@ test('AI app-control tools persist approved guides through the guide repository'
   assert.doesNotMatch(tools, /\bdb\s*\.|\benqueue\s*\(/);
 });
 
+test('browser approvals use the server-issued single-use token', () => {
+  const types = readFileSync(join(SRC, 'shared/types/browser.ts'), 'utf8');
+  const tools = readFileSync(join(SRC, 'features/ai/tools/model/aiTools.ts'), 'utf8');
+  assert.match(types, /approvalToken\?: string/);
+  assert.match(tools, /approvalToken: result\.approvalToken/);
+  assert.doesNotMatch(tools, /approved:\s*true/);
+  assert.doesNotMatch(tools, /browserAlwaysAllowed/);
+});
+
 test('legacy plan, screen and model paths remain compatibility re-exports', () => {
   assert.match(readFileSync(join(SRC, 'data/days.ts'), 'utf8'), /from ['"]\.\/plan\/days['"]/);
   assert.match(readFileSync(join(SRC, 'lib/compute.ts'), 'utf8'), /from ['"]\.\.\/features\/sprint\/day\/model\/compute['"]/);
