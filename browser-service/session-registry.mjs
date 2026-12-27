@@ -61,7 +61,7 @@ export async function registerSession(identity, sessionId) {
 }
 
 export async function updateSessionStatus(identity, sessionId, status) {
-  if (!['stopping', 'ended', 'cleanup_failed'].includes(status)) {
+  if (!['stopping', 'stopped', 'cleanup_failed'].includes(status)) {
     throw new Error('Invalid browser session status transition.');
   }
   const query = new URLSearchParams({
@@ -73,7 +73,7 @@ export async function updateSessionStatus(identity, sessionId, status) {
   const patch = {
     status,
     updated_at: now,
-    ...(status === 'ended' ? { ended_at: now } : {}),
+    ...(status === 'stopped' ? { ended_at: now } : {}),
   };
   const rows = await registryRequest(identity, query.toString(), {
     method: 'PATCH',
@@ -95,4 +95,19 @@ export async function listOwnedActiveSessions(identity) {
   const rows = await registryRequest(identity, query.toString());
   if (!Array.isArray(rows)) throw new Error('The browser session registry returned an invalid response.');
   return rows;
+}
+
+/** Fetch exactly one owned, currently active session. RLS and the explicit user filter both apply. */
+export async function getOwnedActiveSession(identity, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  const query = new URLSearchParams({
+    select: 'session_id,user_id,status',
+    user_id: `eq.${identity.userId}`,
+    session_id: `eq.${sessionId}`,
+    status: 'eq.active',
+    limit: '1',
+  });
+  const rows = await registryRequest(identity, query.toString());
+  if (!Array.isArray(rows)) throw new Error('The browser session registry returned an invalid response.');
+  return rows[0] ?? null;
 }

@@ -53,3 +53,17 @@ connections remain process-local; the durable registry preserves ownership
 records across restarts. Multi-instance coordination and worker recovery are
 outside WP1. Apply the WP1 SQL addition in `supabase/schema.sql` before
 deploying the updated browser service.
+
+
+## WP1 migration instructions
+
+Do **not** rerun the complete legacy `supabase/schema.sql` file: its older
+policies/publication statements are not all idempotent. Apply only
+`supabase/migrations/20261227_browser_sessions.sql` in the Supabase SQL
+editor. That dedicated WP1 migration is safe to apply repeatedly.
+
+Session ownership is checked against the Supabase registry on every browser
+operation (inspect/live view, action, upload, downloads and stop), in addition
+to the in-memory connection. The registry status is `stopped` for a confirmed
+provider stop. Failed cleanup records are retried during later session-start
+attempts; they do not permanently prevent starting a new session.

@@ -50,13 +50,13 @@ test('updates a session only when the authenticated user owns the row', async ()
     return Response.json([{ session_id: 'session-123' }]);
   };
 
-  await updateSessionStatus(identityA, 'session-123', 'ended');
+  await updateSessionStatus(identityA, 'session-123', 'stopped');
 
   const parsed = new URL(captured.url);
   assert.equal(parsed.searchParams.get('user_id'), `eq.${identityA.userId}`);
   assert.equal(parsed.searchParams.get('session_id'), 'eq.session-123');
   assert.equal(captured.init.method, 'PATCH');
-  assert.equal(JSON.parse(captured.init.body).status, 'ended');
+  assert.equal(JSON.parse(captured.init.body).status, 'stopped');
   assert.ok(JSON.parse(captured.init.body).ended_at);
 });
 

@@ -147,28 +147,5 @@ create index if not exists guides_user_day on guides (user_id, day_n);
 alter publication supabase_realtime add table guides;
 
 
--- ── Hosted browser session ownership (WP1) ───────────────────────────────
--- The browser service uses the signed-in user's JWT; RLS is the ownership boundary.
-create table if not exists public.browser_sessions (
-  session_id text primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  status text not null default 'active'
-    check (status in ('active', 'stopping', 'ended', 'cleanup_failed')),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  ended_at timestamptz
-);
-
-create index if not exists browser_sessions_user_status
-  on public.browser_sessions (user_id, status, created_at);
-
-alter table public.browser_sessions enable row level security;
-
-drop policy if exists "browser_sessions_own_rows" on public.browser_sessions;
-create policy "browser_sessions_own_rows"
-  on public.browser_sessions
-  for all
-  using (user_id = auth.uid())
-  with check (user_id = auth.uid());
-
-grant select, insert, update on public.browser_sessions to authenticated;
+-- WP1 browser session ownership is installed separately using
+-- supabase/migrations/20261227_browser_sessions.sql.

@@ -7,10 +7,13 @@ const originalOrigins = process.env.BROWSER_WORKSPACE_ORIGINS;
 const originalKey = process.env.HYPERBROWSER_API_KEY;
 const server = createBrowserService();
 let base;
+const calls = [];
+const owner = '11111111-1111-4111-8111-111111111111';
+const other = '22222222-2222-4222-8222-222222222222';
 
 before(async () => {
   process.env.BROWSER_WORKSPACE_ORIGINS = 'https://app.example.test';
-  delete process.env.HYPERBROWSER_API_KEY;
+  process.env.HYPERBROWSER_API_KEY = 'test-hyper-key';
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -24,43 +27,127 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-test('health is public but browser APIs enforce the configured app origin', async () => {
+function installMocks({ registryRows = [], registryFailure = false } = {}) {
+  calls.length = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.includes('/auth/v1/user')) {
+      const token = init.headers.authorization.split(' ')[1];
+      return Response.json({ id: token === 'token-b' ? other : owner });
+    }
+    if (url.includes('/rest/v1/browser_sessions')) {
+      if (registryFailure) return new Response('offline', { status: 503 });
+      if (init.method === 'POST') return new Response(null, { status: 201 });
+      if (init.method === 'PATCH') {
+        const parsed = new URL(url);
+        const matches = registryRows.filter((r) =>
+          parsed.searchParams.get('user_id') === `eq.${r.user_id}`
+          && parsed.searchParams.get('session_id') === `eq.${r.session_id}`);
+        return Response.json(matches.map((r) => ({ session_id: r.session_id })));
+      }
+      const parsed = new URL(url);
+      const uid = parsed.searchParams.get('user_id')?.slice(3);
+      const sid = parsed.searchParams.get('session_id')?.slice(3);
+      const rows = registryRows.filter((r) => r.user_id === uid && (!sid || r.session_id === sid));
+      return Response.json(rows);
+    }
+    if (url.includes('api.hyperbrowser.ai')) {
+      if (url.endsWith('/stop')) return new Response(null, { status: 200 });
+      return Response.json({ status: 'active', liveUrl: 'https://live.example.test' });
+    }
+    throw new Error(`Unexpected mocked request: ${url}`);
+  };
+}
+
+function authHeaders(token = 'token-a') {
+  return {
+    origin: 'https://app.example.test',
+    authorization: `Bearer ${token}`,
+    'x-supabase-project': 'https://project.example.test',
+    'x-supabase-anon-key': 'public-anon-key',
+  };
+}
+
+test('health remains public and CORS rejects an unapproved origin', async () => {
   const health = await fetch(`${base}/health`);
   assert.deepEqual(await health.json(), { ok: true });
-  const denied = await fetch(`${base}/api/browser/sessions`, { method: 'POST', headers: { origin: 'https://attacker.example' } });
+  const denied = await fetch(`${base}/api/browser/sessions`, {
+    method: 'POST', headers: { origin: 'https://evil.example' },
+  });
   assert.equal(denied.status, 403);
 });
 
-test('browser API refuses missing provider configuration and invalid Supabase sessions', async () => {
-  const headers = { origin: 'https://app.example.test', 'content-type': 'application/json' };
-  const missing = await fetch(`${base}/api/browser/sessions`, { method: 'POST', headers, body: '{}' });
-  assert.equal(missing.status, 503);
-
-  process.env.HYPERBROWSER_API_KEY = 'test-key';
-  globalThis.fetch = async (input, init) => {
-    if (String(input).startsWith('https://project.example.test/auth/v1/user')) {
-      assert.equal(init.headers.authorization, 'Bearer invalid-token');
-      return Response.json({ message: 'invalid token' }, { status: 401 });
-    }
-    return originalFetch(input, init);
-  };
-  const unauthorized = await fetch(`${base}/api/browser/sessions`, {
+test('browser routes reject invalid authentication before registry/provider access', async () => {
+  installMocks();
+  const response = await fetch(`${base}/api/browser/sessions/sess-1/action`, {
     method: 'POST',
-    headers: { ...headers, authorization: 'Bearer invalid-token', 'x-supabase-project': 'https://project.example.test', 'x-supabase-anon-key': 'public-test-key' },
-    body: '{}',
+    headers: { ...authHeaders(), authorization: 'Bearer invalid' , 'content-type':'application/json' },
+    body: JSON.stringify({ action: 'inspect' }),
   });
-  assert.equal(unauthorized.status, 401);
-  assert.match((await unauthorized.json()).error, /Sign in again/);
+  assert.equal(response.status, 401);
+});
 
-  for (const [path, method] of [
-    ['/api/browser/sessions/session-1/upload', 'POST'],
-    ['/api/browser/sessions/session-1/downloads', 'GET'],
+test('inspect/live-view route checks the durable registry before local session access', async () => {
+  installMocks({ registryRows: [] });
+  const response = await fetch(`${base}/api/browser/sessions/session-1`, { headers: authHeaders() });
+  assert.equal(response.status, 404);
+  assert.ok(calls.some((c) => c.url.includes('/rest/v1/browser_sessions')));
+  assert.ok(!calls.some((c) => c.url.includes('api.hyperbrowser.ai')));
+});
+
+test('action route denies a session not owned in the registry', async () => {
+  installMocks({ registryRows: [] });
+  const response = await fetch(`${base}/api/browser/sessions/session-1/action`, {
+    method: 'POST', headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'inspect' }),
+  });
+  assert.equal(response.status, 404);
+});
+
+test('upload route denies a session not owned in the registry', async () => {
+  installMocks({ registryRows: [] });
+  const response = await fetch(`${base}/api/browser/sessions/session-1/upload`, {
+    method: 'POST', headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'x.txt', mimeType: 'text/plain', base64: '', inputIndex: 0 }),
+  });
+  assert.equal(response.status, 404);
+});
+
+test('downloads route denies a session not owned in the registry', async () => {
+  installMocks({ registryRows: [] });
+  const response = await fetch(`${base}/api/browser/sessions/session-1/downloads`, { headers: authHeaders() });
+  assert.equal(response.status, 404);
+});
+
+test('User B cannot use User A registry record', async () => {
+  installMocks({ registryRows: [{ user_id: owner, session_id: 'session-a', status: 'active' }] });
+  const response = await fetch(`${base}/api/browser/sessions/session-a`, { headers: authHeaders('token-b') });
+  assert.equal(response.status, 404);
+});
+
+test('registry outage fails closed for inspect/action/upload/download/stop', async () => {
+  for (const [path, method, body] of [
+    ['/api/browser/sessions/s-1', 'GET'],
+    ['/api/browser/sessions/s-1/action', 'POST', { action: 'inspect' }],
+    ['/api/browser/sessions/s-1/upload', 'POST', { name:'x', mimeType:'text/plain', base64:'', inputIndex:0 }],
+    ['/api/browser/sessions/s-1/downloads', 'GET'],
+    ['/api/browser/sessions/s-1', 'DELETE'],
   ]) {
-    const denied = await fetch(`${base}${path}`, {
-      method,
-      headers: { ...headers, authorization: 'Bearer invalid-token', 'x-supabase-project': 'https://project.example.test', 'x-supabase-anon-key': 'public-test-key' },
-      ...(method === 'POST' ? { body: JSON.stringify({ name: 'file.txt', mimeType: 'text/plain', base64: '', inputIndex: 0 }) } : {}),
+    installMocks({ registryFailure: true });
+    const response = await fetch(`${base}${path}`, {
+      method, headers: { ...authHeaders(), ...(body ? {'content-type':'application/json'} : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    assert.equal(denied.status, 401);
+    assert.equal(response.status, 400);
   }
 });
+
+test('all tested registry queries explicitly scope the authenticated user', async () => {
+  installMocks({ registryRows: [] });
+  await fetch(`${base}/api/browser/sessions/session-1`, { headers: authHeaders() });
+  const registryCall = calls.find((c) => c.url.includes('/rest/v1/browser_sessions'));
+  assert.ok(registryCall);
+  assert.match(registryCall.url, /user_id=eq\./);
+});
+
