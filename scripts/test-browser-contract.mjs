@@ -52,6 +52,18 @@ test('browser workspace clears the active live session when the Supabase project
   assert.match(workspaceUi, /if \(revision !== projectRevision\.current\) return/);
 });
 
+test('browser workspace invalidates sessions and resubscribes when cloud identity changes', () => {
+  assert.match(workspaceUi, /authIdentity\.uid !== uid/);
+  assert.match(workspaceUi, /Cloud account changed\. Start a new hosted browser session\./);
+  assert.match(workspaceUi, /unsubscribeAuth\(\);\s*subscribeAuth\(\);/);
+});
+
+test('workspace uploads and downloads stay bound to the owner scope captured before transfer', () => {
+  assert.match(workspaceUi, /const ownerScope = await getWorkspaceScope\(\)/);
+  assert.match(workspaceUi, /saveWorkspaceFile\(file, ownerScope\)/);
+  assert.match(workspaceUi, /if \(revision !== projectRevision\.current\) return/);
+});
+
 test('website prefers raw streaming downloads and falls back only when the route is absent', () => {
   assert.match(browserClient, /downloads\/\$\{encodedDownload\}\/content/);
   assert.match(browserClient, /response\.status === 404 \|\| response\.status === 405/);
