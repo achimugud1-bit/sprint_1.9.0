@@ -6,6 +6,10 @@ import { resolveObjectURL } from 'node:buffer';
 
 const src = new URL('../src/', import.meta.url).href;
 const stubs = {
+  '../../../../store/useStore': 'export const useStore = { getState: () => globalThis.folderTest.store };',
+  '../../../../lib/db': 'export const { db, enqueue } = globalThis.folderTest; export const newId = () => crypto.randomUUID();',
+  '../../../../lib/fileQueue': 'export function saveEvidence() { throw new Error("Unexpected saveEvidence mock path"); }',
+  '../../../browser/client/browserService': 'export const runActiveBrowserAction = async () => ({});',
   './db': 'export const { db, enqueue } = globalThis.folderTest; export const newId = () => crypto.randomUUID();',
   '../store/useStore': 'export const useStore = { getState: () => globalThis.folderTest.store };',
   './aiPrefs': 'export const loadAiPrefs = () => ({ controlEnabled: true });',
