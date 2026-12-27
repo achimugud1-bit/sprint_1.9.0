@@ -7,7 +7,7 @@ import { isIsoCalendarDate } from '../../../lib/recordDates';
 import { toCsv, downloadText } from '../../../lib/csv';
 import { CHANNELS } from '../../../data/plan/planConstants';
 import { DAYS } from '../../../data/plan/days';
-import Drawer from '../../../components/Drawer';
+import Drawer from '../../../shared/components/Drawer';
 import CollapsibleSection from '../../../shared/components/CollapsibleSection';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
