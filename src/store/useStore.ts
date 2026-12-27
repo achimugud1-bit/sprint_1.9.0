@@ -131,7 +131,7 @@ export const useStore = create<State>((set, get) => ({
 
   hydrate: async () => {
     const kvSettings = await loadSettings();
-    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...kvSettings } : DEFAULT_SETTINGS;
     const completionRows = await listTaskCompletions();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
