@@ -165,7 +165,7 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
 }
 
 export async function startBrowserSession(): Promise<BrowserSession> {
-  const { userId, result } = await request<BrowserSession>('/api/browser/sessions', { method: 'POST', body: '{}' });
+  const { userId, result } = await request<BrowserSession>('/api/browser/sessions', { method: 'POST', body: '{}' }, { timeoutMs: 60_000 });
   saveSession(userId, result.sessionId);
   return result;
 }
