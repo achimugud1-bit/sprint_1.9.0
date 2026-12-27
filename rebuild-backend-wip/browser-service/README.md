@@ -3,8 +3,7 @@
 Backend for the hosted browser workspace. Contract: `spec/contracts/browser-api.md` (copied from commit `0caaac1`, byte-identical to `rebuild/contracts/browser-api.md`).
 Machine-readable copies: `contracts/browser-api.openapi.json` and `contracts/error-codes.json`. Legacy-behaviour comparison: `PARITY.md`.
 
-**Status:** not deployed. The Render service still runs the legacy `browser-service/` at the repository root.
-This folder is not wired to Render or to the root `npm test`. Switching either is a separate, owner-approved change.
+**Status:** integrated as WIP source on `rebuild/v2-integration`, not deployed. The Render service still runs the legacy `browser-service/` at the repository root. This folder is not wired to Render. The integration workflow runs its service and RLS tests in dedicated jobs; root `npm test` remains the website/root suite.
 
 **Deployment shape:** one instance. Sessions, approval tokens and rate-limit counters live in process memory. Two instances would not share them.
 
@@ -205,7 +204,7 @@ Nothing in this list was run in this workstream. Each item needs the staging che
 - **Legacy-only behaviour not restored by design:** blind `click_at` (clicking a point with no recognized control). See `PARITY.md`.
 - **Browser failure messages are generic.** The legacy service said things such as "Click blocked, covered by X". The rebuild gives one stable message, to avoid echoing page content into errors.
 - **Upload from the workspace** is not gated by the action policy, as before.
-- **Root `npm test`** does not run this folder. Wiring it in changes the root `package.json`, which needs owner review.
+- **Root `npm test`** does not run this folder. The integration workflow has separate backend-service and RLS jobs, so no root package change is needed for the current acceptance path.
 
 ## Staging checks (after owner approval, with a test project only)
 
