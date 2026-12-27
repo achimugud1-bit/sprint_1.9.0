@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useStore } from '../../../store/useStore';
 import { getSupabaseConfigurationError, isConfigured, signInWithEmail, signOutNow, signUpWithEmail } from '../../../lib/supabase';
 import { getSyncStatus, subscribeSyncStatus } from '../../../lib/sync';
-import FlameLogo from '../../../components/FlameLogo';
+import FlameLogo from '../../../shared/components/FlameLogo';
 
 /**
  * Cloud sync sign-in. Sync only runs while a session exists — this page creates one.
