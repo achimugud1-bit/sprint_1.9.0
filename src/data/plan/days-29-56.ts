@@ -1,0 +1,322 @@
+import type { Day } from './types';
+import { ev, tk } from './days-helpers';
+
+/** PART 2 — Weeks 5–8 (Days 29–56), embedded literally from the plan. */
+export const DAYS_29_56: Day[] = [
+  {
+    n: 29, date: '2027-01-18', weekday: 'Mon', week: 5, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['Phase 2 starts.', '4-hour template.', 'Raise prices to $60–$100.', 'Start pitching $150–250 jobs today.'],
+    keyDate: 'Phase 2 begins.',
+    tasks: [
+      tk(29, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(29, 2, 'laptop', 'client', 60, 'H2: paid job delivery ($60–100).', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [
+          ev(29, 2, 1, '02-proof', 'job-before', 'Job before screenshot'),
+          ev(29, 2, 2, '02-proof', 'job-after', 'Job after screenshot'),
+        ] }),
+      tk(29, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #1 (week 5).',
+        'Include a $150–250 quote for a full build or app customization if matched.'),
+      tk(29, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(29, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 30, date: '2027-01-19', weekday: 'Tue', week: 5, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Deliver fast, over-communicate, ask for review same day.'],
+    tasks: [
+      tk(30, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(30, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(30, 2, 1, '02-proof', 'job-review-request', 'Review request screenshot')] }),
+      tk(30, 3, 'laptop', 'client', 60, 'H3: client work or proposal prep (drafting $150+ offers).', 'Client work gated; prep is allowed.',
+        { gated: true, fallback: 'Proposal prep + outreach.' }),
+      tk(30, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(30, 5, 'phone', 'outreach', 10, 'Log touches; check replies; AUTO invoice chase.', '', { auto: 'invoices' }),
+    ],
+  },
+  {
+    n: 31, date: '2027-01-20', weekday: 'Wed', week: 5, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Proposal day.'],
+    tasks: [
+      tk(31, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(31, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(31, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #2 (week 5).', ''),
+      tk(31, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(31, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 32, date: '2027-01-21', weekday: 'Thu', week: 5, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Direct outreach focus today (WhatsApp/Email to international small stores).'],
+    tasks: [
+      tk(32, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(32, 2, 'laptop', 'client', 60, 'H2: paid job delivery or direct client work.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(32, 2, 1, '04-money', 'direct-agreement', 'Written 50% upfront agreement screenshot', 'img', true)] }),
+      tk(32, 3, 'laptop', 'client', 60, 'H3: client work or proposal prep.', 'Client work gated; prep is allowed.',
+        { gated: true, fallback: 'Proposal prep + outreach.' }),
+      tk(32, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(32, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 33, date: '2027-01-22', weekday: 'Fri', week: 5, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Proposal day.', 'Ensure $150+ conversations are active.'],
+    tasks: [
+      tk(33, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(33, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(33, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #3 (week 5).', ''),
+      tk(33, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(33, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 34, date: '2027-01-23', weekday: 'Sat', week: 5, phase: 2, season: 1, type: 'deep', hours: '3h',
+    banner: ['Saturday 3-hour deep block + floor.'],
+    tasks: [
+      tk(34, 1, 'laptop', 'client', 120, 'Deep block: clear all open small jobs ($25–100) and update portfolio with proof.',
+        'Fallback if locked: portfolio build + outreach.',
+        { gated: true, fallback: 'Portfolio build + outreach.', evidence: [ev(34, 1, 1, '02-proof', 'portfolio-update', 'Portfolio update screenshot')] }),
+      tk(34, 2, 'either', 'outreach', 45, '3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(34, 3, 'laptop', 'proposal', 15, 'Optional proposal #4.', ''),
+      tk(34, 4, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 35, date: '2027-01-24', weekday: 'Sun', week: 5, phase: 2, season: 1, type: 'review', hours: '20min',
+    banner: ['Sunday review only.', 'No checkpoint today.'],
+    tasks: [
+      tk(35, 1, 'either', 'ritual', 20, 'Sunday ritual:',
+        'Count the week (touches/replies/hires/received); write one sentence worked-most + one wasted-most; set next week\'s channel mix.',
+        { evidence: [ev(35, 1, 1, '06-checkpoints', 'week5-ritual', 'Week 5 ritual CSV', 'csv', true)] }),
+    ],
+  },
+  {
+    n: 36, date: '2027-01-25', weekday: 'Mon', week: 6, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Week 6 begins.', 'Push to close $150+ conversations.'],
+    tasks: [
+      tk(36, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(36, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(36, 3, 'laptop', 'client', 60, 'H3: client work or follow up on $150+ quotes.', 'Client work gated; prep is allowed.',
+        { gated: true, fallback: 'Proposal prep + outreach.' }),
+      tk(36, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(36, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 37, date: '2027-01-26', weekday: 'Tue', week: 6, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.'],
+    tasks: [
+      tk(37, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(37, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(37, 3, 'laptop', 'client', 60, 'H3: client work or proposal prep.', 'Client work gated; prep is allowed.',
+        { gated: true, fallback: 'Proposal prep + outreach.' }),
+      tk(37, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(37, 5, 'phone', 'outreach', 10, 'Log touches; check replies; AUTO invoice chase.', '', { auto: 'invoices' }),
+    ],
+  },
+  {
+    n: 38, date: '2027-01-27', weekday: 'Wed', week: 6, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Proposal day.'],
+    tasks: [
+      tk(38, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(38, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(38, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #1 (week 6).', ''),
+      tk(38, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(38, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 39, date: '2027-01-28', weekday: 'Thu', week: 6, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.'],
+    tasks: [
+      tk(39, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(39, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(39, 3, 'laptop', 'client', 60, 'H3: client work or proposal prep.', 'Client work gated; prep is allowed.',
+        { gated: true, fallback: 'Proposal prep + outreach.' }),
+      tk(39, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(39, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 40, date: '2027-01-29', weekday: 'Fri', week: 6, phase: 2, season: 1, type: 'work', hours: '4h',
+    banner: ['4-hour template.', 'Proposal day.', 'Prepare for Season 2 transition (Feb 1).'],
+    tasks: [
+      tk(40, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(40, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(40, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #2 (week 6).', ''),
+      tk(40, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
+      tk(40, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 41, date: '2027-01-30', weekday: 'Sat', week: 6, phase: 2, season: 1, type: 'deep', hours: '3h',
+    banner: ['Saturday 3-hour deep block + floor.', 'Finish all small jobs before Feb 1 (Season 2 starts Monday, hours drop).'],
+    tasks: [
+      tk(41, 1, 'laptop', 'client', 120, 'Deep block: deliver and close all open small jobs ($25–100).',
+        'Fallback if locked: portfolio + outreach.',
+        { gated: true, fallback: 'Portfolio + outreach.', evidence: [ev(41, 1, 1, '04-money', 'small-jobs-closed', 'Small jobs closed CSV', 'csv')] }),
+      tk(41, 2, 'either', 'outreach', 45, '3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(41, 3, 'laptop', 'proposal', 15, 'Optional proposal #3.', ''),
+      tk(41, 4, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 42, date: '2027-01-31', weekday: 'Sun', week: 6, phase: 2, season: 1, type: 'checkpoint', hours: '20min',
+    banner: ['Sunday review only.', 'WEEK 6 CHECKPOINT.', 'Season 1 ends today.'],
+    keyDate: 'Week 6 checkpoint. Season 1 ends.',
+    tasks: [
+      tk(42, 1, 'either', 'ritual', 12, 'Sunday ritual', '(counts + two sentences + next-week channel mix).'),
+      tk(42, 2, 'either', 'checkpoint', 8, 'Week 6 questions:',
+        'Is a $150+ job in conversation? AUTO-computed (money.status=conversation & gross≥150). Is $100+ RECEIVED? AUTO-computed (sum(net received)≥100). If both NO: "Pivot: 100% direct outreach plus free testimonial work for two more weeks; pause Upwork spend."',
+        { evidence: [ev(42, 2, 1, '06-checkpoints', 'week6', 'Week 6 checkpoint CSV', 'csv', true)] }),
+    ],
+  },
+  {
+    n: 43, date: '2027-02-01', weekday: 'Mon', week: 7, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['SEASON 2 STARTS.', 'Learn2Earn resumes.', 'Stipend ends.', 'Daily hours drop to 1.5h (Scenario B base: 30-min outreach floor + 1h delivery/proposals).', 'Study (CS50/fCC) PAUSED until $500 received or Mar 1.', 'LumenWick polish capped at 30m max.'],
+    keyDate: 'Season 2 starts. Pick your Scenario (A/B/C) in Settings.',
+    tasks: [
+      tk(43, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', 'Never skipped.', { auto: 'followups' }),
+      tk(43, 2, 'laptop', 'client', 60, 'Client delivery or proposal writing.', 'Gated if no clearance. Fallback: outreach + portfolio.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(43, 2, 1, '02-proof', 'client-work', 'Client work screenshot')] }),
+      tk(43, 3, 'phone', 'outreach', 10, 'Log touches; check replies.',
+        'Note for app logic: If Scenario A, hours = 2.5h. If Scenario C, hours = 4h and study hour returns. Base text assumes Scenario B.'),
+    ],
+  },
+  {
+    n: 44, date: '2027-02-02', weekday: 'Tue', week: 7, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', '30-min outreach floor + 1h delivery.'],
+    tasks: [
+      tk(44, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(44, 2, 'laptop', 'client', 60, 'Client delivery or proposal writing.', 'Gated if no clearance.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(44, 2, 1, '02-proof', 'client-work', 'Client work screenshot')] }),
+      tk(44, 3, 'phone', 'outreach', 10, 'Log touches; check replies; AUTO invoice chase.', '', { auto: 'invoices' }),
+    ],
+  },
+  {
+    n: 45, date: '2027-02-03', weekday: 'Wed', week: 7, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
+    tasks: [
+      tk(45, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(45, 2, 'laptop', 'proposal', 60, 'Upwork proposal #1 (week 7) or direct client quote.', ''),
+      tk(45, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 46, date: '2027-02-04', weekday: 'Thu', week: 7, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.'],
+    tasks: [
+      tk(46, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(46, 2, 'laptop', 'client', 60, 'Client delivery or proposal writing.', 'Gated if no clearance.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(46, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 47, date: '2027-02-05', weekday: 'Fri', week: 7, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
+    tasks: [
+      tk(47, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(47, 2, 'laptop', 'proposal', 60, 'Upwork proposal #2 (week 7) or direct client quote.', ''),
+      tk(47, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 48, date: '2027-02-06', weekday: 'Sat', week: 7, phase: 2, season: 2, type: 'deep', hours: '3h',
+    banner: ['Saturday 3-hour deep block + floor.', '(Weekend deep block remains 3h regardless of weekday Scenario).'],
+    tasks: [
+      tk(48, 1, 'laptop', 'client', 120, 'Deep block: clear all open jobs and update portfolio.',
+        'Fallback if locked: portfolio + outreach.',
+        { gated: true, fallback: 'Portfolio + outreach.', evidence: [ev(48, 1, 1, '02-proof', 'portfolio-update', 'Portfolio update screenshot')] }),
+      tk(48, 2, 'either', 'outreach', 45, '3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(48, 3, 'laptop', 'proposal', 15, 'Optional proposal #3.', ''),
+      tk(48, 4, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 49, date: '2027-02-07', weekday: 'Sun', week: 7, phase: 2, season: 2, type: 'review', hours: '20min',
+    banner: ['Sunday review only.', 'First Season 2 review.'],
+    tasks: [
+      tk(49, 1, 'either', 'ritual', 20, 'Sunday ritual:',
+        'Count the week; write two sentences; set next week\'s channel mix. Ensure the 1.5h daily floor is actually fitting your Learn2Earn schedule.',
+        { evidence: [ev(49, 1, 1, '06-checkpoints', 'week7-ritual', 'Week 7 ritual CSV', 'csv', true)] }),
+    ],
+  },
+  {
+    n: 50, date: '2027-02-08', weekday: 'Mon', week: 8, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', 'Week 8 begins.', 'Push to close $150+ jobs before Week 8 checkpoint.'],
+    tasks: [
+      tk(50, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(50, 2, 'laptop', 'client', 60, 'Client delivery or follow up on $150+ quotes.', 'Gated if no clearance.',
+        { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(50, 2, 1, '02-proof', 'client-work', 'Client work screenshot')] }),
+      tk(50, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 51, date: '2027-02-09', weekday: 'Tue', week: 8, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.'],
+    tasks: [
+      tk(51, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(51, 2, 'laptop', 'client', 60, 'Client delivery.', 'Gated if no clearance.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(51, 3, 'phone', 'outreach', 10, 'Log touches; check replies; AUTO invoice chase.', '', { auto: 'invoices' }),
+    ],
+  },
+  {
+    n: 52, date: '2027-02-10', weekday: 'Wed', week: 8, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
+    tasks: [
+      tk(52, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(52, 2, 'laptop', 'proposal', 60, 'Upwork proposal #1 (week 8) or direct client quote.', ''),
+      tk(52, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 53, date: '2027-02-11', weekday: 'Thu', week: 8, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.'],
+    tasks: [
+      tk(53, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(53, 2, 'laptop', 'client', 60, 'Client delivery.', 'Gated if no clearance.',
+        { gated: true, fallback: 'Outreach + portfolio.' }),
+      tk(53, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 54, date: '2027-02-12', weekday: 'Fri', week: 8, phase: 2, season: 2, type: 'work', hours: '1.5h',
+    banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
+    tasks: [
+      tk(54, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(54, 2, 'laptop', 'proposal', 60, 'Upwork proposal #2 (week 8) or direct client quote.', ''),
+      tk(54, 3, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 55, date: '2027-02-13', weekday: 'Sat', week: 8, phase: 2, season: 2, type: 'deep', hours: '3h',
+    banner: ['Saturday 3-hour deep block + floor.', 'Final push before Week 8 checkpoint.'],
+    tasks: [
+      tk(55, 1, 'laptop', 'client', 120, 'Deep block: deliver and close all open jobs.',
+        'Fallback if locked: portfolio + outreach.',
+        { gated: true, fallback: 'Portfolio + outreach.', evidence: [ev(55, 1, 1, '04-money', 'jobs-closed', 'Jobs closed CSV', 'csv')] }),
+      tk(55, 2, 'either', 'outreach', 45, '3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
+      tk(55, 3, 'laptop', 'proposal', 15, 'Optional proposal #3.', ''),
+      tk(55, 4, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
+    ],
+  },
+  {
+    n: 56, date: '2027-02-14', weekday: 'Sun', week: 8, phase: 2, season: 2, type: 'checkpoint', hours: '20min',
+    banner: ['Sunday review only.', 'WEEK 8 CHECKPOINT.'],
+    keyDate: 'Week 8 checkpoint.',
+    tasks: [
+      tk(56, 1, 'either', 'ritual', 12, 'Sunday ritual', '(counts + two sentences + next-week channel mix).'),
+      tk(56, 2, 'either', 'checkpoint', 8, 'Week 8 question: $150+ received?',
+        'AUTO-computed (sum(net received)≥150). If NO: "Below $150 received means reset the goal honestly to $300 by week 14, or change the offer entirely. No shame, just data."',
+        { evidence: [ev(56, 2, 1, '06-checkpoints', 'week8', 'Week 8 checkpoint CSV', 'csv', true)] }),
+    ],
+  },
+];
