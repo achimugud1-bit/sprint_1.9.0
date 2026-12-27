@@ -18,7 +18,8 @@ const hook = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.startsWith(src)) {
       if (Object.hasOwn(stubs, specifier)) return { url: `mock:${specifier}`, shortCircuit: true };
-      if (specifier.startsWith('.') && !specifier.endsWith('.ts')) return next(`${specifier}.ts`, context);
+      const pathOnly = specifier.split(/[?#]/, 1)[0];
+      if (specifier.startsWith('.') && !/\.[a-z0-9]+$/i.test(pathOnly)) return next(`${specifier}.ts`, context);
     }
     return next(specifier, context);
   },
