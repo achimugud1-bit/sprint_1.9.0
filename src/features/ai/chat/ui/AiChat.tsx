@@ -22,7 +22,7 @@ import { extractDocText, isDocFile } from '../../../../lib/docText';
 import ArtifactView, { ArtifactCards } from './ArtifactView';
 import type { Artifact } from '../model/artifacts';
 import FlameLogo from '../../../../components/FlameLogo';
-import RenderMd from '../../../../components/RenderMd';
+import RenderMd from '../../../../shared/components/RenderMd';
 import StreamingReply from './StreamingReply';
 import { ASSISTANT_NAME } from '../../../../lib/assistant';
 import ChatSidebar from './ChatSidebar';
