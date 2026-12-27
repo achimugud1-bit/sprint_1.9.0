@@ -4,7 +4,7 @@ import { sumReceivedNet } from '../../../../lib/fees';
 import { ASSISTANT_NAME } from '../../../../lib/assistant';
 import { loadAiPrefs } from '../../preferences/model/aiPrefs';
 import { situationInput } from '../../tools/model/aiTools';
-import { localIso } from '../../../../lib/compute';
+import { localIso } from '../../../sprint/day/model/compute';
 import { taskLines } from '../../../../lib/situation';
 import type { ChatMode } from '../../chat/model/artifacts';
 
