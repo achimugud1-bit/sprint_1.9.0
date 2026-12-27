@@ -7,21 +7,21 @@
 import { useSyncExternalStore } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from '../../../../store/useStore';
-import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../../../../lib/aiPrompt';
+import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../../orchestration/model/aiPrompt';
 import {
   BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq, type ChatMsg,
 } from '../../providers/groq/groq';
-import { parseMode, type ChatMode } from '../../../../lib/artifacts';
-import { addPlan, takePlan } from '../../../../lib/plans';
+import { parseMode, type ChatMode } from '../../chat/model/artifacts';
+import { addPlan, takePlan } from '../../approvals/model/plans';
 import { speak } from '../../../../lib/speech';
 import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../../tools/model/aiTools';
-import { loadAiPrefs, saveAiPrefs } from '../../../../lib/aiPrefs';
+import { loadAiPrefs, saveAiPrefs } from '../../preferences/model/aiPrefs';
 import {
   buildChatContext, classifierInput, emitAiChatsChanged, formatErrorReply, isBrowserFollowUpIntent, loadAiStore, msgId,
   saveAiStore, sameTranscript, splitErrorReply, updateChatTranscript, hasRecentBrowserContext,
   type AiMsg, type AiToolChip, type RetrySource,
 } from '../../chat/model/aiChat';
-import { pushChat } from '../../../../lib/aiSync';
+import { pushChat } from '../../chat/api/aiSync';
 import { activeBrowserSessionId, lastBrowserPageUrl } from '../../../browser/client/browserService';
 import { isBrowserSiteTrusted } from '../../../browser/client/browserPreferences';
 
