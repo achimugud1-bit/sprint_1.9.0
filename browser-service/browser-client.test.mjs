@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mocks = {
-  '../../../lib/supabase': 'export const getBrowserServiceCredential = async () => ({ userId: "user-1", projectUrl: "https://project.example.test", anonKey: "public-key", accessToken: "signed-in" });',
+  './supabase': 'export const getBrowserServiceCredential = async () => ({ userId: "user-1", projectUrl: "https://project.example.test", anonKey: "public-key", accessToken: "signed-in" });',
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
@@ -13,7 +13,7 @@ const { outputFiles } = await build({
   bundle: true, format: 'esm', platform: 'node', write: false,
   define: { 'import.meta.env': JSON.stringify({ VITE_BROWSER_SERVICE_URL: 'https://browser.example.test' }) },
   plugins: [{ name: 'mock-supabase', setup(builder) {
-    builder.onResolve({ filter: /supabase$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^\.\/supabase$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
