@@ -26,7 +26,7 @@ import Coach from './screens/Coach';
 import More from './screens/More';
 import Login from './screens/Login';
 import Guide from './screens/Guide';
-import AiChat from './screens/AiChat';
+import AiChat from './features/ai/chat/ui/AiChat';
 import Ritual from './screens/Ritual';
 import EvidenceScreen from './screens/Evidence';
 import SettingsScreen from './screens/Settings';
