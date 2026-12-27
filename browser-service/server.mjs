@@ -423,7 +423,7 @@ async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedSt
     }
   }
 
-  if (stopped && (registryUnavailable || state === null)) stoppedStore.set(stoppedKey, true);
+  if (stopped && (registryUnavailable || !state)) stoppedStore.set(stoppedKey, true);
   return registryUnavailable
     ? { ok: true, warning: 'The provider confirmed the stop using this service instance’s ownership record while the registry was unavailable. Its registry row will be reconciled before another stop attempt.' }
     : { ok: true };
