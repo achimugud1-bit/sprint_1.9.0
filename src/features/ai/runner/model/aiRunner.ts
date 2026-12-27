@@ -52,8 +52,7 @@ export interface AiRun {
   browserApproval?: { label: string; reason: string; kind: 'action' | 'control' } | null;
 }
 
-export type BrowserChoice = 'once' | 'always' | 'manual';
-const browserAlwaysChats = new Set<string>();
+export type BrowserChoice = 'once' | 'manual';
 const browserApprovalWaiters = new Map<string, (choice: BrowserChoice) => void>();
 
 /** Called by the approval card. Resolves the paused browser step. */
@@ -421,8 +420,6 @@ async function execute(
           controlEnabled: canWrite && loadAiPrefs().controlEnabled,
           pointClicksAllowed: POINT_CLICK_REQUEST.test(lastUser.text ?? ''),
           askBrowserApproval: (label, reason) => askBrowserApproval(chatId, ac.signal, label, reason),
-          browserAlwaysAllowed: browserAlwaysChats.has(chatId),
-          onBrowserAlwaysAllow: () => { browserAlwaysChats.add(chatId); },
         });
         if (result.label.startsWith(NEEDS_YOU_LABEL)) {
           needsYou = true;
