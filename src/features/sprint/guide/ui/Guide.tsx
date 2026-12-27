@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronLeft, Pencil } from 'lucide-react';
 import { useStore } from '../../../../store/useStore';
-import { dayByN } from '../../../../data/days';
+import { dayByN } from '../../../../data/plan/days';
 import WeekStrip from '../../../../components/WeekStrip';
 import RenderMd from '../../../../components/RenderMd';
 import Drawer from '../../../../components/Drawer';
