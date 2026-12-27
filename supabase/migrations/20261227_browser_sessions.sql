@@ -10,6 +10,18 @@ create table if not exists public.browser_sessions (
   ended_at timestamptz
 );
 
+-- Refuse to rewrite the status constraint while legacy rows still use `ended`.
+-- Resolve these records deliberately before rerunning this migration.
+do $
+begin
+  if exists (
+    select 1 from public.browser_sessions where status = 'ended'
+  ) then
+    raise exception 'WP1 migration blocked: browser_sessions contains status=ended rows. Review and reconcile them before applying this migration.';
+  end if;
+end
+$;
+
 -- Upgrade the earlier WP1 status constraint if the first migration was applied.
 alter table public.browser_sessions
   drop constraint if exists browser_sessions_status_check;

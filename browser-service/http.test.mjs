@@ -31,9 +31,13 @@ function installMocks({ registryRows = [], registryFailure = false } = {}) {
   calls.length = 0;
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
+    // The HTTP server's own listener is real; only external auth/registry/provider
+    // calls are mocked. Pass loopback requests through to the original fetch.
+    if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) return originalFetch(input, init);
     calls.push({ url, init });
     if (url.includes('/auth/v1/user')) {
       const token = init.headers.authorization.split(' ')[1];
+      if (!['token-a', 'token-b'].includes(token)) return new Response('invalid token', { status: 401 });
       return Response.json({ id: token === 'token-b' ? other : owner });
     }
     if (url.includes('/rest/v1/browser_sessions')) {

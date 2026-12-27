@@ -111,3 +111,19 @@ export async function getOwnedActiveSession(identity, sessionId) {
   if (!Array.isArray(rows)) throw new Error('The browser session registry returned an invalid response.');
   return rows[0] ?? null;
 }
+
+
+/** Fetch one owned row in a stoppable state, including cleanup_failed retries. */
+export async function getOwnedSession(identity, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  const query = new URLSearchParams({
+    select: 'session_id,user_id,status',
+    user_id: `eq.${identity.userId}`,
+    session_id: `eq.${sessionId}`,
+    status: 'in.(active,stopping,cleanup_failed)',
+    limit: '1',
+  });
+  const rows = await registryRequest(identity, query.toString());
+  if (!Array.isArray(rows)) throw new Error('The browser session registry returned an invalid response.');
+  return rows[0] ?? null;
+}
