@@ -4,7 +4,7 @@ import { newId, type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, 
 import { feePctFor, netOf } from '../lib/fees';
 import { attachTaskIds, splitGuide } from '../features/sprint/guide/model/guideSplit';
 import { composeRaw, upsertTaskSection } from '../features/sprint/guide/model/guideEdit';
-import { arrangeGuide, getGroqKey } from '../lib/groq';
+import { arrangeGuide, getGroqKey } from '../features/ai/providers/groq/groq';
 import { tasksForScenario } from '../features/sprint/day/model/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
