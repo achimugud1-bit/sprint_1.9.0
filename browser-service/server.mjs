@@ -14,6 +14,8 @@ import { stopProviderSession } from './stop-session.mjs';
 import { cleanupOwnedRecords, logBrowserActionDuration, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const sessions = new Map();
+// A stop confirmed during a registry outage is reconciled before any later stop attempt.
+const locallyStoppedSessions = new Map();
 const lastSessionStart = new Map();
 const lastSessionEnd = new Map();
 const runUserStart = createUserStartGate();
@@ -356,10 +358,10 @@ async function createSessionInternal(identity) {
   }
 }
 
-async function endSession(id, state = sessions.get(id)) {
+async function endSession(id, state = sessions.get(id), sessionStore = sessions) {
   if (!state) return;
 
-  sessions.delete(id);
+  sessionStore.delete(id);
   lastSessionEnd.set(state.userId, Date.now());
   const result = await stopProviderSession({
     identity: state.identity,
@@ -376,22 +378,35 @@ async function endSession(id, state = sessions.get(id)) {
   if (!result.stopped) {
     throw new Error('The browser could not confirm that the session stopped. It may still be running and has been marked for cleanup; retry the stop.');
   }
+  return result;
 }
 
 async function createSession(identity) {
   return runUserStart(identity.userId, () => createSessionInternal(identity));
 }
 
-async function stopOwnedSession(identity, id) {
-  // DELETE bypasses the active-only route gate above. This lookup accepts active,
-  // stopping and cleanup_failed rows; during an outage only a matching local owner
-  // is sufficient to stop, never to inspect or control the session.
+async function stopOwnedSession(identity, id, sessionStore = sessions, stoppedStore = locallyStoppedSessions) {
+  const stoppedKey = `${identity.userId}:${id}`;
+
+  // A previous stop may have succeeded while Supabase was unavailable. Reconcile
+  // its stale row before considering another provider stop; never stop it twice.
+  if (stoppedStore.has(stoppedKey)) {
+    const record = await getOwnedSession(identity, id);
+    if (record) await updateSessionStatus(identity, id, 'stopped');
+    stoppedStore.delete(stoppedKey);
+    return { ok: true, alreadyStopped: true };
+  }
+
+  // DELETE accepts active, stopping and cleanup_failed rows. During a registry
+  // outage only a matching process-local owner is sufficient to stop.
   const { state, registryUnavailable } = await resolveOwnedStop({
-    identity, sessionId: id, lookup: getOwnedSession, getLocal: (sessionId) => sessions.get(sessionId),
+    identity, sessionId: id, lookup: getOwnedSession, getLocal: (sessionId) => sessionStore.get(sessionId),
   });
 
+  let stopped;
   if (state?.userId === identity.userId) {
-    await endSession(id, state);
+    const result = await endSession(id, state, sessionStore);
+    stopped = result.stopped;
   } else {
     const result = await stopProviderSession({
       identity, sessionId: id, updateStatus: updateSessionStatus,
@@ -402,12 +417,15 @@ async function stopOwnedSession(identity, id) {
         return response.ok;
       },
     });
-    if (!result.stopped) {
+    stopped = result.stopped;
+    if (!stopped) {
       throw new Error('The provider could not confirm the stop. This session may still be running; retry the stop or check your Hyperbrowser sessions.');
     }
   }
+
+  if (stopped && (registryUnavailable || state === null)) stoppedStore.set(stoppedKey, true);
   return registryUnavailable
-    ? { ok: true, warning: 'The session stop was sent using this service instance’s ownership record because the registry is unavailable. The session may still be running until the provider confirms it; check Hyperbrowser if it remains visible.' }
+    ? { ok: true, warning: 'The provider confirmed the stop using this service instance’s ownership record while the registry was unavailable. Its registry row will be reconciled before another stop attempt.' }
     : { ok: true };
 }
 
@@ -590,7 +608,7 @@ async function liveViewUrl(id) {
   return live.liveUrl;
 }
 
-export function createBrowserService() {
+export function createBrowserService({ sessionStore = sessions, stoppedStore = locallyStoppedSessions } = {}) {
   return createServer(async (req, res) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
     const corsOrigin = allowedOrigin(origin);
@@ -633,7 +651,7 @@ export function createBrowserService() {
       if (req.method === 'DELETE' && !match[2]) {
         // Stop has a narrow in-memory fallback during registry outages and can retry
         // rows left in cleanup_failed after a previous provider failure.
-        const stopped = await stopOwnedSession(identity, id);
+        const stopped = await stopOwnedSession(identity, id, sessionStore, stoppedStore);
         return send(res, 200, stopped, corsOrigin);
       }
       if (req.method === 'POST' && match[2] === 'action') {

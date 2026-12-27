@@ -5,7 +5,9 @@ import { createBrowserService } from './server.mjs';
 const originalFetch = globalThis.fetch;
 const originalOrigins = process.env.BROWSER_WORKSPACE_ORIGINS;
 const originalKey = process.env.HYPERBROWSER_API_KEY;
-const server = createBrowserService();
+const sessionStore = new Map();
+const stoppedStore = new Map();
+const server = createBrowserService({ sessionStore, stoppedStore });
 let base;
 const calls = [];
 const owner = '11111111-1111-4111-8111-111111111111';
@@ -155,3 +157,67 @@ test('all tested registry queries explicitly scope the authenticated user', asyn
   assert.match(registryCall.url, /user_id=eq\./);
 });
 
+
+
+test('DELETE refuses registry outage when no matching live in-memory owner exists', async () => {
+  installMocks({ registryFailure: true });
+  const response = await fetch(`${base}/api/browser/sessions/outage-no-local`, {
+    method: 'DELETE', headers: authHeaders(),
+  });
+  assert.equal(response.status, 503);
+  assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 0);
+});
+
+test('DELETE stops a live in-memory session during registry outage and reconciles its stale row later', async () => {
+  sessionStore.clear();
+  stoppedStore.clear();
+  const identity = { userId: owner, origin: 'https://project.example.test', anonKey: 'public-anon-key', accessToken: 'token-a' };
+  sessionStore.set('live-outage-session', {
+    id: 'live-outage-session', userId: owner, identity,
+    browser: { close: async () => {} },
+  });
+
+  installMocks({ registryFailure: true });
+  const first = await fetch(`${base}/api/browser/sessions/live-outage-session`, {
+    method: 'DELETE', headers: authHeaders(),
+  });
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).ok, true);
+  assert.equal(sessionStore.has('live-outage-session'), false);
+  assert.equal(stoppedStore.has(`${owner}:live-outage-session`), true);
+  assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 1);
+
+  installMocks({ registryRows: [{ user_id: owner, session_id: 'live-outage-session', status: 'active' }] });
+  const second = await fetch(`${base}/api/browser/sessions/live-outage-session`, {
+    method: 'DELETE', headers: authHeaders(),
+  });
+  assert.equal(second.status, 200);
+  assert.equal((await second.json()).alreadyStopped, true);
+  assert.equal(stoppedStore.has(`${owner}:live-outage-session`), false);
+  assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 0);
+  assert.ok(calls.some((c) => c.init.method === 'PATCH'));
+});
+
+test('DELETE retries an owned cleanup_failed registry record', async () => {
+  sessionStore.clear();
+  stoppedStore.clear();
+  installMocks({ registryRows: [{ user_id: owner, session_id: 'cleanup-retry', status: 'cleanup_failed' }] });
+  const response = await fetch(`${base}/api/browser/sessions/cleanup-retry`, {
+    method: 'DELETE', headers: authHeaders(),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 1);
+  assert.ok(calls.some((c) => c.init.method === 'PATCH'));
+});
+
+test('DELETE denies User B access to User A registry record', async () => {
+  sessionStore.clear();
+  stoppedStore.clear();
+  installMocks({ registryRows: [{ user_id: owner, session_id: 'owned-by-a', status: 'active' }] });
+  const response = await fetch(`${base}/api/browser/sessions/owned-by-a`, {
+    method: 'DELETE', headers: authHeaders('token-b'),
+  });
+  assert.equal(response.status, 404);
+  assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 0);
+});

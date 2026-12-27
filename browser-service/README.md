@@ -41,7 +41,9 @@ only the exact newly created provider session and refuses to open it.
 Registry requests use the verified user's Supabase access token and the
 project anon key. The database row-level security policy restricts access to
 the authenticated user's own rows. The browser service does not use a
-Supabase service-role key.
+Supabase service-role key. The verified user's Supabase access token is held in
+process memory with the live session state for that session's lifetime; it is
+not written to the session registry, logs, or browser-service files.
 
 Cleanup never lists or stops provider-wide sessions. When a new session
 cannot be started, the service may retry cleanup only for recorded sessions
@@ -70,7 +72,12 @@ attempts and can also be stopped manually by their owner. The manual stop route
 accepts `active`, `stopping` and `cleanup_failed` rows. A registry outage does not block stopping a process-local session whose
 in-memory owner matches the authenticated user. This fallback applies only to
 stop requests; inspect, actions, live view and transfers still fail closed.
-The response warns that provider confirmation may still be pending.
+The response warns that provider confirmation may still be pending. If a stop is
+confirmed while Supabase is unavailable, the running service keeps a process-local
+stop marker and reconciles the stale registry row when Supabase becomes available
+again, before allowing another stop attempt. This marker is not durable across a
+browser-service restart; if the service restarts before reconciliation, the row
+remains eligible for the normal owner-scoped cleanup/retry process.
 
 
 The five-second per-user start guard is reserved before profile lookup or
