@@ -33,8 +33,8 @@ export interface BrowserDownload {
   id: string;
   filename: string;
   mimeType: string;
-  size: number;
-  tooLarge: boolean;
+  size: number | null;
+  tooLarge: boolean | null;
 }
 
 export interface BrowserScreenshot { mime: string; base64: string; width: number; height: number }
