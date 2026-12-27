@@ -1,4 +1,5 @@
-import Dexie, { Table } from 'dexie';
+import Dexie, { type Table } from 'dexie';
+import { registerSprintDatabaseSchema } from './dbMigrations.mjs';
 
 export interface TaskCompletionRow { taskId: string; done: boolean; doneAt: number | null; updatedAt: number }
 export interface TouchRow {
@@ -43,29 +44,7 @@ class SprintDB extends Dexie {
 
   constructor() {
     super('sprint-command');
-    this.version(1).stores({
-      taskCompletion: 'taskId, updatedAt',
-      touches: 'id, date, status, updatedAt',
-      money: 'id, status, updatedAt',
-      rituals: 'week, updatedAt',
-      evidence: 'id, dayN, filed, updatedAt',
-      guides: 'dayN, updatedAt',
-      outbox: '++seq, synced, updatedAt',
-      kv: 'key',
-      blobs: 'id',
-    });
-    // IndexedDB cannot index boolean keys. Keep the existing data and remove
-    // the two misleading indexes; callers filter the actual boolean values.
-    this.version(2).stores({ evidence: 'id, dayN, updatedAt', outbox: '++seq, updatedAt' }).upgrade(async (tx) => {
-      const blobs = await tx.table<EvidenceBlob, string>('blobs').toArray();
-      const evidence = tx.table<EvidenceRow, string>('evidence');
-      for (const blob of blobs) {
-        const row = await evidence.get(blob.id);
-        if (row?.mode === 'queue' && !row.storagePath && blob.updatedAt === undefined && row.size === blob.data.size) {
-          await tx.table<EvidenceBlob, string>('blobs').update(blob.id, { updatedAt: row.updatedAt });
-        }
-      }
-    });
+    registerSprintDatabaseSchema(this);
   }
 }
 
