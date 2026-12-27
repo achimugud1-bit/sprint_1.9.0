@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - rebuild/v2-frontend-gemini
+      - rebuild/v2-integration
+  pull_request:
+    branches:
+      - rebuild/v2-integration
   workflow_dispatch:
 
 permissions:
@@ -38,3 +42,53 @@ jobs:
         run: |
           npm run build
           node scripts/verify-pwa-output.mjs
+
+  backend-service:
+    name: Backend browser-service tests
+    if: github.ref_name == 'rebuild/v2-integration' || github.base_ref == 'rebuild/v2-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rebuild-backend-wip/browser-service
+    steps:
+      - name: Check out integration candidate
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rebuild-backend-wip/browser-service/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Run backend unit, contract and integration suites
+        run: npm test
+
+  backend-rls:
+    name: Backend Postgres RLS tests
+    if: github.ref_name == 'rebuild/v2-integration' || github.base_ref == 'rebuild/v2-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rebuild-backend-wip/browser-service/test/db
+    steps:
+      - name: Check out integration candidate
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rebuild-backend-wip/browser-service/test/db/package-lock.json
+
+      - name: Install RLS test dependencies
+        run: npm ci
+
+      - name: Run local embedded Postgres RLS suite
+        run: npm test
