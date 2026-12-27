@@ -98,3 +98,11 @@ test('the central router preserves all eleven routes and the not-found fallback'
   assert.deepEqual(actual, expected);
   assert.ok(router.includes('<Route path="*" element={<NotFoundPage />} />'));
 });
+
+test('feature routes are lazy-loaded behind an accessible route fallback', () => {
+  const router = readFileSync(join(SRC, 'app/router/AppRoutes.tsx'), 'utf8');
+  assert.equal([...router.matchAll(/lazy\\(\\(\\) => import\\(/g)].length, 11);
+  assert.match(router, /<Suspense fallback={<RouteLoading \\/>}>/);
+  assert.match(router, /role="status"/);
+  assert.match(router, /aria-live="polite"/);
+});
