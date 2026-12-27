@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cleanupOwnedRecords, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
+import { cleanupOwnedRecords, logBrowserActionDuration, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const identity = { userId: 'user-a' };
 
 test('registration failure stops only the exact newly-created session', async () => {
   const stopped = [];
   const result = await registerSessionSafely({
+    sessionId: 'new-session-only',
     register: async () => { throw new Error('database secret response'); },
-    stop: async () => { stopped.push('new-session-only'); return true; },
+    stop: async (sessionId) => { stopped.push(sessionId); return true; },
   });
   assert.equal(result.registered, false);
   assert.equal(result.stopped, true);
@@ -65,4 +66,11 @@ test('cleanup_failed is a manually stoppable owned state', async () => {
   });
   assert.equal(result.registryUnavailable, false);
   assert.equal(result.state, null);
+});
+
+test('action logging contains duration only, never request or page secrets', () => {
+  const entries = [];
+  logBrowserActionDuration((message) => entries.push(message), 23);
+  assert.deepEqual(entries, ['browser action 23 ms']);
+  assert.doesNotMatch(entries.join(' '), /password|token|secret|page text/i);
 });

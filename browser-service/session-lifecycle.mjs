@@ -1,10 +1,10 @@
 /** Shared, mockable lifecycle decisions used by the HTTP service and tests. */
-export async function registerSessionSafely({ register, stop }) {
+export async function registerSessionSafely({ sessionId, register, stop }) {
   try {
-    await register();
+    await register(sessionId);
     return { registered: true, stopped: false };
   } catch (registrationError) {
-    const stopped = await stop().then(Boolean).catch(() => false);
+    const stopped = await stop(sessionId).then(Boolean).catch(() => false);
     return { registered: false, stopped, registrationError };
   }
 }
@@ -45,4 +45,9 @@ export async function resolveOwnedStop({ identity, sessionId, lookup, getLocal }
     throw Object.assign(new Error('Browser session not found or not owned by this account.'), { status: 404 });
   }
   return { state, registryUnavailable };
+}
+
+/** Log only elapsed time for browser actions; never log action inputs or page data. */
+export function logBrowserActionDuration(log, elapsedMs) {
+  log(`browser action ${Math.max(0, Number(elapsedMs) || 0)} ms`);
 }

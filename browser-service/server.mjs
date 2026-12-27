@@ -11,7 +11,7 @@ import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTE
 import { registerSession, updateSessionStatus, listOwnedActiveSessions, getOwnedActiveSession, getOwnedSession } from './session-registry.mjs';
 import { createUserStartGate } from './session-start-lock.mjs';
 import { stopProviderSession } from './stop-session.mjs';
-import { cleanupOwnedRecords, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
+import { cleanupOwnedRecords, logBrowserActionDuration, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
@@ -299,8 +299,9 @@ async function createSessionInternal(identity) {
 
   // The session is not usable until its owner has been durably recorded.
   const registration = await registerSessionSafely({
-    register: () => registerSession(identity, session.id),
-    stop: () => stopNewlyCreatedSession(identity, session.id),
+    sessionId: session.id,
+    register: (sessionId) => registerSession(identity, sessionId),
+    stop: (sessionId) => stopNewlyCreatedSession(identity, sessionId),
   });
   if (!registration.registered) {
     throw new Error(
@@ -638,7 +639,7 @@ export function createBrowserService() {
       if (req.method === 'POST' && match[2] === 'action') {
         const started = Date.now();
         const result = await runAction(state, await bodyJson(req));
-        console.log(`browser action ${Date.now() - started} ms`);
+        logBrowserActionDuration(console.log, Date.now() - started);
         return send(res, 200, result, corsOrigin);
       }
       return send(res, 405, { error: 'Method not allowed.' }, corsOrigin);

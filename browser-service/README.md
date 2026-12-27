@@ -51,8 +51,8 @@ when the provider does not confirm that it stopped.
 The initial deployment assumes one browser-service instance. Playwright
 connections remain process-local; the durable registry preserves ownership
 records across restarts. Multi-instance coordination and worker recovery are
-outside WP1. Apply the WP1 SQL addition in `supabase/schema.sql` before
-deploying the updated browser service.
+outside WP1. Apply only `supabase/migrations/20261227_browser_sessions.sql`
+before deploying the updated browser service; do not rerun the legacy schema.
 
 
 ## WP1 migration instructions
