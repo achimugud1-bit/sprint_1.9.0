@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { safeMarkdownHref } from '../src/shared/lib/security/safeMarkdownHref.mjs';
 import { fetchWithTimeout, RequestTimeoutError } from '../src/shared/lib/http/fetchWithTimeout.mjs';
+import { createTaskCompletion } from '../src/entities/task/model/taskCompletion.mjs';
 
 const base = 'https://sprintcommand.example/app/';
 
@@ -56,4 +57,20 @@ test('fetchWithTimeout respects a caller abort instead of reporting a timeout', 
 
 test('fetchWithTimeout validates timeout values', async () => {
   await assert.rejects(fetchWithTimeout('/bad', {}, 0, async () => new Response()), RangeError);
+});
+
+test('task-completion domain constructor records completion and undo timestamps', () => {
+  assert.deepEqual(createTaskCompletion('d01-t1', true, 123), {
+    taskId: 'd01-t1', done: true, doneAt: 123, updatedAt: 123,
+  });
+  assert.deepEqual(createTaskCompletion('d01-t1', false, 456), {
+    taskId: 'd01-t1', done: false, doneAt: null, updatedAt: 456,
+  });
+});
+
+test('task-completion domain constructor rejects malformed inputs', () => {
+  assert.throws(() => createTaskCompletion('', true, 1), TypeError);
+  assert.throws(() => createTaskCompletion('d01-t1', 'yes', 1), TypeError);
+  assert.throws(() => createTaskCompletion('d01-t1', true, -1), RangeError);
+  assert.throws(() => createTaskCompletion('d01-t1', true, Number.NaN), RangeError);
 });
