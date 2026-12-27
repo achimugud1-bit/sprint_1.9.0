@@ -1,5 +1,7 @@
 # Sprint Command Full Rebuild Blueprint
 
+> **Current delivery scope (owner clarification): website/PWA only. Native Android APK builds and physical-device/WebView checks are out of scope for this delivery. Keep existing Android project files intact; do not make them release gates.**
+
 **Blueprint:** SC-REBUILD-V2  
 **Status:** Architecture baseline for the parallel rebuild  
 **Source branch:** `arena/cf12a188-sprint-1-9-0`  
@@ -245,7 +247,7 @@ The rebuild is not complete until:
 - Production Vite build passes.
 - PWA manifest, service-worker registration and precache are verified.
 - All 11 routes render; offline-critical workflows continue to work.
-- Desktop browser and Android WebView smoke tests cover login, local records, backup/restore, AI chat and browser workspace.
+- Desktop and mobile-browser smoke tests cover login, local records, backup/restore, AI chat and browser workspace. Native Android device testing is out of scope.
 
 ### Backend gates
 - Unit and contract tests pass.
@@ -258,7 +260,7 @@ The rebuild is not complete until:
 ### Integrated gates
 - Frontend and backend contract tests pass together.
 - Full root test suite, TypeScript check, production build and web-build verification pass.
-- PWA and Android builds pass.
+- PWA and website build checks pass. Native Android builds are not a release gate.
 - No feature or data regression is accepted merely because the new code compiles.
 - Deployment configuration and required production variables are checked before release.
 - Final commit is applied to the existing Arena branch only after owner approval.
