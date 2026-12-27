@@ -14,6 +14,7 @@ const mocks = {
   }`,
   '../lib/db': 'export const { db, newId, enqueue } = globalThis.recordPersistenceTest;',
   '../../../../lib/db': 'export const { db, newId, enqueue } = globalThis.recordPersistenceTest;',
+  '../../../lib/db': 'export const { db, enqueue } = globalThis.recordPersistenceTest;',
   '../data/guideDay1.md?raw': 'export default "## Day 1";',
 };
 const hook = registerHooks({
