@@ -824,7 +824,6 @@ export default function AiChat() {
             ) : (
               <>
                 <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Allow once</button>
-                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'always')}>Allow always until reload</button>
                 <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Do it myself</button>
               </>
             )}
