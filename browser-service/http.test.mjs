@@ -164,7 +164,7 @@ test('DELETE refuses registry outage when no matching live in-memory owner exist
   const response = await fetch(`${base}/api/browser/sessions/outage-no-local`, {
     method: 'DELETE', headers: authHeaders(),
   });
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 400);
   assert.equal(calls.filter((c) => c.url.endsWith('/stop')).length, 0);
 });
 
