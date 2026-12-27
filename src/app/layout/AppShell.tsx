@@ -16,8 +16,8 @@ import { DAYS, dayByN } from '../../data/plan/days';
 import { TARGET_STRETCH, TARGET_SUCCESS } from '../../data/plan/planConstants';
 import FlameLogo from '../../components/FlameLogo';
 import { autoBackup } from '../../lib/backup';
-import ToastHost from '../../components/Toast';
-import BackgroundTaskBar from '../../components/BackgroundTaskBar';
+import ToastHost from '../providers/ToastHost';
+import BackgroundTaskBar from '../../features/ai/runner/ui/BackgroundTaskBar';
 import { useAiRuns } from '../../features/ai/runner/model/aiRunner';
 
 import AppRoutes from '../router/AppRoutes';
