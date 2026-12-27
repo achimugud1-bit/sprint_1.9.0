@@ -12,6 +12,7 @@ import { arrangeGuide, getGroqKey } from '../lib/groq';
 import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
+import { listTaskCompletions, setTaskCompletion } from '../features/sprint/day/api/taskCompletionRepository';
 
 export interface Settings {
   clearance: boolean;
@@ -168,7 +169,7 @@ export const useStore = create<State>((set, get) => ({
   hydrate: async () => {
     const kvSettings = await db.kv.get('settings');
     const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
-    const completionRows = await db.taskCompletion.toArray();
+    const completionRows = await listTaskCompletions();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
 
@@ -218,9 +219,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   toggleTask: async (taskId, done) => {
-    const now = Date.now();
-    const row = { taskId, done, doneAt: done ? now : null, updatedAt: now };
-    await saveRow(db.taskCompletion, 'taskCompletion', taskId, row);
+    const row = await setTaskCompletion(taskId, done, Date.now());
     set((s) => ({ completion: { ...s.completion, [taskId]: { done: row.done, doneAt: row.doneAt } } }));
   },
 
