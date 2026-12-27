@@ -1,6 +1,6 @@
 import Dexie, { type Table } from 'dexie';
-import { getCloudSyncContext } from '../../../../lib/supabase';
-import { db } from '../../../../lib/db';
+import { getCloudSyncContext } from '../../../../lib/supabase.ts';
+import { db } from '../../../../lib/db.ts';
 
 export const WORKSPACE_FILE_LIMIT = 25 * 1024 * 1024;
 const CLOUD_OWNER_KEY = 'cloudSyncOwner';
