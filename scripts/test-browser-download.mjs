@@ -14,7 +14,7 @@ const mocks = {
 const plugin = {
   name: 'browser-download-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^\\.\\// }, ({ path }) => Object.hasOwn(mocks, path)
+    builder.onResolve({ filter: /.*/ }, ({ path }) => Object.hasOwn(mocks, path)
       ? { path, namespace: 'browser-download-mock' } : null);
     builder.onLoad({ filter: /.*/, namespace: 'browser-download-mock' }, ({ path }) => ({ contents: mocks[path], loader: 'js' }));
   },
