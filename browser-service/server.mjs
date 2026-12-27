@@ -282,13 +282,10 @@ async function createSession(identity) {
   const sinceEnd = Date.now() - (lastSessionEnd.get(userId) ?? 0);
   if (sinceEnd < PROFILE_SAVE_WAIT_MS) await sleep(PROFILE_SAVE_WAIT_MS - sinceEnd);
 
-  let created = await startHyperbrowserSession(profileId);
-  if (!created.ok) {
-    const failedCleanupCount = await stopOwnedOrphanSessions(identity);
-    // Failed cleanup records remain visible and are retried on later start attempts;
-    // they do not permanently block creating a fresh session.
-    created = await startHyperbrowserSession(profileId);
-  }
+  // Retry cleanup for this user's durable orphan records on each start attempt.
+  // Cleanup is best-effort and never blocks creation indefinitely.
+  await stopOwnedOrphanSessions(identity).catch(() => {});
+  const created = await startHyperbrowserSession(profileId);
   if (!created.ok) throw new Error('Could not start the hosted browser. Check Hyperbrowser service setup and usage limits.');
 
   let session;
