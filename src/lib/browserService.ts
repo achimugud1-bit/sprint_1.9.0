@@ -151,8 +151,12 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
       throw new Error(unavailable);
     }
   }
-  const body = await response.json().catch(() => ({})) as T & { error?: string };
+  const body = await response.json().catch(() => ({})) as T & { error?: string; code?: string };
   if (!response.ok) {
+    // Only the explicit project-mismatch code gets the project explanation; other 403s (such as origin limits) keep their own message.
+    if (response.status === 403 && body.code === 'PROJECT_NOT_SUPPORTED') {
+      throw new Error('Browser help only works with the official Sprint Command cloud project. Open cloud settings and use the official Project URL.');
+    }
     const rawError = body.error || 'The hosted browser request failed.';
     throw new Error(stripAnsiCodes(rawError).trim() || 'The hosted browser request failed.');
   }

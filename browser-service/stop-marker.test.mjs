@@ -8,6 +8,7 @@ const originalFetch = globalThis.fetch;
 const ORIGIN = 'https://project.example.test';
 const ANON = 'anon-test-key';
 process.env.BROWSER_WORKSPACE_ORIGINS = 'https://app.example.test';
+process.env.BROWSER_SUPABASE_URL = 'https://project.example.test';
 process.env.HYPERBROWSER_API_KEY = 'hyper-test-key';
 const START_WINDOW_MS = 5200; // the service allows one new start per 5 seconds per user
 

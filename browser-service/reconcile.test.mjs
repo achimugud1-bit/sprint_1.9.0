@@ -6,6 +6,7 @@ const originalFetch = globalThis.fetch;
 const ORIGIN = 'https://project.example.test';
 const ANON = 'anon-test-key';
 process.env.BROWSER_WORKSPACE_ORIGINS = 'https://app.example.test';
+process.env.BROWSER_SUPABASE_URL = 'https://project.example.test';
 process.env.HYPERBROWSER_API_KEY = 'hyper-test-key';
 
 function setup(userId, token) {

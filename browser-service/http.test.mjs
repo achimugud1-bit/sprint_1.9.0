@@ -5,6 +5,7 @@ import { createBrowserService } from './server.mjs';
 const originalFetch = globalThis.fetch;
 const originalOrigins = process.env.BROWSER_WORKSPACE_ORIGINS;
 const originalKey = process.env.HYPERBROWSER_API_KEY;
+const originalPin = process.env.BROWSER_SUPABASE_URL;
 const sessionStore = new Map();
 const stoppedStore = new Map();
 const server = createBrowserService({ sessionStore, stoppedStore });
@@ -15,6 +16,7 @@ const other = '22222222-2222-4222-8222-222222222222';
 
 before(async () => {
   process.env.BROWSER_WORKSPACE_ORIGINS = 'https://app.example.test';
+  process.env.BROWSER_SUPABASE_URL = 'https://project.example.test';
   process.env.HYPERBROWSER_API_KEY = 'test-hyper-key';
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -24,6 +26,8 @@ after(async () => {
   globalThis.fetch = originalFetch;
   if (originalOrigins === undefined) delete process.env.BROWSER_WORKSPACE_ORIGINS;
   else process.env.BROWSER_WORKSPACE_ORIGINS = originalOrigins;
+  if (originalPin === undefined) delete process.env.BROWSER_SUPABASE_URL;
+  else process.env.BROWSER_SUPABASE_URL = originalPin;
   if (originalKey === undefined) delete process.env.HYPERBROWSER_API_KEY;
   else process.env.HYPERBROWSER_API_KEY = originalKey;
   await new Promise((resolve) => server.close(resolve));

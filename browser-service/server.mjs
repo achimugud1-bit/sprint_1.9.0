@@ -12,6 +12,7 @@ import { registerSession, updateSessionStatus, listOwnedActiveSessions, getOwned
 import { createUserStartGate } from './session-start-lock.mjs';
 import { stopProviderSession } from './stop-session.mjs';
 import { cleanupOwnedRecords, logBrowserActionDuration, pruneStaleMarkers, registerSessionSafely, resolveOwnedStop } from './session-lifecycle.mjs';
+import { normalizeProjectUrl, pinnedSupabaseOrigin, SUPABASE_PIN_ENV } from './supabase-pin.mjs';
 
 const sessions = new Map();
 // A stop confirmed during a registry outage is reconciled before any later stop attempt.
@@ -137,13 +138,19 @@ async function bodyJson(req, maxBytes = MAX_BODY_BYTES) {
   try { return JSON.parse(body); } catch { throw Object.assign(new Error('Request JSON is invalid.'), { status: 400 }); }
 }
 
+// Only the pinned Supabase project may issue identities. Checked before any outbound request.
 function projectOrigin(req) {
-  let url;
-  try { url = new URL(req.headers['x-supabase-project']); } catch { throw Object.assign(new Error('Sign in to cloud sync before opening the browser.'), { status: 401 }); }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
-    throw Object.assign(new Error('The configured cloud project is not valid.'), { status: 401 });
+  const pinned = pinnedSupabaseOrigin();
+  if (!pinned) {
+    throw Object.assign(new Error(`Browser service is not configured. Set ${SUPABASE_PIN_ENV} to the Sprint Command project URL.`), { status: 503 });
   }
-  return url.origin;
+  const requested = req.headers['x-supabase-project'];
+  const origin = typeof requested === 'string' ? normalizeProjectUrl(requested) : null;
+  if (!origin) throw Object.assign(new Error('Sign in to cloud sync before opening the browser.'), { status: 401 });
+  if (origin !== pinned) {
+    throw Object.assign(new Error('This cloud project is not supported by the browser service. Use the official Sprint Command project.'), { status: 403, code: 'PROJECT_NOT_SUPPORTED' });
+  }
+  return pinned;
 }
 
 async function authenticate(req) {
@@ -696,7 +703,9 @@ export function createBrowserService({ sessionStore = sessions, stoppedStore = l
       return send(res, 405, { error: 'Method not allowed.' }, corsOrigin);
     } catch (error) {
       const status = Number(error?.status) || 400;
-      return send(res, status, { error: error instanceof Error ? error.message : 'Browser request failed.' }, corsOrigin);
+      // Only a fixed, documented code is passed through; other errors keep the plain { error } shape.
+      const code = error?.code === 'PROJECT_NOT_SUPPORTED' ? { code: error.code } : {};
+      return send(res, status, { error: error instanceof Error ? error.message : 'Browser request failed.', ...code }, corsOrigin);
     }
   });
 }

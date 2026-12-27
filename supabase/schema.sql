@@ -148,4 +148,5 @@ alter publication supabase_realtime add table guides;
 
 
 -- WP1 browser session ownership is installed separately using
--- supabase/migrations/20261227_browser_sessions.sql.
+-- supabase/migrations/20261227_browser_sessions.sql, followed by
+-- supabase/migrations/20261227_browser_sessions_grants_rls_hardening.sql.

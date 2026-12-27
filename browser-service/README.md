@@ -10,13 +10,26 @@ Set these service environment variables:
 
 - `HYPERBROWSER_API_KEY`: secret API key from Hyperbrowser. Never put this in the web build or GitHub variables.
 - `BROWSER_WORKSPACE_ORIGINS`: comma-separated exact HTTPS origins allowed to call the service, for example `https://sprint.example.com`.
+- `BROWSER_SUPABASE_URL`: required. The official Sprint Command Supabase project URL, for example `https://<project-ref>.supabase.co`. This is public configuration, not a secret. It is the only identity provider the service accepts.
 - `PORT`: optional; defaults to `8787`.
 
-The web service verifies each request's access token against the Supabase project configured in Sprint Command. Users must already be signed in to cloud sync. Only session state and the live view URL are returned to that same signed-in user.
+Every browser request must send an `x-supabase-project` header that matches `BROWSER_SUPABASE_URL` after normalization (scheme, host case, and a trailing slash are ignored). The check runs before any authentication request, registry call, or Hyperbrowser call:
+
+- Missing, duplicated, or malformed `x-supabase-project` returns 401.
+- A well-formed project URL that differs from `BROWSER_SUPABASE_URL` returns 403.
+- If `BROWSER_SUPABASE_URL` is missing or malformed, every browser route returns 503 until it is fixed. `/health` still returns 200.
+
+The web service then verifies each request's access token against the pinned project. Users must already be signed in to cloud sync. Only session state and the live view URL are returned to that same signed-in user. Ownership checks and registry access are unchanged.
+
+Set `BROWSER_SUPABASE_URL` before, or in the same deploy as, the code that enforces it. Deploy order: set the service's `BROWSER_SUPABASE_URL` first, then deploy the web build.
+
+A foreign project is rejected with HTTP 403 and the JSON field `"code": "PROJECT_NOT_SUPPORTED"`. Only that code shows the "official Project URL" explanation in the web app. Other 403 responses, such as a disallowed origin, keep their own message.
 
 ## Configure the web build
 
 In the GitHub repository, add the Actions repository variable `VITE_BROWSER_SERVICE_URL` with the deployed service's base URL, without a trailing slash. The Android workflow already passes this variable into the Vite web build. When unset, the workspace remains available for local files but browser-session controls stay disabled.
+
+Supabase project URL: the web app reads its project from two places. A Project URL the user saves in cloud settings (stored on the device) takes precedence. If none is saved, the build-time `VITE_SUPABASE_URL` (and `VITE_SUPABASE_ANON_KEY`) is used. Whichever applies, the effective runtime Supabase project URL must be the same origin as the service's `BROWSER_SUPABASE_URL`. Otherwise every browser request is rejected. Keep `VITE_SUPABASE_URL` equal to `BROWSER_SUPABASE_URL` for the official project, and make sure no saved cloud setting points elsewhere.
 
 Do not put the Hyperbrowser key in the Vite variable. The browser service owns that secret.
 
@@ -53,16 +66,27 @@ when the provider does not confirm that it stopped.
 The initial deployment assumes one browser-service instance. Playwright
 connections remain process-local; the durable registry preserves ownership
 records across restarts. Multi-instance coordination and worker recovery are
-outside WP1. Apply only `supabase/migrations/20261227_browser_sessions.sql`
-before deploying the updated browser service; do not rerun the legacy schema.
+outside WP1. Apply the two WP1 migrations in order, as described under WP1 migration
+instructions, before deploying the updated browser service; do not rerun the legacy schema.
 
 
 ## WP1 migration instructions
 
 Do **not** rerun the complete legacy `supabase/schema.sql` file: its older
-policies/publication statements are not all idempotent. Apply only
-`supabase/migrations/20261227_browser_sessions.sql` in the Supabase SQL
-editor. That dedicated WP1 migration is safe to apply repeatedly.
+policies/publication statements are not all idempotent. Apply these two WP1
+migrations, in this order, in the Supabase SQL editor:
+
+1. `supabase/migrations/20261227_browser_sessions.sql` creates the registry table
+   and its index.
+2. `supabase/migrations/20261227_browser_sessions_grants_rls_hardening.sql`
+   restricts the ownership policy to `authenticated`, removes table privileges
+   from `anon` and `authenticated`, and re-grants only select, insert and update
+   to `authenticated`.
+
+Both files are safe to apply repeatedly. The hardening migration is already
+applied to the live Sprint Command project; new environments must apply both.
+A new environment that applies only the first file is missing the hardening and
+must not be used.
 
 Session ownership is checked against the Supabase registry on every browser
 operation (inspect/live view, action, upload, downloads and stop), in addition
