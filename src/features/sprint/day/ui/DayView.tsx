@@ -1,8 +1,8 @@
 import { Check, Moon } from 'lucide-react';
-import { dayByN } from '../../../../data/days';
-import { OUTREACH_FLOOR, TARGET_SUCCESS } from '../../../../data/planConstants';
+import { dayByN } from '../../../../data/plan/days';
+import { OUTREACH_FLOOR, TARGET_SUCCESS } from '../../../../data/plan/planConstants';
 import { useStore } from '../../../../store/useStore';
-import { followupsDue, invoicesDue, localIso, tasksForScenario } from '../../../../lib/compute';
+import { followupsDue, invoicesDue, localIso, tasksForScenario } from '../model/compute';
 import { sumReceivedNet } from '../../../../lib/fees';
 import WeekStrip from '../../../../components/WeekStrip';
 import TaskRow from '../../../../components/TaskRow';
