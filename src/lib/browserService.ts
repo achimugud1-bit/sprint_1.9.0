@@ -1,6 +1,7 @@
 import { getBrowserServiceCredential } from './supabase';
 import { browserOrigin, isBrowserSiteTrusted, recordBrowserActivity, type BrowserActionName } from './browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from './browserErrors';
+import { fetchWithTimeout } from '../shared/lib/http/fetchWithTimeout.mjs';
 
 export interface BrowserPageState {
   url: string;
@@ -117,11 +118,11 @@ export function shouldRetryStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504;
 }
 
-async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean } = {}): Promise<{ userId: string; result: T }> {
+async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean; timeoutMs?: number } = {}): Promise<{ userId: string; result: T }> {
   const base = browserServiceUrl();
   if (!base) throw new Error('The hosted browser service is not configured for this web app yet.');
   const credential = await getBrowserServiceCredential();
-  const send = () => fetch(`${base}${path}`, {
+  const send = () => fetchWithTimeout(`${base}${path}`, {
     ...init,
     headers: {
       'content-type': 'application/json',
@@ -131,7 +132,7 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
       ...init?.headers,
     },
     cache: 'no-store',
-  });
+  }, options.timeoutMs ?? 25_000);
   // Only read-only requests are retried, so a retry can never repeat a click or a form submit.
   // The service can take a while to wake after it has been idle; one retry covers that.
   const unavailable = 'The hosted browser service did not respond. Try again in a moment.';
@@ -187,7 +188,7 @@ export async function runBrowserAction(sessionId: string, action: BrowserAction)
     const readOnly = action.action === 'inspect' || action.action === 'screenshot';
     const { result } = await request<BrowserActionResult>(
       `/api/browser/sessions/${encodeURIComponent(sessionId)}/action`, { method: 'POST', body: JSON.stringify(action) },
-      { retry: readOnly },
+      { retry: readOnly, timeoutMs: 30_000 },
     );
     return result;
   } catch (error) {
@@ -229,7 +230,7 @@ export async function uploadWorkspaceFileToBrowser(sessionId: string, file: File
   const base64 = await fileBase64(file);
   const { result } = await request<{ page: BrowserPageState }>(`/api/browser/sessions/${encodeURIComponent(sessionId)}/upload`, {
     method: 'POST', body: JSON.stringify({ name: file.name, mimeType: file.type, base64, inputIndex }),
-  });
+  }, { timeoutMs: 60_000 });
   return result.page;
 }
 
@@ -243,6 +244,8 @@ export async function listBrowserDownloads(sessionId: string): Promise<BrowserDo
 export async function getBrowserDownload(sessionId: string, downloadId: string): Promise<File> {
   const { result } = await request<{ filename: string; mimeType: string; base64: string }>(
     `/api/browser/sessions/${encodeURIComponent(sessionId)}/downloads/${encodeURIComponent(downloadId)}`,
+    undefined,
+    { timeoutMs: 60_000 },
   );
   const decoded = atob(result.base64);
   const bytes = new Uint8Array(decoded.length);
