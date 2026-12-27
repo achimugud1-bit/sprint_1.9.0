@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { currentDayNumber, dayByN } from '../data/days';
+import { currentDayNumber, dayByN } from '../data/plan/days';
 import { newId, type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow } from '../lib/db';
 import { feePctFor, netOf } from '../lib/fees';
 import { attachTaskIds, splitGuide } from '../lib/guideSplit';
