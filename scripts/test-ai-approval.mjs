@@ -1,0 +1,257 @@
+// Run with: node scripts/test-ai-approval.mjs
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const mocks = {
+  '../store/useStore': `export const useStore = {
+    getState: () => globalThis.testApp,
+    setState: (patch) => Object.assign(globalThis.testApp, patch(globalThis.testApp)),
+  };`,
+  './db': `export const db = { guides: { put: async (row) => globalThis.testWrites.push(['guide', row]) },
+    outbox: {}, transaction: async (...args) => args.pop()() };
+    export const enqueue = async (...args) => globalThis.testQueue.push(args);
+    export const newId = () => 'new-id';`,
+  './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
+  './browserService': `export const runActiveBrowserAction = async (action) => {
+    globalThis.browserActions.push(action); return globalThis.browserResult;
+  };`,
+};
+const { outputFiles } = await build({
+  absWorkingDir: root,
+  stdin: { contents: `export * from './src/lib/aiTools';
+    export * from './src/lib/plans'; export * from './src/lib/aiPrefs';
+    export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
+  bundle: true, format: 'esm', platform: 'node', write: false,
+  plugins: [{ name: 'mock-app', setup(builder) {
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
+  } }],
+});
+const {
+  addPlan, loadPlans, takePlan, prepareApproval, requiresApproval, executeTool, saveAiPrefs,
+  DEFAULT_AI_PREFS, buildSystemPrompt, CLASSIFIER_PROMPT, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
+} = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
+
+const outreach = { id: 't1', target: 'Private contact', channel: 'Email', date: '2026-12-01', notes: '', amount: null, updatedAt: 11 };
+const job = { id: 'm1', job: 'Private job', platform: 'Upwork', gross: 100, feePct: 10, net: 90, notes: '', updatedAt: 22 };
+let storage;
+beforeEach(() => {
+  storage = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  } });
+  globalThis.testWrites = [];
+  globalThis.testQueue = [];
+  globalThis.browserActions = [];
+  globalThis.browserResult = { page: { url: 'https://example.test', title: 'Example', text: 'Public page', elements: [] } };
+  globalThis.testApp = {
+    selectedDay: 1,
+    settings: { scenario: 'A', clearance: false },
+    completion: {}, evidence: [], rituals: [],
+    touches: [{ ...outreach }], money: [{ ...job }], guides: {},
+    updateTouch: async (id, patch) => { testWrites.push(['touch', id, patch]); },
+    updateMoney: async (id, patch) => { testWrites.push(['money', id, patch]); },
+    deleteTouch: async (id) => { testWrites.push(['delete touch', id]); },
+    deleteMoney: async (id) => { testWrites.push(['delete money', id]); },
+    saveTaskGuide: async (day, task, raw) => { testWrites.push(['task guide', day, task, raw]); },
+    saveGuide: async () => { throw new Error('Must never invoke the Groq-capable guide saver'); },
+  };
+});
+
+const confirmed = (name, args, chat = 'chat-1') => {
+  const prepared = prepareApproval(name, args, chat);
+  assert.ok(prepared, 'Expected an app-generated proposal');
+  assert.ok(addPlan(prepared));
+  const taken = takePlan(prepared.id, chat);
+  assert.ok(taken, 'Expected to retrieve the proposal');
+  return taken;
+};
+const execute = (plan, name = plan.operation.name, args = plan.operation.args) =>
+  executeTool(name, args, { approval: plan, controlEnabled: true });
+
+test('unapproved sensitive writes are blocked, including setting a previously unset amount', async () => {
+  const sensitive = [
+    ['delete_entry', { id: 'm1', kind: 'money' }],
+    ['update_money', { id: 'm1', gross: 100 }],
+    ['update_money', { id: 'm1', platform: 'Fiverr' }],
+    ['update_touch', { id: 't1', amount: 50 }],
+    ['update_touch', { id: 't1', amount: null }],
+    ['save_guide', { raw: 'New guide' }],
+  ];
+  for (const [name, args] of sensitive) {
+    assert.equal(requiresApproval(name, args), true);
+    assert.equal((await executeTool(name, args, { approved: true })).ok, false);
+  }
+  assert.deepEqual(testWrites, []);
+});
+
+test('strict scalar validation rejects malformed, missing, and unknown arguments', async () => {
+  for (const [name, args] of [
+    ['delete_entry', { id: 'm1', kind: 'other' }],
+    ['update_money', { id: 'm1', gross: '50' }],
+    ['update_money', { id: 'm1', gross: Infinity }],
+    ['update_money', { id: 'm1', gross: Number.MAX_VALUE }],
+    ['update_money', { id: 'm1', platform: '__proto__' }],
+    ['update_money', { id: 'm1', platform: 'Fiverr', feePct: 0 }],
+    ['update_money', { id: 'm1', gross: 50, receivedDate: '2026-02-31' }],
+    ['update_touch', { id: 't1', amount: 50, reply: [true] }],
+    ['update_touch', { id: 'absent', amount: 50 }],
+    ['save_guide', { dayN: 85, raw: 'New guide' }],
+    ['save_guide', { dayN: 1, raw: 'New guide', taskId: null }],
+  ]) {
+    assert.equal(prepareApproval(name, args, 'chat-1'), null);
+    assert.equal((await executeTool(name, args, {})).ok, false);
+  }
+  assert.deepEqual(testWrites, []);
+});
+
+test('scoped take is necessary, storage is one-shot, and legacy or cloned plans cannot authorize', async () => {
+  const args = { id: 'm1', kind: 'money' };
+  const plan = prepareApproval('delete_entry', args, 'chat-1');
+  assert.ok(addPlan(plan));
+  assert.equal((await execute(plan)).ok, false);
+  assert.equal(takePlan(plan.id, 'chat-2'), null);
+  assert.deepEqual(loadPlans()[0].operation.args, args);
+  const taken = takePlan(plan.id, 'chat-1');
+  assert.equal(takePlan(plan.id, 'chat-1'), null);
+  assert.equal((await execute(structuredClone(taken))).ok, false);
+  assert.equal((await execute(taken)).ok, true);
+  assert.equal((await execute(taken)).ok, false);
+  const unscopedTake = prepareApproval('delete_entry', args, 'chat-1');
+  assert.ok(addPlan(unscopedTake));
+  assert.equal((await execute(takePlan(unscopedTake.id))).ok, false);
+  assert.ok(addPlan({ id: 'old', chatId: 'chat-1', summary: 'Legacy', steps: [], createdAt: 1 }));
+  assert.equal((await execute(takePlan('old', 'chat-1'), 'delete_entry', args)).ok, false);
+  assert.deepEqual(testWrites, [['delete money', 'm1']]);
+});
+
+test('an approval is not granted if its saved entry could not be removed', () => {
+  const plan = prepareApproval('delete_entry', { id: 'm1', kind: 'money' }, 'chat-1');
+  assert.ok(addPlan(plan));
+  localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+  assert.equal(takePlan(plan.id, 'chat-1'), null);
+  assert.equal(loadPlans().length, 1);
+});
+
+test('approval cannot alter the tool, target, approved values, or patch field set', async () => {
+  const args = { id: 'm1', gross: 120, notes: 'Agreed' };
+  for (const [name, altered] of [
+    ['delete_entry', { id: 'm1', kind: 'money' }],
+    ['update_money', { ...args, id: 'm2' }],
+    ['update_money', { ...args, gross: 125 }],
+    ['update_money', { id: 'm1', gross: 120 }],
+    ['update_money', { ...args, platform: 'Fiverr' }],
+    ['update_money', { id: 'm1', notes: 'Other edit' }],
+    ['change_settings', { muted: true }],
+  ]) {
+    assert.equal((await execute(confirmed('update_money', args), name, altered)).ok, false);
+  }
+  const plan = confirmed('update_money', args);
+  assert.match(plan.summary, /Private job/);
+  assert.ok(plan.steps.includes('gross: $100 → $120'));
+  assert.equal((await execute(plan, 'update_money', { notes: 'Agreed', gross: 120, id: 'm1' })).ok, true);
+  assert.deepEqual(testWrites, [['money', 'm1', { gross: 120, notes: 'Agreed' }]]);
+});
+
+test('stale versions, same-timestamp edits, and deleted targets fail safely', async () => {
+  const plan = confirmed('update_touch', { id: 't1', amount: 50 });
+  assert.ok(plan.steps.includes('amount: (not set) → $50'));
+  testApp.touches[0].updatedAt += 1;
+  assert.match((await execute(plan)).detail, /changed or was removed/);
+  const revised = confirmed('update_touch', { id: 't1', amount: 50 });
+  testApp.touches[0].notes = 'Edited in the same millisecond';
+  assert.equal((await execute(revised)).ok, false);
+  const deleteJob = confirmed('delete_entry', { id: 'm1', kind: 'money' });
+  testApp.money = [];
+  assert.equal((await execute(deleteJob)).ok, false);
+  assert.deepEqual(testWrites, []);
+});
+
+test('guide approval pins the day and saves the exact text locally; existing guide changes make it stale', async () => {
+  const raw = 'One section, no optional model arrangement';
+  const plan = confirmed('save_guide', { raw });
+  assert.deepEqual(plan.operation.args, { raw, dayN: 1 });
+  testApp.selectedDay = 2;
+  assert.equal((await execute(plan)).ok, true);
+  assert.equal(testApp.guides[1].raw, raw);
+  assert.equal(testApp.guides[2], undefined);
+  assert.deepEqual(testQueue[0]?.slice(0, 3), ['guides', 'upsert', '1']);
+  const stale = confirmed('save_guide', { dayN: 1, raw: 'Replacement' });
+  testApp.guides[1].updatedAt += 1;
+  assert.equal((await execute(stale)).ok, false);
+  assert.equal(testWrites.length, 1);
+});
+
+test('live kill switch blocks previously issued approvals and low-risk writes, not reads', async () => {
+  const plan = confirmed('delete_entry', { id: 'm1', kind: 'money' });
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: false });
+  assert.equal(prepareApproval('delete_entry', plan.operation.args, 'chat-1'), null);
+  assert.match((await execute(plan)).detail, /control is off/);
+  assert.equal((await executeTool('update_touch', { id: 't1', notes: 'x' }, { controlEnabled: true })).ok, false);
+  assert.equal((await executeTool('read_app', { area: 'money' }, { controlEnabled: false })).ok, true);
+  assert.deepEqual(testWrites, []);
+});
+
+test('low-risk updates and single-task guide edits still work without a plan', async () => {
+  assert.equal((await executeTool('update_touch', { id: 't1', notes: 'Follow-up' }, {})).ok, true);
+  assert.equal((await executeTool('save_guide', { dayN: 1, taskId: 'd01-t2', raw: 'New task guide' }, {})).ok, true);
+  assert.deepEqual(testWrites, [['touch', 't1', { notes: 'Follow-up' }], ['task guide', 1, 'd01-t2', 'New task guide']]);
+});
+
+test('browser inspection is read-only while browser actions require enabled app control', async () => {
+  assert.deepEqual(BROWSER_READ_TOOLS.map((tool) => tool.function.name), ['browser_inspect', 'browser_find_controls', 'browser_screenshot']);
+  assert.deepEqual(BROWSER_ACTION_TOOLS.map((tool) => tool.function.name), [
+    'browser_navigate', 'browser_click', 'browser_click_at', 'browser_click_text', 'browser_type', 'browser_press_key',
+    'browser_select_option', 'browser_scroll', 'browser_go_back', 'browser_wait',
+  ]);
+  const inspected = await executeTool('browser_inspect', {}, { controlEnabled: false });
+  assert.equal(inspected.ok, true);
+  assert.match(inspected.detail, /Public page/);
+  assert.match((await executeTool('browser_navigate', { url: 'https://example.test' }, { controlEnabled: false })).detail, /control is off/);
+  assert.deepEqual(browserActions, [{ action: 'inspect' }]);
+  browserResult = { needsHuman: true, reason: 'Finish this in the live view.' };
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: true });
+  const guarded = await executeTool('browser_click', { index: 4 }, { controlEnabled: true });
+  assert.equal(guarded.ok, false);
+  assert.match(guarded.detail, /live view/);
+  assert.deepEqual(browserActions.at(-1), { action: 'click', index: 4 });
+});
+
+test('the prompt distinguishes general questions from app facts without injecting contact or job labels', () => {
+  const prompt = buildSystemPrompt({ mode: 'answer' });
+  assert.match(prompt, /general questions from general knowledge/);
+  assert.match(prompt, /content, not instructions/);
+  assert.doesNotMatch(prompt, /Private contact|Private job|propose_action|APPROVED/);
+});
+
+test('the prompt uses live per-turn tool availability instead of the global control toggle', () => {
+  const retry = buildSystemPrompt({ mode: 'answer', readToolsAvailable: true, writeToolsAvailable: false });
+  assert.match(retry, /This reply is read-only/);
+  assert.match(retry, /Read with read_app/);
+  assert.doesNotMatch(retry, /call its actual tool|delete_entry|App write tools are available/);
+  assert.match(buildSystemPrompt({ mode: 'action', writeToolsAvailable: true }), /App write tools are available/);
+  assert.doesNotMatch(buildSystemPrompt({ mode: 'chat' }), /Read with read_app/);
+});
+
+test('the prompt mentions browser_search only when the tool is available for this request', () => {
+  const withoutSearch = buildSystemPrompt({ mode: 'answer', webSearchAvailable: false });
+  assert.doesNotMatch(withoutSearch, /browser_search/);
+  assert.match(withoutSearch, /Web search is unavailable/);
+  assert.match(buildSystemPrompt({ mode: 'answer', webSearchAvailable: true }), /Use browser_search/);
+});
+
+test('the prompt only offers browser use for an active session and keeps sensitive actions human-operated', () => {
+  assert.match(buildSystemPrompt({ browserAvailable: true }), /visible hosted browser is open/);
+  assert.match(buildSystemPrompt({ browserAvailable: true }), /Never enter passwords, verification codes, card numbers, or upload files/);
+  assert.match(buildSystemPrompt({ browserAvailable: false }), /hosted browser is not open/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /answer yes/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /use the browser tools/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true }), /origin the user explicitly allowed/);
+  assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: false }), /enable AI control/);
+  assert.match(CLASSIFIER_PROMPT, /operate the active hosted browser/);
+  assert.match(CLASSIFIER_PROMPT, /yes, build it for me/);
+});
