@@ -27,7 +27,7 @@ async function lastVerifiedScope(): Promise<string> {
  * An account/project ownership mismatch throws and therefore cannot fall through
  * to another account's cached workspace files.
  */
-async function activeWorkspaceScope(): Promise<string> {
+export async function getWorkspaceScope(): Promise<string> {
   const context = await getCloudSyncContext();
   return context?.scope ?? lastVerifiedScope();
 }
@@ -51,10 +51,13 @@ class WorkspaceDB extends Dexie {
 
 const workspaceDb = new WorkspaceDB();
 
-export async function saveWorkspaceFile(file: File): Promise<WorkspaceFile> {
+export async function saveWorkspaceFile(file: File, expectedOwnerScope?: string): Promise<WorkspaceFile> {
   const error = workspaceFileError(file);
   if (error) throw new Error(error);
-  const ownerScope = await activeWorkspaceScope();
+  const ownerScope = await getWorkspaceScope();
+  if (expectedOwnerScope !== undefined && ownerScope !== expectedOwnerScope) {
+    throw new Error('The cloud project or account changed before this file could be saved. Please retry.');
+  }
   const row: WorkspaceFile = {
     id: crypto.randomUUID(), ownerScope, name: file.name.slice(0, 180),
     type: file.type || 'application/octet-stream', size: file.size,
@@ -65,20 +68,20 @@ export async function saveWorkspaceFile(file: File): Promise<WorkspaceFile> {
 }
 
 export async function listWorkspaceFiles(): Promise<Omit<WorkspaceFile, 'data' | 'ownerScope'>[]> {
-  const ownerScope = await activeWorkspaceScope();
+  const ownerScope = await getWorkspaceScope();
   const rows = await workspaceDb.files.where('ownerScope').equals(ownerScope).toArray();
   rows.sort((a, b) => b.updatedAt - a.updatedAt);
   return rows.map(({ data: _data, ownerScope: _ownerScope, ...meta }) => meta);
 }
 
 export async function getWorkspaceFile(id: string): Promise<WorkspaceFile | undefined> {
-  const ownerScope = await activeWorkspaceScope();
+  const ownerScope = await getWorkspaceScope();
   const row = await workspaceDb.files.get(id);
   return row?.ownerScope === ownerScope ? row : undefined;
 }
 
 export async function deleteWorkspaceFile(id: string): Promise<void> {
-  const ownerScope = await activeWorkspaceScope();
+  const ownerScope = await getWorkspaceScope();
   const row = await workspaceDb.files.get(id);
   if (row?.ownerScope === ownerScope) await workspaceDb.files.delete(id);
 }
