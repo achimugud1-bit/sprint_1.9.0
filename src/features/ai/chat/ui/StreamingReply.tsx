@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import RenderMd from '../../../../components/RenderMd';
+import RenderMd from '../../../../shared/components/RenderMd';
 import { nextLength, TYPING_TICK_MS } from '../../../../lib/typing';
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
