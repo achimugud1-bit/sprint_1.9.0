@@ -4,13 +4,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucide-react';
 import { useStore } from '../../../store/useStore';
-import { FOLDER_KEYS } from '../../../data/planConstants';
-import { localIso } from '../../../lib/compute';
+import { FOLDER_KEYS } from '../../../data/plan/planConstants';
+import { localIso } from '../../sprint/day/model/compute';
 import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolderPermission, setAutoFiling, unlinkFolder, type FolderStatus } from '../../../lib/folder';
 import { resolveFolderMap } from '../../../lib/folderPaths';
 import { autoFilePendingUploads } from '../../../lib/fileQueue';
-import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../../../lib/groq';
-import { loadAiPrefs, saveAiPrefs } from '../../../lib/aiPrefs';
+import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../../ai/providers/groq/groq';
+import { loadAiPrefs, saveAiPrefs } from '../../ai/preferences/model/aiPrefs';
 import { getInstallState, requestInstall, subscribeInstall } from '../../../lib/pwaInstall';
 
 const installHint: Record<ReturnType<typeof getInstallState>, string> = {
