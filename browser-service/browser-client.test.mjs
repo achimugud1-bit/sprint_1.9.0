@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mocks = {
-  './supabase': 'export const getBrowserServiceCredential = async () => ({ userId: "user-1", projectUrl: "https://project.example.test", anonKey: "public-key", accessToken: "signed-in" });',
+  '../../../lib/supabase': 'export const getBrowserServiceCredential = async () => ({ userId: "user-1", projectUrl: "https://project.example.test", anonKey: "public-key", accessToken: "signed-in" });',
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
