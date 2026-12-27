@@ -8,6 +8,7 @@ import {
 import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
 import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../../client/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../../client/browserErrors';
+import { onAuthChange } from '../../../../lib/supabase';
 import { useAiRuns, browserOwnerChatId } from '../../../ai/runner/model/aiRunner';
 import type { BrowserDownload } from '../../client/browserService';
 import './AiWorkspace.css';
