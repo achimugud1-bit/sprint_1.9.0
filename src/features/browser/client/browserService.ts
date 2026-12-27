@@ -27,13 +27,13 @@ async function browserResponseError(response: Response): Promise<Error> {
 
 function downloadFilename(disposition: string | null, fallback: string): string {
   let value = '';
-  const encoded = disposition?.match(/filename\\*=UTF-8''([^;]+)/i)?.[1];
-  const quoted = disposition?.match(/filename\\s*=\\s*"([^"]*)"/i)?.[1];
-  const plain = disposition?.match(/filename\\s*=\\s*([^;]+)/i)?.[1];
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const quoted = disposition?.match(/filename\s*=\s*"([^"]*)"/i)?.[1];
+  const plain = disposition?.match(/filename\s*=\s*([^;]+)/i)?.[1];
   try { value = encoded ? decodeURIComponent(encoded.trim()) : quoted ?? plain?.trim() ?? ''; }
   catch { value = quoted ?? plain?.trim() ?? ''; }
   // A response header is metadata, not a filesystem path.
-  value = value.split(/[\\\\/]/).pop()?.replace(/[\\u0000-\\u001f\\u007f]/g, '').trim() ?? '';
+  value = value.replaceAll('\\', '/').split('/').pop()?.replace(/[\u0000-\u001f\u007f]/g, '').trim() ?? '';
   return value && value !== '.' && value !== '..' ? value.slice(0, 180) : fallback;
 }
 
@@ -242,6 +242,7 @@ export async function getBrowserDownload(sessionId: string, downloadId: string):
     });
     // During rollout, older backend instances may not have the additive raw route.
     rawUnavailable = response.status === 404 || response.status === 405;
+    if (rawUnavailable) await response.body?.cancel();
     if (!rawUnavailable) {
       if (!response.ok) throw await browserResponseError(response);
       const declared = Number(response.headers.get('content-length'));
