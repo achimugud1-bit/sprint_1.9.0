@@ -3,8 +3,19 @@
 // After a restart the local state is gone: an owned registry row then yields a clear 409,
 // and the next start reclaims the orphan. Browser operations go through the `browser` port.
 import { ApiError } from '../http/errors.mjs';
+import { createRateLimiter } from '../limits/rate-limiter.mjs';
 
 export const START_WINDOW_MS = 5_000;
+export const START_HOUR_MS = 3_600_000;
+export const DEFAULT_STARTS_PER_HOUR = 20;
+
+/** Rules used for session starts when no limiter is injected. Keyed by user. */
+export function sessionStartRules({ cooldownMs = START_WINDOW_MS, startsPerHour = DEFAULT_STARTS_PER_HOUR } = {}) {
+  return {
+    sessionStartCooldown: { limit: 1, windowMs: cooldownMs },
+    sessionStartHourly: { limit: startsPerHour, windowMs: START_HOUR_MS },
+  };
+}
 
 /** Any registry failure that is not already an ApiError becomes a retryable upstream error. */
 function guardRegistry(registry) {
@@ -24,11 +35,11 @@ function guardRegistry(registry) {
   });
 }
 
-export function createSessionService({ registry: rawRegistry, provider, browser, clock = Date.now, logger = { warn() {}, info() {} } }) {
+export function createSessionService({ registry: rawRegistry, provider, browser, clock = Date.now, logger = { warn() {}, info() {} }, limiter }) {
+  const gate = limiter ?? createRateLimiter({ rules: sessionStartRules(), clock });
   const registry = guardRegistry(rawRegistry);
   const local = new Map(); // sessionId -> { id, userId, liveViewUrl, handle }
   const stopMarkers = new Set(); // `${userId}:${id}` after a provider-confirmed stop the registry did not record
-  const lastStart = new Map();
   const startQueues = new Map();
 
   function markerKey(identity, id) {
@@ -99,11 +110,14 @@ export function createSessionService({ registry: rawRegistry, provider, browser,
         await closeLocal(running.id);
       }
     }
-    const previous = lastStart.get(identity.userId) ?? 0;
-    if (clock() - previous < START_WINDOW_MS) {
-      throw new ApiError('RATE_LIMITED', 'Wait a few seconds before starting another browser session.');
+    const cooldown = gate.consume('sessionStartCooldown', identity.userId);
+    if (!cooldown.allowed) {
+      throw new ApiError('RATE_LIMITED', 'Wait a few seconds before starting another browser session.', { retryAfterSeconds: cooldown.retryAfterSeconds });
     }
-    lastStart.set(identity.userId, clock());
+    const hourly = gate.consume('sessionStartHourly', identity.userId);
+    if (!hourly.allowed) {
+      throw new ApiError('RATE_LIMITED', 'Too many browser sessions were started recently. Try again later.', { retryAfterSeconds: hourly.retryAfterSeconds });
+    }
 
     const profileId = await provider.findOrCreateProfile(identity.userId);
     await reclaimOrphans(identity);
@@ -134,7 +148,15 @@ export function createSessionService({ registry: rawRegistry, provider, browser,
   /** Owner check plus live connection. Used by get and by browser actions. */
   async function ownedLocal(identity, id) {
     const row = await registry.getOwnedActive(identity, id);
-    if (!row) throw new ApiError('SESSION_NOT_FOUND', 'Browser session not found or no longer active.');
+    if (!row) {
+      // A session that is still owned but mid-stop (or failed to stop) may still be running at the provider.
+      // That is a state conflict the user can resolve by stopping it, not a missing session.
+      const stoppable = await registry.getOwnedStoppable(identity, id);
+      if (stoppable) {
+        throw new ApiError('SESSION_STATE_CONFLICT', 'This browser session is being stopped or could not be stopped. Stop it to clean up, then start a new one.');
+      }
+      throw new ApiError('SESSION_NOT_FOUND', 'Browser session not found or no longer active.');
+    }
     const state = local.get(id);
     if (!state || state.userId !== identity.userId) {
       throw new ApiError('SESSION_STATE_CONFLICT',

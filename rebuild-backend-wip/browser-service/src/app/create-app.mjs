@@ -1,5 +1,6 @@
 // Service composition: request pipeline, CORS, identity, routing and error mapping.
 import { createServer } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { createAuthenticator } from '../auth/supabase-auth.mjs';
 import { decideCors } from '../http/cors.mjs';
 import { ApiError, errorBody, toApiError } from '../http/errors.mjs';
@@ -8,11 +9,13 @@ import { createRouter } from '../http/router.mjs';
 import { createLogger } from '../observability/redact.mjs';
 import { createSupabaseRegistry } from '../registry/supabase-registry.mjs';
 import { createHyperbrowserClient } from '../provider/hyperbrowser/client.mjs';
-import { createSessionService } from '../sessions/service.mjs';
+import { createSessionService, sessionStartRules } from '../sessions/service.mjs';
 import { createPlaywrightPort } from '../browser/playwright-port.mjs';
 import { runAction } from '../browser/actions.mjs';
 import { createApprovalStore } from '../policy/approval-tokens.mjs';
 import { createTransferService } from '../transfers/service.mjs';
+import { createRateLimiter } from '../limits/rate-limiter.mjs';
+import { createSafeFetcher } from '../net/safe-fetch.mjs';
 import { resolveRequestId } from '../observability/request-id.mjs';
 import { BROWSER_ROUTES } from './routes.mjs';
 
@@ -21,7 +24,7 @@ const NOT_CONFIGURED_HANDLER = async () => {
 };
 
 /** Route handlers backed by the session service. Other routes keep the stable 503 until implemented. */
-export function createSessionHandlers(sessionService, { port, store, transfers }) {
+export function createSessionHandlers(sessionService, { port, store, transfers, rateLimiter }) {
   return {
     uploadFile: ({ identity, params, body }) => transfers.upload(identity, params.sessionId, body),
     listDownloads: ({ identity, params }) => transfers.listDownloads(identity, params.sessionId),
@@ -31,6 +34,11 @@ export function createSessionHandlers(sessionService, { port, store, transfers }
     getSession: ({ identity, params }) => sessionService.get(identity, params.sessionId),
     stopSession: ({ identity, params }) => sessionService.stop(identity, params.sessionId),
     runAction: async ({ identity, params, body }) => {
+      // Checked before any registry or provider call, so a refused request costs nothing upstream.
+      const quota = rateLimiter.consume('actionsPerMinute', identity.userId);
+      if (!quota.allowed) {
+        throw new ApiError('RATE_LIMITED', 'Too many browser actions. Wait a moment and try again.', { retryAfterSeconds: quota.retryAfterSeconds });
+      }
       const state = await sessionService.ownedLocal(identity, params.sessionId);
       const result = await runAction({ port, store, identity, sessionId: params.sessionId, handle: state.handle, body });
       return { body: result };
@@ -51,13 +59,22 @@ export function createBrowserService({
   provider = createHyperbrowserClient({ apiKey: config?.hyperbrowserApiKey, fetchImpl, timeoutMs: config?.timeouts.providerMs }),
   browser = createPlaywrightPort(),
   approvalStore = createApprovalStore(),
+  limiter,
+  downloadFetcher = createSafeFetcher(),
+  downloadOptions = {},
 } = {}) {
   if (!config) throw new Error('createBrowserService requires a config');
   const authenticate = createAuthenticator({ config, fetchImpl });
   const router = createRouter(BROWSER_ROUTES);
-  const sessionService = createSessionService({ registry, provider, browser, logger });
-  const transfers = createTransferService({ provider, browser, sessions: sessionService, limits: config.limits, fetchImpl });
-  const handlers = { ...createSessionHandlers(sessionService, { port: browser, store: approvalStore, transfers }), ...extraHandlers };
+  const rateLimiter = limiter ?? createRateLimiter({
+    rules: {
+      ...sessionStartRules({ cooldownMs: config.rates.startCooldownMs, startsPerHour: config.rates.startsPerHour }),
+      actionsPerMinute: { limit: config.rates.actionsPerMinute, windowMs: 60_000 },
+    },
+  });
+  const sessionService = createSessionService({ registry, provider, browser, logger, limiter: rateLimiter });
+  const transfers = createTransferService({ provider, browser, sessions: sessionService, limits: config.limits, fetcher: downloadFetcher, ...downloadOptions });
+  const handlers = { ...createSessionHandlers(sessionService, { port: browser, store: approvalStore, transfers, rateLimiter }), ...extraHandlers };
 
   return createServer(async (req, res) => {
     const started = Date.now();
@@ -107,12 +124,26 @@ export function createBrowserService({
         config,
         route: routeName,
       });
+      if (result?.stream) {
+        // Headers go out first, then the body is piped with backpressure. From here on an error can only
+        // end the connection; a JSON error body would be invalid after binary headers.
+        const { status = 200, headers = {}, body } = result.stream;
+        res.writeHead(status, { ...cors.headers, ...headers, 'x-request-id': requestId });
+        const abortUpstream = () => { if (!res.writableFinished) body.destroy(); };
+        res.on('close', abortUpstream);
+        try {
+          await pipeline(body, res);
+          logger.info('request.completed', { requestId, route: routeName, method: req.method, status, streamed: true, durationMs: Date.now() - started });
+        } catch (streamError) {
+          logger.warn('request.stream_aborted', { requestId, route: routeName, code: streamError?.code ?? streamError?.name, durationMs: Date.now() - started });
+          res.destroy();
+        } finally {
+          res.off('close', abortUpstream);
+        }
+        return;
+      }
       const status = result?.status ?? 200;
       const payload = result?.body ?? {};
-      if (result?.raw) {
-        res.writeHead(status, { ...cors.headers, ...(result.headers ?? {}), 'x-request-id': requestId });
-        return res.end(result.raw);
-      }
       logger.info('request.completed', { requestId, route: routeName, method: req.method, status, durationMs: Date.now() - started });
       return sendJson(res, status, payload, { ...cors.headers, ...(result?.headers ?? {}) });
     } catch (error) {
@@ -122,7 +153,8 @@ export function createBrowserService({
       } else {
         logger.warn('request.rejected', { requestId, route: routeName, method: req.method, code: apiError.code, status: apiError.status, durationMs: Date.now() - started });
       }
-      if (!res.headersSent) sendJson(res, apiError.status, errorBody(apiError, requestId), cors.headers);
+      const retryHeaders = apiError.retryAfterSeconds !== undefined ? { 'retry-after': String(apiError.retryAfterSeconds) } : {};
+      if (!res.headersSent) sendJson(res, apiError.status, errorBody(apiError, requestId), { ...cors.headers, ...retryHeaders });
       else res.end();
     }
   });

@@ -33,6 +33,8 @@ export class ApiError extends Error {
     this.status = options.status ?? ERROR_CODES[code].status;
     this.retryable = options.retryable ?? ERROR_CODES[code].retryable;
     if (options.cause) this.cause = options.cause;
+    // Seconds a client should wait before retrying. Sent as the Retry-After header when present.
+    if (options.retryAfterSeconds !== undefined) this.retryAfterSeconds = options.retryAfterSeconds;
   }
 }
 

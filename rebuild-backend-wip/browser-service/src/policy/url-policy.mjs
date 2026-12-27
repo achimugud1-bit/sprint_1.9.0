@@ -1,7 +1,12 @@
-// URL policy for the hosted browser: public http(s) only. Mirrors the existing rules.
-// Limitation (unchanged from the current service): literal IPs and names are checked, but DNS is not
-// resolved, so a public-looking name that resolves to a private address is not caught here.
+// URL policy for the hosted browser: public http(s) only.
+// assertPublicUrl is synchronous: scheme, credentials, literal addresses, and local names.
+// assertNavigableUrl adds DNS: every address the name resolves to must be public, or the URL is refused.
+// Navigation by the hosted browser itself (its own connections and redirects) cannot be pinned from here;
+// see README "Known limitations".
+import { isIP } from 'node:net';
 import { ApiError } from '../http/errors.mjs';
+import { isPublicAddress } from '../net/ip-policy.mjs';
+import { defaultResolve } from '../net/safe-fetch.mjs';
 
 const BLOCKED_HOST = /^(?:localhost|.*\.(?:localhost|local|internal)|metadata\.google\.internal)$/i;
 
@@ -36,4 +41,26 @@ export function assertPublicUrl(value) {
     throw blocked();
   }
   return url.href;
+}
+
+/**
+ * assertPublicUrl plus DNS: every resolved address must be public.
+ * A name that cannot be resolved is INVALID_REQUEST (a bad address, not a policy decision).
+ * A name that resolves to any non-public address is ACTION_BLOCKED, with no address in the message.
+ */
+export async function assertNavigableUrl(value, { resolve = defaultResolve, isPublic = isPublicAddress } = {}) {
+  const href = assertPublicUrl(value);
+  const host = new URL(href).hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host)) return href; // literal addresses were checked above
+  let answers;
+  try {
+    answers = await resolve(host);
+  } catch {
+    throw new ApiError('INVALID_REQUEST', 'That website could not be found.');
+  }
+  if (!answers.length) throw new ApiError('INVALID_REQUEST', 'That website could not be found.');
+  if (!answers.every((answer) => isPublic(answer.address))) {
+    throw new ApiError('ACTION_BLOCKED', 'That address is not allowed in the hosted browser. Use a public HTTP or HTTPS website.');
+  }
+  return href;
 }

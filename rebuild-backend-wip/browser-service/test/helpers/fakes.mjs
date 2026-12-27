@@ -84,8 +84,9 @@ export function createFakeBrowser({ failInspect = false } = {}) {
 }
 
 /** Fake page port for action tests: records every operation, with scripted elements and targets. */
-export function createActionPort({ elements = [], at = null, focused = null, textTarget = null, fileInputs = 0 } = {}) {
+export function createActionPort({ elements = [], at = null, focused = null, textTarget = null, fileInputs = 0, focusedEditable = null, lastClickState = null, focusMatches = false, viewportSize = { width: 1280, height: 800 }, currentUrl = 'https://example.com/', performFails = false, goBackMoved = true } = {}) {
   const ops = [];
+  let url = currentUrl;
   let inspections = 0;
   return {
     ops,
@@ -100,12 +101,35 @@ export function createActionPort({ elements = [], at = null, focused = null, tex
     },
     async elementAt(handle, x, y) { ops.push(['elementAt', x, y]); return typeof at === 'function' ? at(x, y) : at; },
     async focusedTarget() { return focused; },
+    async activeControl() { return focusedEditable; },
+    async lastClick() { return lastClickState; },
+    async focusMatchesLastClick() { return focusMatches; },
+    viewport() { return viewportSize; },
+    url() { return url; },
     async findTextTarget(handle, text) { ops.push(['findText', text]); return textTarget; },
     async perform(handle, op, args) {
       ops.push([op, args]);
-      if (op === 'screenshot') return { mime: 'image/png', base64: 'AAAA', width: 1, height: 1 };
+      if (performFails && op !== 'navigate_blank') throw new Error('raw playwright detail: selector #secret');
+      if (op === 'screenshot') return { mime: 'image/jpeg', base64: 'AAAA', width: 1280, height: 800 };
+      if (op === 'go_back') return { moved: goBackMoved };
       return null;
     },
     get inspections() { return inspections; },
+  };
+}
+
+/**
+ * Adapts a fetch-style test double to the downloader's fetcher interface, without the network policy.
+ * Used by tests that exercise the transfer routes. Policy is tested separately with the real fetcher.
+ */
+export function fetcherFromFetch(fetchImpl) {
+  return {
+    async get(input, { headers = {}, signal } = {}) {
+      const response = await fetchImpl(String(input), { headers, signal });
+      const headerObject = Object.fromEntries([...response.headers].map(([k, v]) => [k.toLowerCase(), v]));
+      const { Readable } = await import('node:stream');
+      const body = response.body ? Readable.fromWeb(response.body) : Readable.from([]);
+      return { status: response.status, headers: headerObject, body, finalUrl: String(input) };
+    },
   };
 }

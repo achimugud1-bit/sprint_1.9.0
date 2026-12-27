@@ -82,6 +82,12 @@ export function loadConfig(env = process.env) {
       providerMs: parsePositiveInt(env.BROWSER_PROVIDER_TIMEOUT_MS, 20000, 'BROWSER_PROVIDER_TIMEOUT_MS', problems),
       authMs: parsePositiveInt(env.BROWSER_AUTH_TIMEOUT_MS, 8000, 'BROWSER_AUTH_TIMEOUT_MS', problems),
     }),
+    // Per-user rate limits. Process-local (single instance); see src/limits/rate-limiter.mjs.
+    rates: Object.freeze({
+      startCooldownMs: parsePositiveInt(env.BROWSER_RATE_START_COOLDOWN_MS, 5000, 'BROWSER_RATE_START_COOLDOWN_MS', problems),
+      startsPerHour: parsePositiveInt(env.BROWSER_RATE_STARTS_PER_HOUR, 20, 'BROWSER_RATE_STARTS_PER_HOUR', problems),
+      actionsPerMinute: parsePositiveInt(env.BROWSER_RATE_ACTIONS_PER_MINUTE, 120, 'BROWSER_RATE_ACTIONS_PER_MINUTE', problems),
+    }),
     // Secret: held in memory only. Never log or return this value.
     hyperbrowserApiKey,
     problems: Object.freeze([...problems]),
@@ -99,5 +105,6 @@ export function describeConfig(config) {
     problems: [...config.problems],
     limits: { ...config.limits },
     timeouts: { ...config.timeouts },
+    rates: { ...config.rates },
   };
 }

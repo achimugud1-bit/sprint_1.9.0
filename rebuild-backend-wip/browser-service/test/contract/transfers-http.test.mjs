@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { createBrowserService } from '../../src/app/create-app.mjs';
 import { loadConfig } from '../../src/config/index.mjs';
-import { createMemoryRegistry, createFakeProvider, createActionPort } from '../helpers/fakes.mjs';
+import { createMemoryRegistry, createFakeProvider, createActionPort, fetcherFromFetch } from '../helpers/fakes.mjs';
 
 const PIN = 'https://abcdefgh.supabase.co';
 const ORIGIN = 'https://app.example';
@@ -47,7 +47,7 @@ function call(port, { method = 'GET', path, token = 'tok-a', body }) {
 async function setup({ provider = createFakeProvider(), browser = createActionPort({ fileInputs: 1 }), fetchOpts, env = {} } = {}) {
   const config = loadConfig({ BROWSER_SUPABASE_URL: PIN, HYPERBROWSER_API_KEY: 'k', BROWSER_WORKSPACE_ORIGINS: ORIGIN, ...env });
   const server = createBrowserService({
-    config, fetchImpl: makeFetch(fetchOpts), provider, registry: createMemoryRegistry(), browser,
+    config, fetchImpl: makeFetch(fetchOpts), downloadFetcher: fetcherFromFetch(makeFetch(fetchOpts)), provider, registry: createMemoryRegistry(), browser,
     logger: { info() {}, warn() {}, error() {} },
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

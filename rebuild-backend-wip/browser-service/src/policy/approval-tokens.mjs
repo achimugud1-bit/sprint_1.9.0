@@ -20,6 +20,8 @@ export function fingerprintTarget(action, target) {
     x: target?.x ?? null,
     y: target?.y ?? null,
     button: target?.button ?? null,
+    option: target?.option ?? null,
+    valueHash: target?.valueHash ?? null,
   });
   return sha256(canonical);
 }

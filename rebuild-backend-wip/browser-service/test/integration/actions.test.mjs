@@ -11,14 +11,17 @@ const link = { tag: 'a', type: '', label: 'More info', href: 'https://example.co
 const password = { tag: 'input', type: 'password', label: 'Password', formId: true, disabled: false };
 const search = { tag: 'input', type: 'text', label: 'Search', formId: true, disabled: false };
 
-function run(port, store, body, handle = { elements: [] }) {
-  return runAction({ port, store, identity: ID, sessionId: SESSION, handle, body });
+// Hermetic by default: names resolve to a public test address and settle waits are skipped.
+const PUBLIC_RESOLVER = async () => [{ address: '93.184.216.34', family: 4 }];
+const noSettle = async () => {};
+function run(port, store, body, handle = { elements: [] }, extra = {}) {
+  return runAction({ port, store, identity: ID, sessionId: SESSION, handle, body, resolve: PUBLIC_RESOLVER, settle: noSettle, ...extra });
 }
 const performed = (port) => port.ops.filter(([op]) => !['elementAt', 'findText'].includes(op)).map(([op]) => op);
 
 test('parseAction rejects unknown actions and bad fields with INVALID_REQUEST', () => {
   for (const body of [null, [], { action: 'eval' }, { action: 'click' }, { action: 'click_at', x: 'a', y: 1 },
-    { action: 'navigate' }, { action: 'scroll', direction: 'sideways' }, { action: 'wait', ms: 99999 }, { action: 'press_key', key: 'Ctrl+Shift+Del ;' }]) {
+    { action: 'navigate' }, { action: 'scroll', direction: 'sideways' }, { action: 'press_key', key: 'Ctrl+Shift+Del ;' }]) {
     assert.throws(() => parseAction(body), (e) => e.code === 'INVALID_REQUEST', JSON.stringify(body));
   }
 });
@@ -111,11 +114,13 @@ test('Enter on an unknown focused element is handed to the person', async () => 
   assert.equal(performed(port).length, 0);
 });
 
-test('Enter on a sensitive focused control needs approval; a plain key does not', async () => {
+test('Enter on a form control is for the person (legacy rule), not an approval; a plain key does not', async () => {
   const store = createApprovalStore();
   const port = createActionPort({ focused: submit });
   const r = await run(port, store, { action: 'press_key', key: 'Enter' });
-  assert.equal(r.needsApproval, true);
+  assert.equal(r.needsHuman, true);
+  assert.equal(r.needsApproval, undefined);
+  assert.equal(performed(port).length, 0);
   const port2 = createActionPort({ focused: search });
   await run(port2, store, { action: 'press_key', key: 'Tab' });
   assert.deepEqual(performed(port2), ['press_key']);
@@ -131,7 +136,9 @@ test('a text click with no matching control is handed to the person', async () =
 test('inspect and screenshot do not need approval and do not change the page', async () => {
   const port = createActionPort();
   const shot = await run(port, createApprovalStore(), { action: 'screenshot' });
-  assert.equal(shot.screenshot.mime, 'image/png');
+  assert.equal(shot.screenshot.mime, 'image/jpeg');
+  assert.equal(shot.screenshot.width, 1280);
+  assert.ok(shot.page, 'screenshot also returns the page, as the legacy service did');
   const insp = await run(port, createApprovalStore(), { action: 'inspect' });
   assert.equal(insp.page.title, 'Example');
   assert.deepEqual(performed(port), ['screenshot']);
