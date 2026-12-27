@@ -31,10 +31,10 @@ Object.defineProperty(globalThis, 'localStorage', {
 
 // ── real aiTools with only the device-bound modules replaced ─────────────
 const toolMocks = {
-  '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
-  './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
-  './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  './browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+  '../../../../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
+  '../../../../lib/db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
+  '../../../../lib/fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
+  '../../../browser/client/browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',
