@@ -8,7 +8,7 @@ import {
 import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
 import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../../client/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../../client/browserErrors';
-import { onAuthChange } from '../../../../lib/supabase';
+import { onAuthChange, onSupabaseConfigChange } from '../../../../lib/supabase';
 import { useAiRuns, browserOwnerChatId } from '../../../ai/runner/model/aiRunner';
 import type { BrowserDownload } from '../../client/browserService';
 import './AiWorkspace.css';
@@ -100,10 +100,22 @@ export default function AiWorkspace({
     };
     refreshForCurrentOwner();
     const unsubscribe = onAuthChange(() => { if (live) refreshForCurrentOwner(); });
+    const unsubscribeConfig = onSupabaseConfigChange(() => {
+      if (!live) return;
+      // A browser session belongs to the project that created it. Do not leave
+      // the previous project's live view or controls mounted after a switch.
+      onSession(null);
+      setRemoteDownloads([]);
+      setDownloadsOpen(false);
+      setConfirmUpload(false);
+      setUrl('https://example.com');
+      setNotice('Cloud project changed. Start a new hosted browser session.');
+    });
     return () => {
       live = false;
       filesRevision.current += 1;
       unsubscribe();
+      unsubscribeConfig();
     };
   }, []);
 
