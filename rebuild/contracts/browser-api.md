@@ -78,8 +78,8 @@ interface BrowserDownload {
   id: string;
   filename: string;
   mimeType: string;
-  size: number;
-  tooLarge: boolean;
+  size: number | null;
+  tooLarge: boolean | null;
 }
 
 interface BrowserScreenshot {
