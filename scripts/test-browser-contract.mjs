@@ -33,19 +33,19 @@ test('website displays unknown sizes and only disables downloads when the server
 });
 
 test('browser session storage keys are isolated by Supabase project and user', () => {
-  const key = browserClient.match(/export function browserSessionStorageKey\\(projectUrl: string, userId: string\\): string \\{([\\s\\S]*?)\\n\\}/);
+  const key = browserClient.match(/export function browserSessionStorageKey\(projectUrl: string, userId: string\): string \{([\s\S]*?)\n\}/);
   assert.ok(key, 'project-aware session key helper must exist');
-  assert.match(key[1], /encodeURIComponent\\(projectUrl\\)/);
-  assert.match(key[1], /encodeURIComponent\\(userId\\)/);
-  assert.match(browserClient, /savedBrowserSessionId\\(projectUrl: string, userId: string\\)/);
-  assert.match(browserClient, /savedBrowserSessionId\\(credential\\.projectUrl, credential\\.userId\\)/);
+  assert.match(key[1], /encodeURIComponent\(projectUrl\)/);
+  assert.match(key[1], /encodeURIComponent\(userId\)/);
+  assert.match(browserClient, /savedBrowserSessionId\(projectUrl: string, userId: string\)/);
+  assert.match(browserClient, /savedBrowserSessionId\(credential\.projectUrl, credential\.userId\)/);
 });
 
 test('browser workspace clears the active live session when the Supabase project changes', () => {
-  assert.match(workspaceUi, /onSupabaseConfigChange\\(\\(\\) => \\{/);
-  assert.match(workspaceUi, /onSession\\(null\\)/);
-  assert.match(workspaceUi, /Cloud project changed\\. Start a new hosted browser session\\./);
-  assert.match(workspaceUi, /unsubscribeConfig\\(\\)/);
+  assert.match(workspaceUi, /onSupabaseConfigChange\(\(\) => \{/);
+  assert.match(workspaceUi, /onSession\(null\)/);
+  assert.match(workspaceUi, /Cloud project changed\. Start a new hosted browser session\./);
+  assert.match(workspaceUi, /unsubscribeConfig\(\)/);
 });
 
 test('website prefers raw streaming downloads and falls back only when the route is absent', () => {
