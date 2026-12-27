@@ -12,7 +12,7 @@ import { useAiRuns, browserOwnerChatId } from '../../../ai/runner/model/aiRunner
 import type { BrowserDownload } from '../../client/browserService';
 import './AiWorkspace.css';
 
-type FileMeta = Omit<WorkspaceFile, 'data'>;
+type FileMeta = Omit<WorkspaceFile, 'data' | 'ownerScope'>;
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -57,6 +57,7 @@ export default function AiWorkspace({
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [transferBusy, setTransferBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const filesRevision = useRef(0);
   const sessionRef = useRef(session);
   const filesDrag = useRef<{ x: number; percent: number; width: number } | null>(null);
   sessionRef.current = session;
@@ -73,12 +74,36 @@ export default function AiWorkspace({
     return next;
   });
 
-  const refreshFiles = async () => {
-    try { setFiles(await listWorkspaceFiles()); }
-    catch { setNotice('Local workspace storage is unavailable in this browser.'); }
+  const refreshFiles = async (revision = filesRevision.current) => {
+    try {
+      const next = await listWorkspaceFiles();
+      if (revision === filesRevision.current) setFiles(next);
+    } catch (error) {
+      if (revision === filesRevision.current) {
+        setNotice(error instanceof Error ? error.message : 'Local workspace storage is unavailable in this browser.');
+      }
+    }
   };
 
-  useEffect(() => { void refreshFiles(); }, []);
+  useEffect(() => {
+    let live = true;
+    const refreshForCurrentOwner = () => {
+      const revision = ++filesRevision.current;
+      setFiles([]);
+      setSelectedId(null);
+      setPreviewText('');
+      setPreviewUrl(null);
+      setNotice('');
+      void refreshFiles(revision);
+    };
+    refreshForCurrentOwner();
+    const unsubscribe = onAuthChange(() => { if (live) refreshForCurrentOwner(); });
+    return () => {
+      live = false;
+      filesRevision.current += 1;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => onBrowserActivity(() => setActivities(browserActivity())), []);
 
