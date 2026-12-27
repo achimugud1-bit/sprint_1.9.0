@@ -2,8 +2,8 @@ import { Download, FolderOpen, Link2, RefreshCw, CheckCircle2, CircleDashed } fr
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../../../store/useStore';
-import { DAYS } from '../../../data/days';
-import { FOLDER_KEYS } from '../../../data/planConstants';
+import { DAYS } from '../../../data/plan/days';
+import { FOLDER_KEYS } from '../../../data/plan/planConstants';
 import {
   FOLDER_CHANGED, folderSupported, folderStatus, linkFolder, requestFolderPermission, unlinkFolder, type FolderStatus,
 } from '../../../lib/folder';
