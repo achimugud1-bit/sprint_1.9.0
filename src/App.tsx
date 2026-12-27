@@ -18,7 +18,7 @@ import FlameLogo from './components/FlameLogo';
 import { autoBackup } from './lib/backup';
 import ToastHost from './components/Toast';
 import BackgroundTaskBar from './components/BackgroundTaskBar';
-import { useAiRuns } from './lib/aiRunner';
+import { useAiRuns } from './features/ai/runner/model/aiRunner';
 import DayView from './features/sprint/day/ui/DayView';
 import OutreachLog from './features/outreach/ui/OutreachLog';
 import MoneyLog from './features/money/ui/MoneyLog';
