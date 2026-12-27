@@ -20,7 +20,7 @@ import { Capacitor } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { extractDocText, isDocFile } from '../../../../lib/docText';
 import ArtifactView, { ArtifactCards } from '../../../../components/ArtifactView';
-import type { Artifact } from '../../../../lib/artifacts';
+import type { Artifact } from '../model/artifacts';
 import FlameLogo from '../../../../components/FlameLogo';
 import RenderMd from '../../../../components/RenderMd';
 import StreamingReply from '../../../../components/StreamingReply';
