@@ -33,6 +33,7 @@ let connection: Connection | null = null;
 const verifiedContexts = new WeakMap<CloudSyncContext, AbortSignal>();
 const configListeners = new Set<() => void>();
 const passwordRecoveryListeners = new Set<PasswordRecoveryListener>();
+let passwordRecoveryActive = false;
 
 function readConfig(): CloudConfig | null {
   try {
@@ -210,6 +211,7 @@ function getConnection(): Connection | null {
       if (connection !== current) return;
       setIdentity(current, session?.user.id ?? null, session?.user.email ?? null);
       if (event === 'PASSWORD_RECOVERY') {
+        passwordRecoveryActive = true;
         for (const listener of passwordRecoveryListeners) listener();
       }
     });
@@ -347,6 +349,7 @@ export async function signUpWithEmail(email: string, password: string): Promise<
 /** Subscribe to the one-time Supabase password-recovery callback. */
 export function onPasswordRecovery(listener: PasswordRecoveryListener): () => void {
   passwordRecoveryListeners.add(listener);
+  if (passwordRecoveryActive) listener();
   return () => { passwordRecoveryListeners.delete(listener); };
 }
 
@@ -371,9 +374,10 @@ export async function updatePassword(password: string): Promise<string | null> {
     if (!current) return 'Cloud sync is not configured yet.';
     const { data: { session }, error: sessionError } = await current.client.auth.getSession();
     assertConnectionCurrent(current);
-    if (sessionError || !session) return 'This recovery link is invalid or has expired. Request a new one.';
+    if (sessionError || !session || !passwordRecoveryActive) return 'This recovery link is invalid or has expired. Request a new one.';
     const { error } = await current.client.auth.updateUser({ password });
     assertConnectionCurrent(current);
+    if (!error) passwordRecoveryActive = false;
     return error ? authError(error, fallback) : null;
   } catch (error) { return authError(error, fallback); }
 }
