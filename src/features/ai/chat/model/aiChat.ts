@@ -3,7 +3,7 @@
  * Storage: localStorage (images are stripped on persist; they live in memory only).
  */
 
-import type { ChatMsg, ContentPart } from '../../../../lib/groq';
+import type { ChatMsg, ContentPart } from '../../providers/groq/groq';
 
 export interface AiToolChip {
   label: string;
