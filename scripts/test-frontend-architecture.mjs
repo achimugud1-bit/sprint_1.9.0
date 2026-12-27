@@ -65,8 +65,8 @@ test('AI app-control tools persist approved guides through the guide repository'
 });
 
 test('legacy plan, screen and model paths remain compatibility re-exports', () => {
-  assert.match(readFileSync(join(SRC, 'data/days.ts'), 'utf8'), /from ['"]\\.\\/plan\\/days['"]/);
-  assert.match(readFileSync(join(SRC, 'lib/compute.ts'), 'utf8'), /from ['"]\\.\\.\\/features\\/sprint\\/day\\/model\\/compute['"]/);
-  assert.match(readFileSync(join(SRC, 'lib/ritualDraft.ts'), 'utf8'), /from ['"]\\.\\.\\/features\\/ritual\\/model\\/ritualDraft['"]/);
-  assert.match(readFileSync(join(SRC, 'screens/More.tsx'), 'utf8'), /from ['"]\\.\\.\\/features\\/more\\/ui\\/More['"]/);
+  assert.match(readFileSync(join(SRC, 'data/days.ts'), 'utf8'), /from ['"]\.\/plan\/days['"]/);
+  assert.match(readFileSync(join(SRC, 'lib/compute.ts'), 'utf8'), /from ['"]\.\.\/features\/sprint\/day\/model\/compute['"]/);
+  assert.match(readFileSync(join(SRC, 'lib/ritualDraft.ts'), 'utf8'), /from ['"]\.\.\/features\/ritual\/model\/ritualDraft['"]/);
+  assert.match(readFileSync(join(SRC, 'screens/More.tsx'), 'utf8'), /from ['"]\.\.\/features\/more\/ui\/More['"]/);
 });
