@@ -101,8 +101,8 @@ test('browser actions stay off when AI control is disabled', async () => {
 
 // ── background runner, with model, tools, and persistence doubles ───────
 const runnerMocks = {
-  '../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
-  './groq': `export const GROQ_VISION_MODEL = 'vision';
+  '../../../../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
+  '../../providers/groq/groq': `export const GROQ_VISION_MODEL = 'vision';
     export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
     export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
     export const isGroqAuthError = () => false;
@@ -110,28 +110,28 @@ const runnerMocks = {
     export const toolsForGroq = (_messages, tools) => tools;
     export const groqChat = (...args) => globalThis.mockGroq.chat(...args);
     export const groqStream = (...args) => globalThis.mockGroq.stream(...args);`,
-  './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
+  '../../tools/model/aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
     export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
     export const APP_TOOLS = [];
     export const requiresApproval = () => false;
     export const prepareApproval = () => null;
     export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
-  './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
+  '../../orchestration/model/aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
-  './browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
+  '../../../browser/client/browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
     export const lastBrowserPageUrl = () => null;
     export const runActiveBrowserAction = async () => ({});`,
-  './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
-  './plans': 'export const addPlan = () => true; export const takePlan = () => null;',
-  './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
-  './artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
+  '../../../../lib/speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
+  '../../approvals/model/plans': 'export const addPlan = () => true; export const takePlan = () => null;',
+  '../../chat/api/aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
+  '../../chat/model/artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
 };
 const runnerPlugin = {
   name: 'runner-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync|artifacts)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/providers\/groq\/groq|\/tools\/model\/aiTools|\/orchestration\/model\/aiPrompt|\/browser\/client\/browserService|\/lib\/speech|\/approvals\/model\/plans|\/chat\/api\/aiSync|\/chat\/model\/artifacts|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
   },
 };
