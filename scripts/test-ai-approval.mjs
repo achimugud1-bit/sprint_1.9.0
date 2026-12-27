@@ -6,16 +6,16 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mocks = {
-  '../store/useStore': `export const useStore = {
+  '../../../../store/useStore': `export const useStore = {
     getState: () => globalThis.testApp,
     setState: (patch) => Object.assign(globalThis.testApp, patch(globalThis.testApp)),
   };`,
-  './db': `export const db = { guides: { put: async (row) => globalThis.testWrites.push(['guide', row]) },
+  '../../../../lib/db': `export const db = { guides: { put: async (row) => globalThis.testWrites.push(['guide', row]) },
     outbox: {}, transaction: async (...args) => args.pop()() };
     export const enqueue = async (...args) => globalThis.testQueue.push(args);
     export const newId = () => 'new-id';`,
-  './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
-  './browserService': `export const runActiveBrowserAction = async (action) => {
+  '../../../../lib/fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
+  '../../../browser/client/browserService': `export const runActiveBrowserAction = async (action) => {
     globalThis.browserActions.push(action); return globalThis.browserResult;
   };`,
 };
