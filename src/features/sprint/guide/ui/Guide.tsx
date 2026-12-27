@@ -4,7 +4,7 @@ import { ChevronLeft, Pencil } from 'lucide-react';
 import { useStore } from '../../../../store/useStore';
 import { dayByN } from '../../../../data/plan/days';
 import WeekStrip from '../../../../components/WeekStrip';
-import RenderMd from '../../../../components/RenderMd';
+import RenderMd from '../../../../shared/components/RenderMd';
 import Drawer from '../../../../components/Drawer';
 import CopyZone from '../../../../components/CopyZone';
 
