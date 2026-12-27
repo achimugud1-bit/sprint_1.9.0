@@ -1,10 +1,6 @@
 import { create } from 'zustand';
-import type { Table } from 'dexie';
 import { currentDayNumber, dayByN } from '../data/days';
-import {
-  db, enqueue, newId,
-  type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
-} from '../lib/db';
+import { newId, type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow } from '../lib/db';
 import { feePctFor, netOf } from '../lib/fees';
 import { attachTaskIds, splitGuide } from '../lib/guideSplit';
 import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
@@ -13,8 +9,9 @@ import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
 import { listTaskCompletions, setTaskCompletion } from '../features/sprint/day/api/taskCompletionRepository';
+import { listGuideRows, saveGuideRow, seedGuideRowIfMissing } from '../features/sprint/guide/api/guideRepository';
 import { DEFAULT_SETTINGS, type Settings } from '../entities/user/model/settings';
-import { persistSettings } from '../features/settings/api/settingsRepository';
+import { loadSettings, persistSettings } from '../features/settings/api/settingsRepository';
 import { deleteEvidenceRow, listEvidenceRows } from '../features/evidence/api/evidenceRepository';
 import { deleteMoneyRow, insertMoneyRow, listMoneyRows, updateMoneyRow } from '../features/money/api/moneyRepository';
 import { deleteTouchRow, insertTouchRow, listTouchRows, updateTouchRow } from '../features/outreach/api/outreachRepository';
@@ -74,22 +71,6 @@ interface State {
 
 let toastSeq = 1;
 
-async function saveRow<T, K extends string | number>(table: Table<T, K>, name: string, id: K, row: T): Promise<void> {
-  await db.transaction('rw', table, db.outbox, async () => {
-    await table.put(row);
-    await enqueue(name, 'upsert', String(id), row);
-  });
-}
-
-async function removeRow<T>(table: Table<T, string>, name: string, id: string): Promise<void> {
-  await db.transaction('rw', table, db.outbox, async () => {
-    await table.delete(id);
-    await enqueue(name, 'delete', id, { id });
-  });
-}
-
-
-
 export const useStore = create<State>((set, get) => ({
   hydrated: false,
   settings: DEFAULT_SETTINGS,
@@ -131,7 +112,7 @@ export const useStore = create<State>((set, get) => ({
     }
     sections = attachTaskIds(sections, ids);
     const row: GuideRow = { dayN, title, raw, sections, updatedAt: Date.now() };
-    await saveRow(db.guides, 'guides', dayN, row);
+    await saveGuideRow(row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
     return sections.length;
   },
@@ -144,19 +125,19 @@ export const useStore = create<State>((set, get) => ({
     const title = old?.title ?? `DAY ${dayN}`;
     const sections = upsertTaskSection(old?.sections ?? [], taskId, `TASK ${index + 1} · ${tasks[index].title}`, body);
     const row: GuideRow = { dayN, title, raw: composeRaw(title, sections), sections, updatedAt: Date.now() };
-    await saveRow(db.guides, 'guides', dayN, row);
+    await saveGuideRow(row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   },
 
   hydrate: async () => {
-    const kvSettings = await db.kv.get('settings');
+    const kvSettings = await loadSettings();
     const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
     const completionRows = await listTaskCompletions();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
 
     // guides: load, then seed the Day 1 walkthrough on first run
-    let guideRows = await db.guides.toArray();
+    let guideRows = await listGuideRows();
     if (!guideRows.some((g) => g.dayN === 1)) {
       const tasks1 = tasksForScenario(dayByN(1), settings.scenario);
       const split = splitGuide(GUIDE_DAY1_RAW, tasks1.map((t) => t.title));
@@ -167,13 +148,7 @@ export const useStore = create<State>((set, get) => ({
         sections: attachTaskIds(split.sections, tasks1.map((t) => t.id)),
         updatedAt: 0, // bundled starter must never overwrite a guide edited on another device
       };
-      const starter = await db.transaction('rw', db.guides, db.outbox, async () => {
-        const latest = await db.guides.get(1);
-        if (latest) return latest;
-        await db.guides.put(row);
-        await enqueue('guides', 'upsert', '1', row);
-        return row;
-      });
+      const starter = await seedGuideRowIfMissing(row);
       guideRows = [...guideRows, starter];
     }
     const guides: Record<number, GuideRow> = {};
