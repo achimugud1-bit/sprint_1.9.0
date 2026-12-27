@@ -23,7 +23,7 @@ import DayView from './features/sprint/day/ui/DayView';
 import OutreachLog from './features/outreach/ui/OutreachLog';
 import MoneyLog from './features/money/ui/MoneyLog';
 import Coach from './features/sprint/coach/ui/Coach';
-import More from './screens/More';
+import More from './features/more/ui/More';
 import Login from './features/auth/ui/Login';
 import Guide from './features/sprint/guide/ui/Guide';
 import AiChat from './features/ai/chat/ui/AiChat';
