@@ -1,0 +1,13 @@
+{
+  "name": "sprint-command-browser-db-tests",
+  "version": "2.0.0-wip",
+  "private": true,
+  "type": "module",
+  "description": "Local Postgres RLS tests for the browser session registry. Kept separate so the service install stays small.",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test rls.test.mjs" },
+  "devDependencies": {
+    "@embedded-postgres/linux-x64": "18.7.0-beta.19",
+    "pg": "^8.16.3"
+  }
+}
