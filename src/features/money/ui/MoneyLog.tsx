@@ -7,7 +7,7 @@ import { isIsoCalendarDate, moneyDateError } from '../../../lib/recordDates';
 import { toCsv, downloadText } from '../../../lib/csv';
 import { PLATFORMS, TARGET_STRETCH, TARGET_SUCCESS } from '../../../data/plan/planConstants';
 import Drawer from '../../../shared/components/Drawer';
-import CollapsibleSection from '../../../components/CollapsibleSection';
+import CollapsibleSection from '../../../shared/components/CollapsibleSection';
 
 const emptyForm = { job: '', platform: 'Fiverr', gross: '', deliveredDate: '', receivedDate: '', status: 'conversation', notes: '' };
 const STATUSES = ['conversation', 'active', 'delivered', 'received'];
