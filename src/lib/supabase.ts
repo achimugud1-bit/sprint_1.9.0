@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { CloudSyncError, requireMatchingOwner, scopeFor, validateCloudConfig, type CloudConfig } from './cloudAuthConfig';
-import { db } from './db';
+import { CloudSyncError, requireMatchingOwner, scopeFor, validateCloudConfig, type CloudConfig } from './cloudAuthConfig.ts';
+import { db } from './db.ts';
 
 export { CloudSyncError } from './cloudAuthConfig';
 
