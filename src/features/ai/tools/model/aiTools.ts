@@ -16,8 +16,8 @@ import { feePctFor, netOf } from '../../../../lib/fees';
 import { loadAiPrefs } from '../../../../lib/aiPrefs';
 import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from '../../../../lib/plans';
 import type { ToolDef } from '../../providers/groq/groq';
-import { runActiveBrowserAction } from '../../../../lib/browserService';
-import { formatBrowserToolFailure, sanitizeToolError } from '../../../../lib/browserErrors';
+import { runActiveBrowserAction } from '../../../browser/client/browserService';
+import { formatBrowserToolFailure, sanitizeToolError } from '../../../browser/client/browserErrors';
 
 export interface ToolResult {
   label: string;
