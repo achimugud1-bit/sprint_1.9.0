@@ -41,6 +41,13 @@ test('browser session storage keys are isolated by Supabase project and user', (
   assert.match(browserClient, /savedBrowserSessionId\\(credential\\.projectUrl, credential\\.userId\\)/);
 });
 
+test('browser workspace clears the active live session when the Supabase project changes', () => {
+  assert.match(workspaceUi, /onSupabaseConfigChange\\(\\(\\) => \\{/);
+  assert.match(workspaceUi, /onSession\\(null\\)/);
+  assert.match(workspaceUi, /Cloud project changed\\. Start a new hosted browser session\\./);
+  assert.match(workspaceUi, /unsubscribeConfig\\(\\)/);
+});
+
 test('website prefers raw streaming downloads and falls back only when the route is absent', () => {
   assert.match(browserClient, /downloads\/\$\{encodedDownload\}\/content/);
   assert.match(browserClient, /response\.status === 404 \|\| response\.status === 405/);
