@@ -4,14 +4,14 @@
  */
 import { useStore } from '../../../../store/useStore';
 import { DAYS, currentDayNumber, dayByN } from '../../../../data/plan/days';
-import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from '../../../../lib/compute';
+import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from '../../../sprint/day/model/compute';
 import { CHECKPOINTS } from '../../../../data/plan/checkpoints';
 import { taskLines } from '../../../../lib/situation';
 import { CHANNELS, MONEY_STATUSES, TOUCH_STATUSES } from '../../../../data/plan/planConstants';
 import { db, enqueue, newId, type GuideRow } from '../../../../lib/db';
 import { saveEvidence } from '../../../../lib/fileQueue';
-import { guideText } from '../../../../lib/guideEdit';
-import { attachTaskIds, splitGuide } from '../../../../lib/guideSplit';
+import { guideText } from '../../../sprint/guide/model/guideEdit';
+import { attachTaskIds, splitGuide } from '../../../sprint/guide/model/guideSplit';
 import { feePctFor, netOf } from '../../../../lib/fees';
 import { loadAiPrefs } from '../../preferences/model/aiPrefs';
 import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from '../../approvals/model/plans';
