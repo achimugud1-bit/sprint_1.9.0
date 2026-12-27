@@ -5,11 +5,11 @@ import {
   activeBrowserSessionId, browserServiceUrl, getBrowserDownload, listBrowserDownloads, resumeBrowserSession, runBrowserAction, startBrowserSession, uploadWorkspaceFileToBrowser,
   onBrowserPageChange, stopBrowserSession, type BrowserPageState, type BrowserSession,
 } from '../../client/browserService';
-import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../../../../lib/workspaceFiles';
+import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
 import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../../client/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../../client/browserErrors';
 import { useAiRuns, browserOwnerChatId } from '../../../ai/runner/model/aiRunner';
-import type { BrowserDownload } from '../lib/browserService';
+import type { BrowserDownload } from '../../client/browserService';
 import './AiWorkspace.css';
 
 type FileMeta = Omit<WorkspaceFile, 'data'>;
