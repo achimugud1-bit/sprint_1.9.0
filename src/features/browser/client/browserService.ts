@@ -1,4 +1,4 @@
-import { getBrowserServiceCredential } from '../../../lib/supabase';
+import { getBrowserServiceCredential } from './supabase';
 import { browserOrigin, isBrowserSiteTrusted, recordBrowserActivity, type BrowserActionName } from './browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from './browserErrors';
 import { fetchWithTimeout } from '../../../shared/lib/http/fetchWithTimeout.mjs';
