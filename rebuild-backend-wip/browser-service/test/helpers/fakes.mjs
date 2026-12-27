@@ -73,3 +73,28 @@ export function createFakeBrowser({ failInspect = false } = {}) {
     async close(handle) { handle.closed = true; },
   };
 }
+
+/** Fake page port for action tests: records every operation, with scripted elements and targets. */
+export function createActionPort({ elements = [], at = null, focused = null, textTarget = null } = {}) {
+  const ops = [];
+  let inspections = 0;
+  return {
+    ops,
+    async connect({ sessionId }) { return { sessionId, elements: [] }; },
+    async close() {},
+    async inspect(handle) {
+      inspections += 1;
+      handle.elements = elements;
+      return { url: 'https://example.com/', title: 'Example', text: '', elements };
+    },
+    async elementAt(handle, x, y) { ops.push(['elementAt', x, y]); return typeof at === 'function' ? at(x, y) : at; },
+    async focusedTarget() { return focused; },
+    async findTextTarget(handle, text) { ops.push(['findText', text]); return textTarget; },
+    async perform(handle, op, args) {
+      ops.push([op, args]);
+      if (op === 'screenshot') return { mime: 'image/png', base64: 'AAAA', width: 1, height: 1 };
+      return null;
+    },
+    get inspections() { return inspections; },
+  };
+}

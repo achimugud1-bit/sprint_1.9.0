@@ -130,7 +130,22 @@ export function createSessionService({ registry: rawRegistry, provider, browser,
     };
   }
 
+
+  /** Owner check plus live connection. Used by get and by browser actions. */
+  async function ownedLocal(identity, id) {
+    const row = await registry.getOwnedActive(identity, id);
+    if (!row) throw new ApiError('SESSION_NOT_FOUND', 'Browser session not found or no longer active.');
+    const state = local.get(id);
+    if (!state || state.userId !== identity.userId) {
+      throw new ApiError('SESSION_STATE_CONFLICT',
+        'This browser session was interrupted by a service restart. Start a new one.');
+    }
+    return state;
+  }
+
   return {
+    ownedLocal,
+
     /** Start or return the caller's active session. Always 201, as before. */
     async start(identity) {
       const body = await serializeStart(identity.userId, () => startInner(identity));
@@ -139,13 +154,7 @@ export function createSessionService({ registry: rawRegistry, provider, browser,
 
     /** Owner-checked resume. Missing or foreign sessions are indistinguishable (404). */
     async get(identity, id) {
-      const row = await registry.getOwnedActive(identity, id);
-      if (!row) throw new ApiError('SESSION_NOT_FOUND', 'Browser session not found or no longer active.');
-      const state = local.get(id);
-      if (!state || state.userId !== identity.userId) {
-        throw new ApiError('SESSION_STATE_CONFLICT',
-          'This browser session was interrupted by a service restart. Start a new one.');
-      }
+      const state = await ownedLocal(identity, id);
       const liveViewUrl = await provider.getLiveUrl(id);
       state.liveViewUrl = liveViewUrl;
       return { body: { sessionId: id, liveViewUrl, page: await browser.inspect(state.handle) } };
