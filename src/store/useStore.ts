@@ -13,19 +13,14 @@ import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
 import { listTaskCompletions, setTaskCompletion } from '../features/sprint/day/api/taskCompletionRepository';
+import { DEFAULT_SETTINGS, type Settings } from '../entities/user/model/settings';
+import { persistSettings } from '../features/settings/api/settingsRepository';
 import { deleteEvidenceRow, listEvidenceRows } from '../features/evidence/api/evidenceRepository';
 import { deleteMoneyRow, insertMoneyRow, listMoneyRows, updateMoneyRow } from '../features/money/api/moneyRepository';
 import { deleteTouchRow, insertTouchRow, listTouchRows, updateTouchRow } from '../features/outreach/api/outreachRepository';
 import { listRitualRows, saveRitualRow } from '../features/ritual/api/ritualRepository';
 
-export interface Settings {
-  clearance: boolean;
-  clearanceDate: string | null;
-  scenario: 'A' | 'B' | 'C';
-  muted: boolean;
-  folderMap: Record<string, string>;
-  rootName: string;
-}
+export type { Settings } from '../entities/user/model/settings';
 
 export interface ToastAction { label: string; run: () => void }
 export interface Toast { id: number; text: string; undo?: () => void; action?: ToastAction }
@@ -75,14 +70,7 @@ interface State {
   dismissToast: (id: number) => void;
 }
 
-const DEFAULT_SETTINGS: Settings = {
-  clearance: false,
-  clearanceDate: null,
-  scenario: 'B',
-  muted: false,
-  folderMap: {},
-  rootName: 'sprint',
-};
+
 
 let toastSeq = 1;
 
@@ -100,17 +88,7 @@ async function removeRow<T>(table: Table<T, string>, name: string, id: string): 
   });
 }
 
-async function persistSettings(s: Settings, previous: Settings): Promise<void> {
-  await db.transaction('rw', db.kv, db.outbox, async () => {
-    await db.kv.put({ key: 'settings', value: s });
-    if (s.clearance !== previous.clearance || s.clearanceDate !== previous.clearanceDate ||
-      s.scenario !== previous.scenario || s.muted !== previous.muted) {
-      const updatedAt = Date.now();
-      await db.kv.put({ key: 'syncSettingsAt', value: updatedAt });
-      await enqueue('settings', 'upsert', 'me', { ...s, updatedAt });
-    }
-  });
-}
+
 
 export const useStore = create<State>((set, get) => ({
   hydrated: false,
