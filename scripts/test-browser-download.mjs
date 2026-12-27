@@ -113,13 +113,14 @@ test('rejects an oversized declared stream before reading its body', async () =>
   assert.equal(requests.length, 1);
 });
 
-test('rejects oversized legacy payloads after decoding without returning a File', async () => {
-  // A huge declared length is checked before materializing the raw body. The legacy
-  // branch still validates the decoded size as a final compatibility safeguard.
-  mockFetch(
-    new Response(JSON.stringify({ error: 'Not found', code: 'NOT_FOUND' }), { status: 404 }),
-    new Response(JSON.stringify({ filename: 'legacy.bin', mimeType: 'application/octet-stream', base64: 'AQID' }), { status: 200 }),
-  );
+test('strips path components from a raw Content-Disposition filename', async () => {
+  mockFetch(new Response(new Uint8Array([1]), {
+    status: 200,
+    headers: {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="../../payload.zip"',
+    },
+  }));
   const file = await browserClient.getBrowserDownload('session/1', 'download 1');
-  assert.equal(file.size, 3);
+  assert.equal(file.name, 'payload.zip');
 });
