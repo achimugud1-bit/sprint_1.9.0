@@ -411,6 +411,25 @@ function page(rows: string[], offset: number, max = 5000): string {
 
 const BROWSER_KEYS = ['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
 
+/** Add the server-issued token only to action variants that support approval. */
+function withServerApprovalToken(
+  action: Parameters<typeof runActiveBrowserAction>[0],
+  approvalToken: string,
+): Parameters<typeof runActiveBrowserAction>[0] | null {
+  switch (action.action) {
+    case 'click_at':
+    case 'navigate':
+    case 'click':
+    case 'click_text':
+    case 'type':
+    case 'press_key':
+    case 'select_option':
+      return { ...action, approvalToken };
+    default:
+      return null;
+  }
+}
+
 /** Validate one browser tool call and build the service action plus a plain-language chip label. */
 function browserActionFor(name: string, args: Record<string, unknown>, pointAllowed = false):
   { ok: true; value: Parameters<typeof runActiveBrowserAction>[0]; label: string } | { ok: false; message: string } {
@@ -556,7 +575,9 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
             return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
           }
           if (!result.approvalToken) return fail('The browser service did not issue an approval token. Nothing was changed.');
-          result = await runActiveBrowserAction({ ...action.value, approvalToken: result.approvalToken });
+          const approvedAction = withServerApprovalToken(action.value, result.approvalToken);
+          if (!approvedAction) return fail('The browser service requested approval for an action that cannot accept a server token. Nothing was changed.');
+          result = await runActiveBrowserAction(approvedAction);
         }
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
