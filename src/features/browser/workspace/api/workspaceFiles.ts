@@ -32,7 +32,7 @@ async function activeWorkspaceScope(): Promise<string> {
 }
 
 class WorkspaceDB extends Dexie {
-  files!: Table<WorkspaceFile, string>;
+  declare files: Table<WorkspaceFile, string>;
 
   constructor() {
     super('sprint-command-ai-workspace');
