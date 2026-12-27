@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import {
   listOwnedActiveSessions,
+  getOwnedSession,
   registerSession,
   updateSessionStatus,
 } from './session-registry.mjs';
@@ -87,4 +88,16 @@ test('rejects registry calls without a verified user token', async () => {
     listOwnedActiveSessions({ ...identityA, accessToken: '' }),
     /verified cloud identity/,
   );
+});
+
+
+test('manual stop lookup includes only this user active, stopping, or cleanup_failed rows', async () => {
+  let captured;
+  globalThis.fetch = async (url) => { captured = String(url); return Response.json([{ user_id: identityA.userId, session_id: 'session-retry', status: 'cleanup_failed' }]); };
+  const row = await getOwnedSession(identityA, 'session-retry');
+  const parsed = new URL(captured);
+  assert.equal(parsed.searchParams.get('user_id'), `eq.${identityA.userId}`);
+  assert.equal(parsed.searchParams.get('session_id'), 'eq.session-retry');
+  assert.equal(parsed.searchParams.get('status'), 'in.(active,stopping,cleanup_failed)');
+  assert.equal(row.status, 'cleanup_failed');
 });

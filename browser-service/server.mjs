@@ -10,6 +10,7 @@ import {
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 import { registerSession, updateSessionStatus, listOwnedActiveSessions, getOwnedActiveSession, getOwnedSession } from './session-registry.mjs';
 import { createUserStartGate } from './session-start-lock.mjs';
+import { stopProviderSession } from './stop-session.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
@@ -86,22 +87,20 @@ async function stopOwnedOrphanSessions(identity) {
     if (tracked?.userId === identity.userId) continue;
 
     try {
-      // Each row is isolated: one database/provider failure must not abort later records.
-      // Ownership was established by this exact registry row; a failed status write
-      // must not prevent stopping the provider session.
-      await updateSessionStatus(identity, id, 'stopping').catch(() => {});
-      const stopped = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
-        method: 'PUT',
-        headers: hyperHeaders(),
-        signal: AbortSignal.timeout(8000),
-      }).catch(() => null);
-
-      if (stopped?.ok) {
-        await updateSessionStatus(identity, id, 'stopped').catch(() => {});
-      } else {
-        failed += 1;
-        await updateSessionStatus(identity, id, 'cleanup_failed').catch(() => {});
-      }
+      // Each row is isolated: a failed status write must not prevent stopping
+      // the exact provider session identified by this user's durable registry row.
+      const result = await stopProviderSession({
+        identity,
+        sessionId: id,
+        updateStatus: updateSessionStatus,
+        stopProvider: async () => {
+          const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+            method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+          });
+          return response.ok;
+        },
+      });
+      if (!result.stopped) failed += 1;
     } catch {
       failed += 1;
       await updateSessionStatus(identity, id, 'cleanup_failed').catch(() => {});
@@ -369,27 +368,23 @@ async function createSessionInternal(identity) {
 async function endSession(id, state = sessions.get(id)) {
   if (!state) return;
 
-  // Registry availability must never prevent stopping the provider session.
-  await updateSessionStatus(state.identity, id, 'stopping').catch(() => {});
   sessions.delete(id);
   lastSessionEnd.set(state.userId, Date.now());
-  try { await state.browser.close(); } catch { /* local connection may already be closed */ }
-
-  const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
-    method: 'PUT',
-    headers: hyperHeaders(),
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => null);
-
-  if (response?.ok) {
-    // Provider stop is authoritative; a failed final write leaves a stale `stopping`
-    // row for later reconciliation but must not report the stop itself as failed.
-    await updateSessionStatus(state.identity, id, 'stopped').catch(() => {});
-    return;
+  const result = await stopProviderSession({
+    identity: state.identity,
+    sessionId: id,
+    updateStatus: updateSessionStatus,
+    closeLocal: async () => { try { await state.browser.close(); } catch { /* connection may already be closed */ } },
+    stopProvider: async () => {
+      const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+        method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+      });
+      return response.ok;
+    },
+  });
+  if (!result.stopped) {
+    throw new Error('The browser could not confirm that the session stopped. It may still be running and has been marked for cleanup; retry the stop.');
   }
-
-  await updateSessionStatus(state.identity, id, 'cleanup_failed').catch(() => {});
-  throw new Error('The browser could not confirm that the session stopped. It has been marked for cleanup.');
 }
 
 async function createSession(identity) {
@@ -417,18 +412,21 @@ async function stopOwnedSession(identity, id) {
     throw Object.assign(new Error('Browser session not found or not owned by this account.'), { status: 404 });
   }
 
-  await updateSessionStatus(identity, id, 'stopping').catch(() => {});
   if (state?.userId === identity.userId) {
     await endSession(id, state);
   } else {
-    const stopped = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
-      method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
-    }).then((response) => response.ok).catch(() => false);
-    if (!stopped) {
-      await updateSessionStatus(identity, id, 'cleanup_failed').catch(() => {});
+    const result = await stopProviderSession({
+      identity, sessionId: id, updateStatus: updateSessionStatus,
+      stopProvider: async () => {
+        const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+          method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
+        });
+        return response.ok;
+      },
+    });
+    if (!result.stopped) {
       throw new Error('The provider could not confirm the stop. This session may still be running; retry the stop or check your Hyperbrowser sessions.');
     }
-    await updateSessionStatus(identity, id, 'stopped').catch(() => {});
   }
   return registryUnavailable
     ? { ok: true, warning: 'The session stop was sent using this service instance’s ownership record because the registry is unavailable. The session may still be running until the provider confirms it; check Hyperbrowser if it remains visible.' }
