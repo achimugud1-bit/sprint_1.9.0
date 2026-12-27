@@ -34,7 +34,7 @@ function resolvesRelativeImport(fromFile, specifier) {
 }
 
 test('all relative imports inside src resolve to a file', () => {
-  const importPattern = /(?:\\bfrom\\s*|\\bimport\\s*(?:\\(\\s*)?)["']([^"']+)["']/g;
+  const importPattern = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["']([^"']+)["']/g;
   const missing = [];
   for (const file of sourceFiles(SRC)) {
     const text = readFileSync(file, 'utf8');
@@ -48,18 +48,18 @@ test('all relative imports inside src resolve to a file', () => {
       }
     }
   }
-  assert.deepEqual(missing, [], `Unresolved relative imports:\\n${missing.join('\\n')}`);
+  assert.deepEqual(missing, [], `Unresolved relative imports:\n${missing.join('\n')}`);
 });
 
 test('the Zustand store delegates persistence to repositories', () => {
   const store = readFileSync(join(SRC, 'store/useStore.ts'), 'utf8');
-  assert.doesNotMatch(store, /\\bdb\\s*\\./, 'the store should not access Dexie tables directly');
-  assert.doesNotMatch(store, /\\benqueue\\s*\\(/, 'the store should not enqueue sync writes directly');
+  assert.doesNotMatch(store, /\bdb\s*\./, 'the store should not access Dexie tables directly');
+  assert.doesNotMatch(store, /\benqueue\s*\(/, 'the store should not enqueue sync writes directly');
 });
 
 test('AI app-control tools persist approved guides through the guide repository', () => {
   const tools = readFileSync(join(SRC, 'features/ai/tools/model/aiTools.ts'), 'utf8');
-  assert.match(tools, /import \\{ saveGuideRow \} from ['"]\\.\\.\\/\\.\\.\\/\\.\\.\\/sprint\\/guide\\/api\\/guideRepository['"]/);
-  assert.match(tools, /await saveGuideRow\\(row\\)/);
-  assert.doesNotMatch(tools, /\\bdb\\s*\\.|\\benqueue\\s*\\(/);
+  assert.match(tools, /import \{ saveGuideRow \} from ['"]\.\.\/\.\.\/\.\.\/sprint\/guide\/api\/guideRepository['"]/);
+  assert.match(tools, /await saveGuideRow\(row\)/);
+  assert.doesNotMatch(tools, /\bdb\s*\.|\benqueue\s*\(/);
 });
