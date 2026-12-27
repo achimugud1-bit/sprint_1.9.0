@@ -5,7 +5,7 @@ import {
   activeBrowserSessionId, browserServiceUrl, getBrowserDownload, listBrowserDownloads, resumeBrowserSession, runBrowserAction, startBrowserSession, uploadWorkspaceFileToBrowser,
   onBrowserPageChange, stopBrowserSession, type BrowserPageState, type BrowserSession,
 } from '../../client/browserService';
-import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
+import { deleteWorkspaceFile, getWorkspaceFile, getWorkspaceScope, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
 import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../../client/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../../client/browserErrors';
 import { onAuthChange, onSupabaseConfigChange } from '../../../../lib/supabase';
@@ -161,31 +161,53 @@ export default function AiWorkspace({
 
   const addFiles = async (input: FileList | File[] | null) => {
     if (!input) return;
+    const revision = projectRevision.current;
     setNotice('');
-    for (const file of Array.from(input)) {
-      const error = workspaceFileError(file);
-      if (error) { setNotice(`${file.name}: ${error}`); continue; }
-      try {
-        const row = await saveWorkspaceFile(file);
-        setSelectedId(row.id);
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
+    try {
+      const ownerScope = await getWorkspaceScope();
+      if (revision !== projectRevision.current) return;
+      for (const file of Array.from(input)) {
+        if (revision !== projectRevision.current) return;
+        const error = workspaceFileError(file);
+        if (error) { setNotice(`${file.name}: ${error}`); continue; }
+        try {
+          const row = await saveWorkspaceFile(file, ownerScope);
+          if (revision !== projectRevision.current) return;
+          setSelectedId(row.id);
+        } catch (error) {
+          if (revision !== projectRevision.current) return;
+          setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
+        }
       }
+      if (revision === projectRevision.current) await refreshFiles();
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
     }
-    await refreshFiles();
   };
 
   const attachFile = async (id: string) => {
-    const row = await getWorkspaceFile(id);
-    if (!row) { setNotice('That workspace file is no longer available.'); return; }
-    onAttach(new File([row.data], row.name, { type: row.type, lastModified: row.updatedAt }));
-    setNotice(`Attached ${row.name} to the current chat draft.`);
+    const revision = projectRevision.current;
+    try {
+      const row = await getWorkspaceFile(id);
+      if (revision !== projectRevision.current) return;
+      if (!row) { setNotice('That workspace file is no longer available.'); return; }
+      onAttach(new File([row.data], row.name, { type: row.type, lastModified: row.updatedAt }));
+      setNotice(`Attached ${row.name} to the current chat draft.`);
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not attach this file.');
+    }
   };
 
   const removeFile = async (id: string) => {
-    await deleteWorkspaceFile(id);
-    if (selectedId === id) setSelectedId(null);
-    await refreshFiles();
+    const revision = projectRevision.current;
+    try {
+      await deleteWorkspaceFile(id);
+      if (revision !== projectRevision.current) return;
+      if (selectedId === id) setSelectedId(null);
+      await refreshFiles();
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not remove this file.');
+    }
   };
 
   const start = async () => {
@@ -197,7 +219,9 @@ export default function AiWorkspace({
       onSession(next);
       setUrl(next.page.url || 'https://example.com');
       setNotice('Browser ready. Thiã can inspect and use ordinary page controls; you handle sensitive actions in the live view.');
-    } catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate')); }
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
+    }
     finally { setBusy(false); }
   };
 
@@ -228,6 +252,7 @@ export default function AiWorkspace({
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(result.page?.url ?? url) ?? '', result: 'done' });
       setNotice('Page opened.');
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(url) ?? '', result: 'failed' });
       setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
     }
@@ -244,6 +269,7 @@ export default function AiWorkspace({
       if (result.page) onSession({ ...session, page: result.page });
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(result.page?.url ?? '') ?? '', result: 'done' });
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(page?.url ?? '') ?? '', result: 'failed' });
       setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'inspect'));
     }
@@ -260,7 +286,9 @@ export default function AiWorkspace({
       setRemoteDownloads(downloads);
       setDownloadsOpen(true);
       setNotice('Choose which site download to add to your local workspace.');
-    } catch (error) { setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.'); }
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.');
+    }
     finally { setTransferBusy(false); }
   };
 
@@ -281,6 +309,7 @@ export default function AiWorkspace({
       setNotice(`Sent ${file.name} to ${siteOrigin}. The website may now process it.`);
       setConfirmUpload(false);
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'failed' });
       setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not send this file to the site.');
     } finally { setTransferBusy(false); }
@@ -291,14 +320,20 @@ export default function AiWorkspace({
     const revision = projectRevision.current;
     setTransferBusy(true);
     try {
+      const ownerScope = await getWorkspaceScope();
+      if (revision !== projectRevision.current) return;
       const file = await getBrowserDownload(session.sessionId, download.id);
       if (revision !== projectRevision.current) return;
-      const saved = await saveWorkspaceFile(file);
-      setFiles(await listWorkspaceFiles());
+      const saved = await saveWorkspaceFile(file, ownerScope);
+      if (revision !== projectRevision.current) return;
+      const nextFiles = await listWorkspaceFiles();
+      if (revision !== projectRevision.current) return;
+      setFiles(nextFiles);
       setSelectedId(saved.id);
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'done' });
       setNotice(`Saved ${file.name} to this device’s workspace. It was not attached to chat.`);
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'failed' });
       setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not save this browser download.');
     } finally { setTransferBusy(false); }
