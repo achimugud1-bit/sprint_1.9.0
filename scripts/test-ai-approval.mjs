@@ -26,7 +26,7 @@ const { outputFiles } = await build({
     export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false,
   plugins: [{ name: 'mock-app', setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/lib\/(?:db|fileQueue)|\/browser\/client\/browserService)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
