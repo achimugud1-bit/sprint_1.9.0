@@ -8,7 +8,8 @@ import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from '../
 import { CHECKPOINTS } from '../../../../data/plan/checkpoints';
 import { taskLines } from '../../../../lib/situation';
 import { CHANNELS, MONEY_STATUSES, TOUCH_STATUSES } from '../../../../data/plan/planConstants';
-import { db, enqueue, newId, type GuideRow } from '../../../../lib/db';
+import { newId, type GuideRow } from '../../../../lib/db';
+import { saveGuideRow } from '../../../sprint/guide/api/guideRepository';
 import { saveEvidence } from '../../../../lib/fileQueue';
 import { guideText } from '../../../sprint/guide/model/guideEdit';
 import { attachTaskIds, splitGuide } from '../../../sprint/guide/model/guideSplit';
@@ -356,10 +357,7 @@ async function saveApprovedGuide(st: AppState, dayN: number, raw: string): Promi
   const split = splitGuide(raw, tasks.map((task) => task.title));
   const sections = attachTaskIds(split.sections, tasks.map((task) => task.id));
   const row: GuideRow = { dayN, title: split.title, raw, sections, updatedAt: Date.now() };
-  await db.transaction('rw', db.guides, db.outbox, async () => {
-    await db.guides.put(row);
-    await enqueue('guides', 'upsert', String(dayN), row);
-  });
+  await saveGuideRow(row);
   useStore.setState((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   return sections.length;
 }
