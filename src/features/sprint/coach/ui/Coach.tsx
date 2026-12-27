@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { useStore } from '../../../../store/useStore';
-import { CHECKPOINTS } from '../../../../data/checkpoints';
-import { CHECKPOINT_DAYS, KEY_DATES } from '../../../../data/planConstants';
-import { checkpointAnswer, localIso, totalTouchesSent } from '../../../../lib/compute';
+import { CHECKPOINTS } from '../../../../data/plan/checkpoints';
+import { CHECKPOINT_DAYS, KEY_DATES } from '../../../../data/plan/planConstants';
+import { checkpointAnswer, localIso, totalTouchesSent } from '../../day/model/compute';
 import { sumReceivedNet } from '../../../../lib/fees';
-import { dayByN } from '../../../../data/days';
+import { dayByN } from '../../../../data/plan/days';
 import { isIsoCalendarDate } from '../../../../lib/recordDates';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
