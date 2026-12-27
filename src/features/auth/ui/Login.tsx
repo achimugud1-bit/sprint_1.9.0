@@ -112,7 +112,7 @@ export default function Login() {
   }
 
   /* already signed in */
-  if (authEmail) {
+  if (authEmail && mode !== 'update') {
     return (
       <div className="max-w-[400px] mx-auto mt-6">
         <div className="c-card text-center py-8 px-5">
