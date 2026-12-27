@@ -1,7 +1,7 @@
-import { DAYS, dayByN } from '../data/days';
+import { DAYS, dayByN } from '../data/plan/days';
 import type { Day, Task } from '../data/types';
-import { CHECKPOINTS } from '../data/checkpoints';
-import { FOLLOWUP_DAYS, INVOICE_CHASE_DAYS, OUTREACH_FLOOR } from '../data/planConstants';
+import { CHECKPOINTS } from '../data/plan/checkpoints';
+import { FOLLOWUP_DAYS, INVOICE_CHASE_DAYS, OUTREACH_FLOOR } from '../data/plan/planConstants';
 import type { MoneyRow, RitualRow, TouchRow } from './db';
 import { isIsoCalendarDate, isoDateUtc } from './recordDates';
 
