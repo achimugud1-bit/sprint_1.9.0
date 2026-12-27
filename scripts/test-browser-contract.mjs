@@ -32,6 +32,15 @@ test('website displays unknown sizes and only disables downloads when the server
   assert.match(workspaceUi, /download\.tooLarge === true/);
 });
 
+test('browser session storage keys are isolated by Supabase project and user', () => {
+  const key = browserClient.match(/export function browserSessionStorageKey\\(projectUrl: string, userId: string\\): string \\{([\\s\\S]*?)\\n\\}/);
+  assert.ok(key, 'project-aware session key helper must exist');
+  assert.match(key[1], /encodeURIComponent\\(projectUrl\\)/);
+  assert.match(key[1], /encodeURIComponent\\(userId\\)/);
+  assert.match(browserClient, /savedBrowserSessionId\\(projectUrl: string, userId: string\\)/);
+  assert.match(browserClient, /savedBrowserSessionId\\(credential\\.projectUrl, credential\\.userId\\)/);
+});
+
 test('website prefers raw streaming downloads and falls back only when the route is absent', () => {
   assert.match(browserClient, /downloads\/\$\{encodedDownload\}\/content/);
   assert.match(browserClient, /response\.status === 404 \|\| response\.status === 405/);
