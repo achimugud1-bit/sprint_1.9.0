@@ -68,6 +68,7 @@ test('browser approvals use the server-issued single-use token', () => {
   const types = readFileSync(join(SRC, 'shared/types/browser.ts'), 'utf8');
   const tools = readFileSync(join(SRC, 'features/ai/tools/model/aiTools.ts'), 'utf8');
   assert.match(types, /approvalToken\?: string/);
+  assert.match(tools, /if \(!result\.approvalToken\)/);
   assert.match(tools, /approvalToken: result\.approvalToken/);
   assert.doesNotMatch(tools, /approved:\s*true/);
   assert.doesNotMatch(tools, /browserAlwaysAllowed/);
