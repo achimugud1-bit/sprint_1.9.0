@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Copy, FileCode, FileText, Sheet, X } from 'lucide-react';
 import { extractArtifacts, type Artifact } from '../model/artifacts';
-import RenderMd from '../../../../components/RenderMd';
+import RenderMd from '../../../../shared/components/RenderMd';
 
 /** Naive CSV → cells (handles quoted fields with "" escapes). */
 function parseCsv(text: string): string[][] {
