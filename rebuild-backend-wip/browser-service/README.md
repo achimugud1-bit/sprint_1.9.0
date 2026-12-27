@@ -87,7 +87,7 @@ Every configuration problem is reported by variable name only. Values and secret
 
 Errors keep `error` as a string and add `code`, `retryable` and `requestId`. `RATE_LIMITED` is 429 with `retryable: true` and a `Retry-After` header. The codes and statuses are in `contracts/error-codes.json`. Clients should branch on `code`.
 
-**Known deviation to approve:** when the archive size cannot be measured, the download list returns `size: null` and `tooLarge: null`. The contract types these as `number` and `boolean`. The previous value was a fabricated `0`. See the proposed contract changes in the handoff.
+**Contract rule:** when the archive size cannot be measured, the download list returns `size: null` and `tooLarge: null`. The canonical contract and its backend copy both define these fields as nullable. The previous value (`0`) was fabricated and is no longer used.
 
 ## Security design
 
