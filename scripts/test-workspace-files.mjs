@@ -79,6 +79,7 @@ const hook = registerHooks({
 const {
   WORKSPACE_FILE_LIMIT,
   workspaceFileError,
+  getWorkspaceScope,
   saveWorkspaceFile,
   listWorkspaceFiles,
   getWorkspaceFile,
@@ -104,6 +105,17 @@ test('workspace files are tagged with the verified project and user scope', asyn
   assert.equal(listed.length, 1);
   assert.equal(listed[0].id, saved.id);
   assert.equal(Object.hasOwn(listed[0], 'ownerScope'), false);
+});
+
+test('workspace writes reject if the active project or account changed after scope capture', async () => {
+  const expectedScope = await getWorkspaceScope();
+  context = { scope: scopeB };
+
+  await assert.rejects(
+    saveWorkspaceFile(sampleFile(), expectedScope),
+    /project or account changed/i,
+  );
+  assert.equal(rows.size, 0, 'a file from the previous operation must not be written into the new owner scope');
 });
 
 test('a different project or account cannot list, read, or delete another scope\'s files', async () => {

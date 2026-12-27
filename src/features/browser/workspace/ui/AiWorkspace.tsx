@@ -5,10 +5,10 @@ import {
   activeBrowserSessionId, browserServiceUrl, getBrowserDownload, listBrowserDownloads, resumeBrowserSession, runBrowserAction, startBrowserSession, uploadWorkspaceFileToBrowser,
   onBrowserPageChange, stopBrowserSession, type BrowserPageState, type BrowserSession,
 } from '../../client/browserService';
-import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
+import { deleteWorkspaceFile, getWorkspaceFile, getWorkspaceScope, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../api/workspaceFiles';
 import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../../client/browserPreferences';
 import { stripAnsiCodes, summarizeBrowserError } from '../../client/browserErrors';
-import { onAuthChange } from '../../../../lib/supabase';
+import { onAuthChange, onSupabaseConfigChange } from '../../../../lib/supabase';
 import { useAiRuns, browserOwnerChatId } from '../../../ai/runner/model/aiRunner';
 import type { BrowserDownload } from '../../client/browserService';
 import './AiWorkspace.css';
@@ -60,6 +60,7 @@ export default function AiWorkspace({
   const [transferBusy, setTransferBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const filesRevision = useRef(0);
+  const projectRevision = useRef(0);
   const sessionRef = useRef(session);
   const filesDrag = useRef<{ x: number; percent: number; width: number } | null>(null);
   sessionRef.current = session;
@@ -89,6 +90,8 @@ export default function AiWorkspace({
 
   useEffect(() => {
     let live = true;
+    let unsubscribeAuth = () => {};
+    const authIdentity = { uid: undefined as string | null | undefined };
     const refreshForCurrentOwner = () => {
       const revision = ++filesRevision.current;
       setFiles([]);
@@ -98,12 +101,41 @@ export default function AiWorkspace({
       setNotice('');
       void refreshFiles(revision);
     };
+    const resetBrowserForOwnerChange = (message: string) => {
+      projectRevision.current += 1;
+      onSession(null);
+      setRemoteDownloads([]);
+      setDownloadsOpen(false);
+      setConfirmUpload(false);
+      setUrl('https://example.com');
+      setNotice(message);
+    };
+    const subscribeAuth = () => {
+      unsubscribeAuth = onAuthChange((_email, uid) => {
+        if (!live) return;
+        if (authIdentity.uid !== undefined && authIdentity.uid !== uid) {
+          resetBrowserForOwnerChange('Cloud account changed. Start a new hosted browser session.');
+        }
+        authIdentity.uid = uid;
+        refreshForCurrentOwner();
+      });
+    };
     refreshForCurrentOwner();
-    const unsubscribe = onAuthChange(() => { if (live) refreshForCurrentOwner(); });
+    subscribeAuth();
+    const unsubscribeConfig = onSupabaseConfigChange(() => {
+      if (!live) return;
+      resetBrowserForOwnerChange('Cloud project changed. Start a new hosted browser session.');
+      authIdentity.uid = undefined;
+      refreshForCurrentOwner();
+      // Config changes disconnect the old Supabase client; subscribe to the new one.
+      unsubscribeAuth();
+      subscribeAuth();
+    });
     return () => {
       live = false;
       filesRevision.current += 1;
-      unsubscribe();
+      unsubscribeAuth();
+      unsubscribeConfig();
     };
   }, []);
 
@@ -147,62 +179,98 @@ export default function AiWorkspace({
 
   const addFiles = async (input: FileList | File[] | null) => {
     if (!input) return;
+    const revision = projectRevision.current;
     setNotice('');
-    for (const file of Array.from(input)) {
-      const error = workspaceFileError(file);
-      if (error) { setNotice(`${file.name}: ${error}`); continue; }
-      try {
-        const row = await saveWorkspaceFile(file);
-        setSelectedId(row.id);
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
+    try {
+      const ownerScope = await getWorkspaceScope();
+      if (revision !== projectRevision.current) return;
+      for (const file of Array.from(input)) {
+        if (revision !== projectRevision.current) return;
+        const error = workspaceFileError(file);
+        if (error) { setNotice(`${file.name}: ${error}`); continue; }
+        try {
+          const row = await saveWorkspaceFile(file, ownerScope);
+          if (revision !== projectRevision.current) return;
+          setSelectedId(row.id);
+        } catch (error) {
+          if (revision !== projectRevision.current) return;
+          setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
+        }
       }
+      if (revision === projectRevision.current) await refreshFiles();
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not save this file locally.');
     }
-    await refreshFiles();
   };
 
   const attachFile = async (id: string) => {
-    const row = await getWorkspaceFile(id);
-    if (!row) { setNotice('That workspace file is no longer available.'); return; }
-    onAttach(new File([row.data], row.name, { type: row.type, lastModified: row.updatedAt }));
-    setNotice(`Attached ${row.name} to the current chat draft.`);
+    const revision = projectRevision.current;
+    try {
+      const row = await getWorkspaceFile(id);
+      if (revision !== projectRevision.current) return;
+      if (!row) { setNotice('That workspace file is no longer available.'); return; }
+      onAttach(new File([row.data], row.name, { type: row.type, lastModified: row.updatedAt }));
+      setNotice(`Attached ${row.name} to the current chat draft.`);
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not attach this file.');
+    }
   };
 
   const removeFile = async (id: string) => {
-    await deleteWorkspaceFile(id);
-    if (selectedId === id) setSelectedId(null);
-    await refreshFiles();
+    const revision = projectRevision.current;
+    try {
+      await deleteWorkspaceFile(id);
+      if (revision !== projectRevision.current) return;
+      if (selectedId === id) setSelectedId(null);
+      await refreshFiles();
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(error instanceof Error ? error.message : 'Could not remove this file.');
+    }
   };
 
   const start = async () => {
+    const revision = projectRevision.current;
     setBusy(true); setNotice('Starting hosted browser…');
     try {
       const next = await startBrowserSession();
+      if (revision !== projectRevision.current) return;
       onSession(next);
       setUrl(next.page.url || 'https://example.com');
       setNotice('Browser ready. Thiã can inspect and use ordinary page controls; you handle sensitive actions in the live view.');
-    } catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate')); }
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
+    }
     finally { setBusy(false); }
   };
 
   const stop = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true);
-    try { await stopBrowserSession(session.sessionId); onSession(null); setNotice('Hosted browser stopped.'); }
-    catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error))); }
+    try {
+      await stopBrowserSession(session.sessionId);
+      if (revision !== projectRevision.current) return;
+      onSession(null); setNotice('Hosted browser stopped.');
+    } catch (error) {
+      if (revision !== projectRevision.current) return;
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error)));
+    }
     finally { setBusy(false); }
   };
 
   const navigate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true); setNotice('Opening page…');
     try {
       const result = await runBrowserAction(session.sessionId, { action: 'navigate', url });
+      if (revision !== projectRevision.current) return;
       if (result.page) onSession({ ...session, page: result.page });
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(result.page?.url ?? url) ?? '', result: 'done' });
       setNotice('Page opened.');
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(url) ?? '', result: 'failed' });
       setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
     }
@@ -211,12 +279,15 @@ export default function AiWorkspace({
 
   const refresh = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true);
     try {
       const result = await runBrowserAction(session.sessionId, { action: 'inspect' });
+      if (revision !== projectRevision.current) return;
       if (result.page) onSession({ ...session, page: result.page });
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(result.page?.url ?? '') ?? '', result: 'done' });
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(page?.url ?? '') ?? '', result: 'failed' });
       setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'inspect'));
     }
@@ -225,29 +296,38 @@ export default function AiWorkspace({
 
   const loadDownloads = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
-      setRemoteDownloads(await listBrowserDownloads(session.sessionId));
+      const downloads = await listBrowserDownloads(session.sessionId);
+      if (revision !== projectRevision.current) return;
+      setRemoteDownloads(downloads);
       setDownloadsOpen(true);
       setNotice('Choose which site download to add to your local workspace.');
-    } catch (error) { setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.'); }
+    } catch (error) {
+      if (revision === projectRevision.current) setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.');
+    }
     finally { setTransferBusy(false); }
   };
 
   const sendSelectedFile = async () => {
     if (!session || !selected || !siteOrigin) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
       const local = await getWorkspaceFile(selected.id);
+      if (revision !== projectRevision.current) return;
       if (!local) throw new Error('That workspace file is no longer available.');
       const file = new File([local.data], local.name, { type: local.type, lastModified: local.updatedAt });
       const nextPage = await uploadWorkspaceFileToBrowser(session.sessionId, file, uploadInputIndex);
+      if (revision !== projectRevision.current) return;
       onSession({ ...session, page: nextPage });
       setUrl(nextPage.url);
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'done' });
       setNotice(`Sent ${file.name} to ${siteOrigin}. The website may now process it.`);
       setConfirmUpload(false);
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'failed' });
       setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not send this file to the site.');
     } finally { setTransferBusy(false); }
@@ -255,15 +335,23 @@ export default function AiWorkspace({
 
   const saveDownload = async (download: BrowserDownload) => {
     if (!session) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
+      const ownerScope = await getWorkspaceScope();
+      if (revision !== projectRevision.current) return;
       const file = await getBrowserDownload(session.sessionId, download.id);
-      const saved = await saveWorkspaceFile(file);
-      setFiles(await listWorkspaceFiles());
+      if (revision !== projectRevision.current) return;
+      const saved = await saveWorkspaceFile(file, ownerScope);
+      if (revision !== projectRevision.current) return;
+      const nextFiles = await listWorkspaceFiles();
+      if (revision !== projectRevision.current) return;
+      setFiles(nextFiles);
       setSelectedId(saved.id);
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'done' });
       setNotice(`Saved ${file.name} to this device’s workspace. It was not attached to chat.`);
     } catch (error) {
+      if (revision !== projectRevision.current) return;
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'failed' });
       setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not save this browser download.');
     } finally { setTransferBusy(false); }

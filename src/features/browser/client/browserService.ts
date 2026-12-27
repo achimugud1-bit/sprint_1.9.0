@@ -69,16 +69,20 @@ export function browserServiceUrl(): string {
   return value?.trim().replace(/\/$/, '') ?? '';
 }
 
-function sessionKey(userId: string) { return `${SESSION_KEY}${userId}`; }
-
-export function savedBrowserSessionId(userId: string): string | null {
-  try { return sessionStorage.getItem(sessionKey(userId)); } catch { return null; }
+export function browserSessionStorageKey(projectUrl: string, userId: string): string {
+  // A user UUID is only unique inside its Supabase project. Keep sessions isolated
+  // when the same person switches between cloud projects in one browser tab.
+  return `${SESSION_KEY}${encodeURIComponent(projectUrl)}:${encodeURIComponent(userId)}`;
 }
 
-function saveSession(userId: string, sessionId: string | null) {
+export function savedBrowserSessionId(projectUrl: string, userId: string): string | null {
+  try { return sessionStorage.getItem(browserSessionStorageKey(projectUrl, userId)); } catch { return null; }
+}
+
+function saveSession(projectUrl: string, userId: string, sessionId: string | null) {
   try {
-    if (sessionId) sessionStorage.setItem(sessionKey(userId), sessionId);
-    else sessionStorage.removeItem(sessionKey(userId));
+    if (sessionId) sessionStorage.setItem(browserSessionStorageKey(projectUrl, userId), sessionId);
+    else sessionStorage.removeItem(browserSessionStorageKey(projectUrl, userId));
   } catch { /* a new session can still be used until this tab closes */ }
   window.dispatchEvent(new Event(SESSION_EVENT));
 }
@@ -104,7 +108,7 @@ export function shouldRetryStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504;
 }
 
-async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean; timeoutMs?: number } = {}): Promise<{ userId: string; result: T }> {
+async function request<T>(path: string, init?: RequestInit, options: { retry?: boolean; timeoutMs?: number } = {}): Promise<{ userId: string; projectUrl: string; result: T }> {
   const base = browserServiceUrl();
   if (!base) throw new Error('The hosted browser service is not configured for this web app yet.');
   const credential = await getBrowserServiceCredential();
@@ -140,18 +144,18 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
   }
   if (!response.ok) throw await browserResponseError(response);
   const body = await response.json().catch(() => ({})) as T;
-  return { userId: credential.userId, result: body };
+  return { userId: credential.userId, projectUrl: credential.projectUrl, result: body };
 }
 
 export async function startBrowserSession(): Promise<BrowserSession> {
-  const { userId, result } = await request<BrowserSession>('/api/browser/sessions', { method: 'POST', body: '{}' }, { timeoutMs: 60_000 });
-  saveSession(userId, result.sessionId);
+  const { userId, projectUrl, result } = await request<BrowserSession>('/api/browser/sessions', { method: 'POST', body: '{}' }, { timeoutMs: 60_000 });
+  saveSession(projectUrl, userId, result.sessionId);
   return result;
 }
 
 export async function activeBrowserSessionId(): Promise<string | null> {
   const credential = await getBrowserServiceCredential();
-  return savedBrowserSessionId(credential.userId);
+  return savedBrowserSessionId(credential.projectUrl, credential.userId);
 }
 
 export async function resumeBrowserSession(sessionId: string): Promise<BrowserSession> {
@@ -324,6 +328,6 @@ export async function runActiveBrowserAction(action: BrowserAction): Promise<Bro
 }
 
 export async function stopBrowserSession(sessionId: string): Promise<void> {
-  const { userId } = await request<{ ok: true }>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
-  saveSession(userId, null);
+  const { userId, projectUrl } = await request<{ ok: true }>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  saveSession(projectUrl, userId, null);
 }
