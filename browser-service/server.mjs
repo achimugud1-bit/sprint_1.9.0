@@ -8,6 +8,7 @@ import {
   matchControlText, scrollPage, selectControlOption, typeIntoControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
+import { registerSession, updateSessionStatus, listOwnedActiveSessions } from './session-registry.mjs';
 
 const sessions = new Map();
 const lastSessionStart = new Map();
@@ -71,19 +72,34 @@ async function startHyperbrowserSession(profileId) {
   });
 }
 
-/** Stop Hyperbrowser sessions left behind by a restart or sleep. Sessions this process still tracks are kept. */
-async function stopOrphanSessions() {
-  const listed = await fetch(`${hyperApi}/api/sessions?status=active&limit=50`, {
-    headers: hyperHeaders(), signal: AbortSignal.timeout(12_000),
-  }).catch(() => null);
-  if (!listed?.ok) return;
-  const body = await listed.json().catch(() => ({}));
-  const tracked = new Set([...sessions.keys()]);
-  await Promise.allSettled((body.sessions ?? [])
-    .filter((item) => typeof item.id === 'string' && !tracked.has(item.id))
-    .map((item) => fetch(`${sessionEndpoint}/${encodeURIComponent(item.id)}/stop`, {
-      method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
-    })));
+/** Stop only this authenticated user's recorded sessions left by a service restart. */
+async function stopOwnedOrphanSessions(identity) {
+  const records = await listOwnedActiveSessions(identity);
+  let failed = 0;
+
+  for (const record of records) {
+    const id = record.session_id;
+    if (typeof id !== 'string' || !id) continue;
+
+    const tracked = sessions.get(id);
+    if (tracked?.userId === identity.userId) continue;
+
+    // If ownership cannot be durably marked, do not call the provider.
+    await updateSessionStatus(identity, id, 'stopping');
+    const stopped = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+      method: 'PUT',
+      headers: hyperHeaders(),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+
+    if (stopped?.ok) {
+      await updateSessionStatus(identity, id, 'ended');
+    } else {
+      failed += 1;
+      await updateSessionStatus(identity, id, 'cleanup_failed');
+    }
+  }
+  return failed;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,7 +154,7 @@ async function authenticate(req) {
   if (!response.ok) throw Object.assign(new Error('Your cloud session could not be verified. Sign in again.'), { status: 401 });
   const user = await response.json();
   if (typeof user.id !== 'string' || !user.id) throw Object.assign(new Error('Your cloud session could not be verified.'), { status: 401 });
-  return { userId: user.id, origin };
+  return { userId: user.id, origin, anonKey, accessToken: token };
 }
 
 function allowedOrigin(origin) {
@@ -213,28 +229,78 @@ async function getDownload(sessionId, downloadId) {
   return { filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', base64: bytes.toString('base64') };
 }
 
-async function createSession(userId) {
+async function stopNewlyCreatedSession(identity, sessionId) {
+  const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(sessionId)}/stop`, {
+    method: 'PUT',
+    headers: hyperHeaders(),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+  if (response?.ok) {
+    // Registration may have failed, so there may be no row to update.
+    await updateSessionStatus(identity, sessionId, 'ended').catch(() => {});
+  }
+}
+
+async function createSession(identity) {
+  const { userId } = identity;
   const running = [...sessions.values()].find((state) => state.userId === userId);
   if (running) {
     try {
-      return { sessionId: running.id, liveViewUrl: running.liveViewUrl, page: await inspectPage(await browserPage(running)) };
+      return {
+        sessionId: running.id,
+        liveViewUrl: running.liveViewUrl,
+        page: await inspectPage(await browserPage(running)),
+      };
     } catch {
       await endSession(running.id, running);
     }
   }
+
   const previousStart = lastSessionStart.get(userId) ?? 0;
-  if (Date.now() - previousStart < 5000) throw Object.assign(new Error('Wait a few seconds before starting another browser session.'), { status: 429 });
+  if (Date.now() - previousStart < 5000) {
+    throw Object.assign(new Error('Wait a few seconds before starting another browser session.'), { status: 429 });
+  }
+
   const profileId = await findOrCreateProfile(userId);
   const sinceEnd = Date.now() - (lastSessionEnd.get(userId) ?? 0);
   if (sinceEnd < PROFILE_SAVE_WAIT_MS) await sleep(PROFILE_SAVE_WAIT_MS - sinceEnd);
+
   let created = await startHyperbrowserSession(profileId);
   if (!created.ok) {
-    await stopOrphanSessions();
+    const failedCleanupCount = await stopOwnedOrphanSessions(identity);
+    if (failedCleanupCount > 0) {
+      throw new Error('An older browser session belonging to your account could not be stopped. Review it before starting another session.');
+    }
     created = await startHyperbrowserSession(profileId);
   }
   if (!created.ok) throw new Error('Could not start the hosted browser. Check Hyperbrowser service setup and usage limits.');
-  const session = await created.json();
-  if (!session.id || !session.wsEndpoint || !session.liveUrl) throw new Error('The hosted browser returned an incomplete session.');
+
+  let session;
+  try {
+    session = await created.json();
+  } catch {
+    throw new Error('The hosted browser returned an invalid session response.');
+  }
+
+  if (typeof session.id !== 'string' || !session.id) {
+    throw new Error('The hosted browser returned an invalid session ID.');
+  }
+  if (!session.wsEndpoint || !session.liveUrl) {
+    await stopNewlyCreatedSession(identity, session.id);
+    throw new Error('The hosted browser returned an incomplete session.');
+  }
+
+  // The session is not usable until its owner has been durably recorded.
+  try {
+    await registerSession(identity, session.id);
+  } catch (error) {
+    await stopNewlyCreatedSession(identity, session.id);
+    throw new Error(
+      'The browser session could not be safely registered. It was not opened. Check cloud sync and try again.',
+      { cause: error },
+    );
+  }
+
   lastSessionStart.set(userId, Date.now());
   let state;
   try {
@@ -243,29 +309,65 @@ async function createSession(userId) {
     const browser = await chromium.connectOverCDP(keepAliveUrl, { timeout: 20_000 });
     const context = browser.contexts()[0];
     if (!context) throw new Error('The hosted browser is not ready yet.');
-    state = { id: session.id, userId, browser, context, liveViewUrl: session.liveUrl };
+
+    state = {
+      id: session.id,
+      userId,
+      identity,
+      browser,
+      context,
+      liveViewUrl: session.liveUrl,
+    };
     sessions.set(session.id, state);
+
     const page = await browserPage(state);
     await configureDownloads(state, page);
-    return { sessionId: session.id, liveViewUrl: session.liveUrl, page: await inspectPage(page) };
+    return {
+      sessionId: session.id,
+      liveViewUrl: session.liveUrl,
+      page: await inspectPage(page),
+    };
   } catch (error) {
-    if (state) await endSession(session.id, state);
-    else await fetch(`${sessionEndpoint}/${encodeURIComponent(session.id)}/stop`, {
-      method: 'PUT', headers: hyperHeaders(),
-    }).catch(() => {});
-    if (error?.message?.includes('playwright-core')) throw new Error('Browser service dependency is missing. Redeploy browser-service dependencies.');
+    if (state) {
+      await endSession(session.id, state).catch(() => {});
+    } else {
+      await updateSessionStatus(identity, session.id, 'stopping').catch(() => {});
+      const stopped = await fetch(`${sessionEndpoint}/${encodeURIComponent(session.id)}/stop`, {
+        method: 'PUT',
+        headers: hyperHeaders(),
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      await updateSessionStatus(identity, session.id, stopped?.ok ? 'ended' : 'cleanup_failed').catch(() => {});
+    }
+    if (error?.message?.includes('playwright-core')) {
+      throw new Error('Browser service dependency is missing. Redeploy browser-service dependencies.');
+    }
     throw error;
   }
 }
 
 async function endSession(id, state = sessions.get(id)) {
   if (!state) return;
+
+  // Persist the transition before asking the provider to stop this exact session.
+  await updateSessionStatus(state.identity, id, 'stopping');
   sessions.delete(id);
   lastSessionEnd.set(state.userId, Date.now());
-  try { await state.browser.close(); } catch { /* session may already have ended */ }
-  await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
-    method: 'PUT', headers: hyperHeaders(), signal: AbortSignal.timeout(8000),
-  }).catch(() => {});
+  try { await state.browser.close(); } catch { /* local connection may already be closed */ }
+
+  const response = await fetch(`${sessionEndpoint}/${encodeURIComponent(id)}/stop`, {
+    method: 'PUT',
+    headers: hyperHeaders(),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+
+  if (response?.ok) {
+    await updateSessionStatus(state.identity, id, 'ended');
+    return;
+  }
+
+  await updateSessionStatus(state.identity, id, 'cleanup_failed');
+  throw new Error('The browser could not confirm that the session stopped. It has been marked for cleanup.');
 }
 
 async function runAction(state, input) {
@@ -459,7 +561,7 @@ export function createBrowserService() {
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'POST' && url.pathname === '/api/browser/sessions') {
         const identity = await authenticate(req);
-        const session = await createSession(identity.userId);
+        const session = await createSession(identity);
         return send(res, 201, session, corsOrigin);
       }
       const uploadMatch = url.pathname.match(/^\/api\/browser\/sessions\/([a-zA-Z0-9_-]+)\/upload$/);

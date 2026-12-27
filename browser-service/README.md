@@ -29,3 +29,27 @@ Starting a hosted browser is a deliberate user action. The live view can be watc
 File transfers are explicit: choose a file already in the local workspace, choose the visible file-input target, and confirm before sending it to the site. Browser downloads are archived by Hyperbrowser and may be saved back into the local workspace after the archive is ready. Transfers are limited to 25 MB. This moves file bytes through the app service and Hyperbrowser, so review the destination and Hyperbrowser usage before confirming. The activity panel records action type, site origin, and outcome only; it does not store typed text or file contents. Local files and site trust settings are not synced or backed up.
 
 Hyperbrowser usage may incur charges under its current plan. Review its current pricing and session limits before configuring the service. Keep the service URL on HTTPS and restrict `BROWSER_WORKSPACE_ORIGINS` to the exact deployed web origin.
+
+
+## Session ownership and cleanup (WP1)
+
+Every hosted browser session is recorded in the Supabase
+`browser_sessions` table before Playwright connects and before the session
+is returned to the app. If registration fails, the service attempts to stop
+only the exact newly created provider session and refuses to open it.
+
+Registry requests use the verified user's Supabase access token and the
+project anon key. The database row-level security policy restricts access to
+the authenticated user's own rows. The browser service does not use a
+Supabase service-role key.
+
+Cleanup never lists or stops provider-wide sessions. When a new session
+cannot be started, the service may retry cleanup only for recorded sessions
+belonging to the authenticated user. A session is marked `cleanup_failed`
+when the provider does not confirm that it stopped.
+
+The initial deployment assumes one browser-service instance. Playwright
+connections remain process-local; the durable registry preserves ownership
+records across restarts. Multi-instance coordination and worker recovery are
+outside WP1. Apply the WP1 SQL addition in `supabase/schema.sql` before
+deploying the updated browser service.
