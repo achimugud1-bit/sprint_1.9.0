@@ -1,2 +1,2 @@
 /** Compatibility re-export for existing browser feature imports. */
-export * from '../features/browser/client/browserErrors';
+export * from '../features/browser/client/browserErrors.ts';
