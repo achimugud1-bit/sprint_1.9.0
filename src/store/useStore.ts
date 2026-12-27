@@ -13,6 +13,10 @@ import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
 import { listTaskCompletions, setTaskCompletion } from '../features/sprint/day/api/taskCompletionRepository';
+import { deleteEvidenceRow, listEvidenceRows } from '../features/evidence/api/evidenceRepository';
+import { deleteMoneyRow, insertMoneyRow, listMoneyRows, updateMoneyRow } from '../features/money/api/moneyRepository';
+import { deleteTouchRow, insertTouchRow, listTouchRows, updateTouchRow } from '../features/outreach/api/outreachRepository';
+import { listRitualRows, saveRitualRow } from '../features/ritual/api/ritualRepository';
 
 export interface Settings {
   clearance: boolean;
@@ -200,10 +204,10 @@ export const useStore = create<State>((set, get) => ({
     set({
       settings,
       completion,
-      touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
-      money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
-      rituals: await db.rituals.toArray(),
-      evidence: (await db.evidence.toArray()).sort((a, b) => b.createdAt - a.createdAt),
+      touches: (await listTouchRows()).sort((a, b) => b.date.localeCompare(a.date)),
+      money: (await listMoneyRows()).sort((a, b) => b.updatedAt - a.updatedAt),
+      rituals: await listRitualRows(),
+      evidence: (await listEvidenceRows()).sort((a, b) => b.createdAt - a.createdAt),
       guides,
       hydrated: true,
     });
@@ -225,26 +229,21 @@ export const useStore = create<State>((set, get) => ({
 
   addTouch: async (t) => {
     if (!isIsoCalendarDate(t.date)) throw new Error('Choose a valid outreach date.');
-    const row: TouchRow = { ...t, updatedAt: Date.now() };
-    await saveRow(db.touches, 'touches', row.id, row);
+    const row = await insertTouchRow(t);
     set((s) => ({ touches: [row, ...s.touches] }));
   },
 
   updateTouch: async (id, patch) => {
-    const row = await db.transaction('rw', db.touches, db.outbox, async () => {
-      const current = await db.touches.get(id);
-      if (!current) throw new Error('This outreach entry is no longer available.');
+    const row = await updateTouchRow(id, (current) => {
       const merged = { ...current, ...patch, id, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
       if (!isIsoCalendarDate(merged.date)) throw new Error('Choose a valid outreach date.');
-      await db.touches.put(merged);
-      await enqueue('touches', 'upsert', id, merged);
       return merged;
     });
     set((s) => ({ touches: s.touches.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteTouch: async (id) => {
-    await removeRow(db.touches, 'touches', id);
+    await deleteTouchRow(id);
     set((s) => ({ touches: s.touches.filter((x) => x.id !== id) }));
   },
 
@@ -253,53 +252,37 @@ export const useStore = create<State>((set, get) => ({
     if (dateError) throw new Error(dateError);
     const feePct = m.feePct ?? feePctFor(m.platform);
     const row: MoneyRow = { ...m, feePct, net: netOf(m.gross, feePct), updatedAt: Date.now() };
-    await saveRow(db.money, 'money', row.id, row);
+    await insertMoneyRow(row);
     set((s) => ({ money: [row, ...s.money] }));
   },
 
   updateMoney: async (id, patch) => {
-    const row = await db.transaction('rw', db.money, db.outbox, async () => {
-      const current = await db.money.get(id);
-      if (!current) throw new Error('This money entry is no longer available.');
+    const row = await updateMoneyRow(id, (current) => {
       const merged = { ...current, ...patch, id };
       const dateError = moneyDateError(merged);
       if (dateError) throw new Error(dateError);
       const feePct = patch.feePct ?? (patch.platform ? feePctFor(patch.platform) : current.feePct);
-      const row: MoneyRow = {
+      return {
         ...merged, feePct, net: netOf(merged.gross, feePct), updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       };
-      await db.money.put(row);
-      await enqueue('money', 'upsert', id, row);
-      return row;
     });
     set((s) => ({ money: s.money.map((x) => (x.id === id ? row : x)) }));
   },
 
   deleteMoney: async (id) => {
-    await removeRow(db.money, 'money', id);
+    await deleteMoneyRow(id);
     set((s) => ({ money: s.money.filter((x) => x.id !== id) }));
   },
 
   saveRitual: async (r, expectedUpdatedAt) => {
-    const row = await db.transaction('rw', db.rituals, db.outbox, async () => {
-      const current = await db.rituals.get(r.week);
-      if (expectedUpdatedAt !== undefined && (current?.updatedAt ?? null) !== expectedUpdatedAt) return null;
-      const updated = { ...r, updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1) };
-      await db.rituals.put(updated);
-      await enqueue('rituals', 'upsert', String(updated.week), updated);
-      return updated;
-    });
+    const row = await saveRitualRow(r, expectedUpdatedAt);
     if (!row) return false;
     set((s) => ({ rituals: [...s.rituals.filter((x) => x.week !== row.week), row] }));
     return true;
   },
 
   removeEvidence: async (id) => {
-    await db.transaction('rw', db.evidence, db.blobs, db.outbox, async () => {
-      await db.evidence.delete(id);
-      await db.blobs.delete(id);
-      await enqueue('evidence', 'delete', id, { id });
-    });
+    await deleteEvidenceRow(id);
     set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
   },
 
