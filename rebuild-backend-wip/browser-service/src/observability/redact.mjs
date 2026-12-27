@@ -1,17 +1,19 @@
 // Structured, redacted logging. Never log tokens, keys, page text or request bodies.
 
-const SENSITIVE_KEY = /token|secret|key|authorization|password|cookie|text|body|base64|content/i;
+// Matches secret-bearing names anywhere in the key, and exact names that carry page or request content.
+const SENSITIVE_KEY = /(token|secret|password|passwd|cookie|authorization|apikey|api_key|anonkey|privatekey|base64)|^(text|body|content|html|key)$/i;
 
-export function redact(fields = {}) {
+function redactValue(value, depth) {
+  if (depth > 8) return '[truncated]';
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, depth + 1));
+  if (value && typeof value === 'object') return redact(value, depth + 1);
+  return value;
+}
+
+export function redact(fields = {}, depth = 0) {
   const out = {};
   for (const [k, v] of Object.entries(fields)) {
-    if (SENSITIVE_KEY.test(k)) {
-      out[k] = '[redacted]';
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      out[k] = redact(v);
-    } else {
-      out[k] = v;
-    }
+    out[k] = SENSITIVE_KEY.test(k) ? '[redacted]' : redactValue(v, depth);
   }
   return out;
 }

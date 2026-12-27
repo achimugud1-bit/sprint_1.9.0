@@ -1,0 +1,98 @@
+// Service composition: request pipeline, CORS, identity, routing and error mapping.
+import { createServer } from 'node:http';
+import { createAuthenticator } from '../auth/supabase-auth.mjs';
+import { decideCors } from '../http/cors.mjs';
+import { ApiError, errorBody, toApiError } from '../http/errors.mjs';
+import { readJsonBody, sendJson } from '../http/respond.mjs';
+import { createRouter } from '../http/router.mjs';
+import { createLogger } from '../observability/redact.mjs';
+import { resolveRequestId } from '../observability/request-id.mjs';
+import { BROWSER_ROUTES } from './routes.mjs';
+
+const NOT_CONFIGURED_HANDLER = async () => {
+  throw new ApiError('SERVICE_UNAVAILABLE', 'This browser operation is not available yet.');
+};
+
+/**
+ * Builds the HTTP server. `handlers` maps route names to async (ctx) => { status?, body, headers? }.
+ * Routes without a handler return a stable 503 until implemented.
+ */
+export function createBrowserService({
+  config,
+  handlers = {},
+  fetchImpl = fetch,
+  logger = createLogger(),
+} = {}) {
+  if (!config) throw new Error('createBrowserService requires a config');
+  const authenticate = createAuthenticator({ config, fetchImpl });
+  const router = createRouter(BROWSER_ROUTES);
+
+  return createServer(async (req, res) => {
+    const started = Date.now();
+    const requestId = resolveRequestId(req.headers['x-request-id']);
+    res.setHeader('x-request-id', requestId);
+    let routeName = 'unmatched';
+    let cors = { allowed: false, headers: {} };
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      cors = decideCors(req.headers.origin, config.allowedOrigins);
+
+      if (req.method === 'OPTIONS') {
+        if (!cors.allowed) throw new ApiError('ORIGIN_NOT_ALLOWED', 'Origin not allowed.');
+        return sendJson(res, 204, {}, cors.headers);
+      }
+      if (req.method === 'GET' && url.pathname === '/health') {
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && url.pathname === '/health/ready') {
+        const ready = config.problems.length === 0;
+        return sendJson(res, ready ? 200 : 503, { ok: ready, ...(ready ? {} : { code: 'SERVICE_MISCONFIGURED' }) });
+      }
+
+      const matched = router.match(req.method, url.pathname);
+      if (!matched) throw new ApiError('NOT_FOUND', 'Not found.');
+      if (matched.methodNotAllowed) throw new ApiError('METHOD_NOT_ALLOWED', 'Method not allowed.');
+      routeName = matched.route.name;
+
+      if (!cors.allowed) throw new ApiError('ORIGIN_NOT_ALLOWED', 'Origin not allowed.');
+      if (config.problems.length > 0) {
+        throw new ApiError('SERVICE_MISCONFIGURED', 'Browser service is not configured.');
+      }
+
+      const identity = matched.route.auth ? await authenticate(req.headers) : null;
+      const bodyLimit = matched.route.bodyLimit === 'upload'
+        ? config.limits.maxUploadBodyBytes
+        : matched.route.bodyLimit === 'body' ? config.limits.maxActionBodyBytes : 0;
+      const body = bodyLimit && req.method !== 'GET' ? await readJsonBody(req, bodyLimit) : undefined;
+
+      const handler = handlers[matched.route.name] ?? NOT_CONFIGURED_HANDLER;
+      const result = await handler({
+        requestId,
+        params: matched.params,
+        identity,
+        body,
+        query: url.searchParams,
+        config,
+        route: routeName,
+      });
+      const status = result?.status ?? 200;
+      const payload = result?.body ?? {};
+      if (result?.raw) {
+        res.writeHead(status, { ...cors.headers, ...(result.headers ?? {}), 'x-request-id': requestId });
+        return res.end(result.raw);
+      }
+      logger.info('request.completed', { requestId, route: routeName, method: req.method, status, durationMs: Date.now() - started });
+      return sendJson(res, status, payload, { ...cors.headers, ...(result?.headers ?? {}) });
+    } catch (error) {
+      const apiError = toApiError(error);
+      if (apiError.code === 'INTERNAL_ERROR') {
+        logger.error('request.failed', { requestId, route: routeName, method: req.method, code: apiError.code, durationMs: Date.now() - started, errorName: error?.name });
+      } else {
+        logger.warn('request.rejected', { requestId, route: routeName, method: req.method, code: apiError.code, status: apiError.status, durationMs: Date.now() - started });
+      }
+      if (!res.headersSent) sendJson(res, apiError.status, errorBody(apiError, requestId), cors.headers);
+      else res.end();
+    }
+  });
+}
+

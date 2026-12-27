@@ -3,6 +3,8 @@
 
 export const ERROR_CODES = Object.freeze({
   INVALID_REQUEST: { status: 400, retryable: false },
+  NOT_FOUND: { status: 404, retryable: false },
+  METHOD_NOT_ALLOWED: { status: 405, retryable: false },
   AUTH_REQUIRED: { status: 401, retryable: false },
   ORIGIN_NOT_ALLOWED: { status: 403, retryable: false },
   PROJECT_NOT_SUPPORTED: { status: 403, retryable: false },
