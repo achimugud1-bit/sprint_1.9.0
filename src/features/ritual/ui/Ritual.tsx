@@ -6,7 +6,7 @@ import { countsForWeek } from '../../sprint/day/model/compute';
 import { backupNow } from '../../../lib/backup';
 import { toCsv, downloadText } from '../../../lib/csv';
 import { dayByN } from '../../../data/plan/days';
-import { editRitualDraft, ritualDraftConflicts, ritualFields, type RitualDraft, type RitualFields } from '../../../lib/ritualDraft';
+import { editRitualDraft, ritualDraftConflicts, ritualFields, type RitualDraft, type RitualFields } from '../model/ritualDraft';
 
 const QUESTIONS = [
   { key: 'workedMost', q: 'What worked most this week?' },
