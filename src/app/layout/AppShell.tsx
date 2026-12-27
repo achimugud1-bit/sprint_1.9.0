@@ -14,7 +14,7 @@ import { onAuthChange, onSupabaseConfigChange } from '../../lib/supabase';
 import { sumReceivedNet } from '../../lib/fees';
 import { DAYS, dayByN } from '../../data/plan/days';
 import { TARGET_STRETCH, TARGET_SUCCESS } from '../../data/plan/planConstants';
-import FlameLogo from '../../components/FlameLogo';
+import FlameLogo from '../../shared/components/FlameLogo';
 import { autoBackup } from '../../lib/backup';
 import ToastHost from '../providers/ToastHost';
 import BackgroundTaskBar from '../../features/ai/runner/ui/BackgroundTaskBar';
