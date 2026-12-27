@@ -14,6 +14,53 @@ let lastPageUrl: string | null = null;
 export function lastBrowserPageUrl(): string | null { return lastPageUrl; }
 const PAGE_EVENT = 'sc:browser-page';
 const SESSION_KEY = 'sc.browser.session:';
+const MAX_BROWSER_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+
+async function browserResponseError(response: Response): Promise<Error> {
+  const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
+  if (response.status === 403 && body.code === 'PROJECT_NOT_SUPPORTED') {
+    return new Error('Browser help only works with the official Sprint Command cloud project. Open cloud settings and use the official Project URL.');
+  }
+  const rawError = body.error || 'The hosted browser request failed.';
+  return new Error(stripAnsiCodes(rawError).trim() || 'The hosted browser request failed.');
+}
+
+function downloadFilename(disposition: string | null, fallback: string): string {
+  let value = '';
+  const encoded = disposition?.match(/filename\\*=UTF-8''([^;]+)/i)?.[1];
+  const quoted = disposition?.match(/filename\\s*=\\s*"([^"]*)"/i)?.[1];
+  const plain = disposition?.match(/filename\\s*=\\s*([^;]+)/i)?.[1];
+  try { value = encoded ? decodeURIComponent(encoded.trim()) : quoted ?? plain?.trim() ?? ''; }
+  catch { value = quoted ?? plain?.trim() ?? ''; }
+  // A response header is metadata, not a filesystem path.
+  value = value.split(/[\\\\/]/).pop()?.replace(/[\\u0000-\\u001f\\u007f]/g, '').trim() ?? '';
+  return value && value !== '.' && value !== '..' ? value.slice(0, 180) : fallback;
+}
+
+async function readDownloadBody(response: Response, signal: AbortSignal): Promise<Blob> {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim() || 'application/octet-stream';
+  const reader = response.body?.getReader();
+  if (!reader) return new Blob([], { type: contentType });
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      if (signal.aborted) throw new Error('The browser download timed out. Try again.');
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BROWSER_DOWNLOAD_BYTES) {
+        await reader.cancel();
+        throw new Error('That browser download exceeds the 25 MB workspace limit.');
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    try { await reader.cancel(); } catch { /* response is already closed */ }
+    throw error;
+  }
+  return new Blob(chunks, { type: contentType });
+}
 
 export function browserServiceUrl(): string {
   const value = import.meta.env?.VITE_BROWSER_SERVICE_URL as string | undefined;
@@ -89,15 +136,8 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
       throw new Error(unavailable);
     }
   }
-  const body = await response.json().catch(() => ({})) as T & { error?: string; code?: string };
-  if (!response.ok) {
-    // Only the explicit project-mismatch code gets the project explanation; other 403s (such as origin limits) keep their own message.
-    if (response.status === 403 && body.code === 'PROJECT_NOT_SUPPORTED') {
-      throw new Error('Browser help only works with the official Sprint Command cloud project. Open cloud settings and use the official Project URL.');
-    }
-    const rawError = body.error || 'The hosted browser request failed.';
-    throw new Error(stripAnsiCodes(rawError).trim() || 'The hosted browser request failed.');
-  }
+  if (!response.ok) throw await browserResponseError(response);
+  const body = await response.json().catch(() => ({})) as T;
   return { userId: credential.userId, result: body };
 }
 
@@ -179,14 +219,58 @@ export async function listBrowserDownloads(sessionId: string): Promise<BrowserDo
 }
 
 export async function getBrowserDownload(sessionId: string, downloadId: string): Promise<File> {
+  const encodedSession = encodeURIComponent(sessionId);
+  const encodedDownload = encodeURIComponent(downloadId);
+  const rawPath = `/api/browser/sessions/${encodedSession}/downloads/${encodedDownload}/content`;
+  const base = browserServiceUrl();
+  if (!base) throw new Error('The hosted browser service is not configured for this web app yet.');
+  const credential = await getBrowserServiceCredential();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60_000);
+  let rawFile: File | null = null;
+  let rawUnavailable = false;
+  try {
+    const response = await fetch(`${base}${rawPath}`, {
+      headers: {
+        authorization: `Bearer ${credential.accessToken}`,
+        'x-supabase-project': credential.projectUrl,
+        'x-supabase-anon-key': credential.anonKey,
+        accept: 'application/octet-stream',
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    // During rollout, older backend instances may not have the additive raw route.
+    rawUnavailable = response.status === 404 || response.status === 405;
+    if (!rawUnavailable) {
+      if (!response.ok) throw await browserResponseError(response);
+      const declared = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declared) && declared > MAX_BROWSER_DOWNLOAD_BYTES) {
+        throw new Error('That browser download exceeds the 25 MB workspace limit.');
+      }
+      const blob = await readDownloadBody(response, controller.signal);
+      rawFile = new File([blob], downloadFilename(response.headers.get('content-disposition'), 'browser-download.zip'), {
+        type: blob.type || 'application/octet-stream',
+      });
+    }
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('The browser download timed out. Try again.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (rawFile) return rawFile;
+
+  // Legacy JSON/base64 fallback keeps the frontend compatible with older service instances.
   const { result } = await request<{ filename: string; mimeType: string; base64: string }>(
-    `/api/browser/sessions/${encodeURIComponent(sessionId)}/downloads/${encodeURIComponent(downloadId)}`,
+    `/api/browser/sessions/${encodedSession}/downloads/${encodedDownload}`,
     undefined,
     { timeoutMs: 60_000 },
   );
   const decoded = atob(result.base64);
   const bytes = new Uint8Array(decoded.length);
   for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index);
+  if (bytes.byteLength > MAX_BROWSER_DOWNLOAD_BYTES) throw new Error('That browser download exceeds the 25 MB workspace limit.');
   return new File([bytes], result.filename, { type: result.mimeType || 'application/octet-stream' });
 }
 
