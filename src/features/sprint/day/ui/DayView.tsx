@@ -4,7 +4,7 @@ import { OUTREACH_FLOOR, TARGET_SUCCESS } from '../../../../data/plan/planConsta
 import { useStore } from '../../../../store/useStore';
 import { followupsDue, invoicesDue, localIso, tasksForScenario } from '../model/compute';
 import { sumReceivedNet } from '../../../../lib/fees';
-import WeekStrip from '../../../../components/WeekStrip';
+import WeekStrip from './WeekStrip';
 import TaskRow from '../../../../components/TaskRow';
 import CollapsibleSection from '../../../../shared/components/CollapsibleSection';
 
