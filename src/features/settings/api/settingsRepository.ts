@@ -13,3 +13,9 @@ export async function persistSettings(s: Settings, previous: Settings): Promise<
     }
   });
 }
+
+/** Read the current local settings snapshot without changing any legacy keys. */
+export async function loadSettings(): Promise<Settings | null> {
+  const row = await db.kv.get('settings');
+  return row ? row.value as Settings : null;
+}
