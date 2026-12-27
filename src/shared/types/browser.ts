@@ -40,6 +40,8 @@ export interface BrowserDownload {
 export interface BrowserScreenshot { mime: string; base64: string; width: number; height: number }
 
 export interface BrowserActionResult {
+  /** Server-issued, short-lived, single-use approval token for this exact action. */
+  approvalToken?: string;
   page?: BrowserPageState;
   needsHuman?: boolean;
   /** A consequential control needs the user's answer (allow once, allow always, or do it myself). */
@@ -52,13 +54,13 @@ export interface BrowserActionResult {
 export type BrowserAction =
   | { action: 'inspect' }
   | { action: 'screenshot' }
-  | { action: 'click_at'; x: number; y: number; button?: 'left' | 'right' | 'double' }
-  | { action: 'navigate'; url: string }
-  | { action: 'click'; index: number }
-  | { action: 'click_text'; text: string }
-  | { action: 'type'; index: number; text: string }
-  | { action: 'press_key'; key: string }
-  | { action: 'select_option'; index: number; option: string }
+  | { action: 'click_at'; x: number; y: number; button?: 'left' | 'right' | 'double'; approvalToken?: string }
+  | { action: 'navigate'; url: string; approvalToken?: string }
+  | { action: 'click'; index: number; approvalToken?: string }
+  | { action: 'click_text'; text: string; approvalToken?: string }
+  | { action: 'type'; index: number; text: string; approvalToken?: string }
+  | { action: 'press_key'; key: string; approvalToken?: string }
+  | { action: 'select_option'; index: number; option: string; approvalToken?: string }
   | { action: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom'; amount?: number }
   | { action: 'go_back' }
   | { action: 'wait'; ms?: number };
