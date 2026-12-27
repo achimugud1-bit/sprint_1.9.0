@@ -23,7 +23,7 @@ const plugin = {
 const { outputFiles } = await build({
   absWorkingDir: root,
   stdin: {
-    contents: "export { getBrowserDownload } from './src/features/browser/client/browserService';",
+    contents: "export { getBrowserDownload, uploadWorkspaceFileToBrowser } from './src/features/browser/client/browserService';",
     resolveDir: root,
     loader: 'ts',
   },
@@ -123,4 +123,35 @@ test('strips path components from a raw Content-Disposition filename', async () 
   }));
   const file = await browserClient.getBrowserDownload('session/1', 'download 1');
   assert.equal(file.name, 'payload.zip');
+});
+
+test('rejects oversized browser uploads before base64 encoding or network access', async () => {
+  mockFetch();
+  const file = new File([], 'too-large.pdf', { type: 'application/pdf' });
+  Object.defineProperty(file, 'size', { value: 25 * 1024 * 1024 + 1 });
+
+  await assert.rejects(
+    browserClient.uploadWorkspaceFileToBrowser('session/1', file, 0),
+    /25 MB or smaller/,
+  );
+  assert.equal(requests.length, 0);
+});
+
+test('encodes and uploads an allowed browser workspace file', async () => {
+  mockFetch(new Response(JSON.stringify({
+    page: { url: 'https://example.com', title: 'Example', text: '', elements: [] },
+  }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+  const file = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+  const page = await browserClient.uploadWorkspaceFileToBrowser('session/1', file, 3);
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://browser.example/api/browser/sessions/session%2F1/upload');
+  assert.equal(requests[0].init.method, 'POST');
+  const body = JSON.parse(requests[0].init.body);
+  assert.equal(body.name, 'notes.txt');
+  assert.equal(body.mimeType, 'text/plain');
+  assert.equal(body.base64, 'aGVsbG8=');
+  assert.equal(body.inputIndex, 3);
+  assert.equal(page.url, 'https://example.com');
 });
