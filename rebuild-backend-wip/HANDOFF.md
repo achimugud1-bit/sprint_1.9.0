@@ -22,10 +22,10 @@ Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-
 1. **Remote-browser DNS (not closed by this service).** The provider resolves navigation DNS itself. A backend check cannot pin that socket. The provider's egress policy must be confirmed (README "DNS protections"). External dependency.
 2. **Live verification (not done).** Hyperbrowser, Playwright/CDP and Supabase have not been exercised. Staging checks are in the README, to be run only with a test project and owner approval.
 3. **Repeated provider stop after restart.** The provider's response to stopping an already-stopped session is unverified (README "Known risks").
-4. **Download size shape.** When the archive size cannot be measured, the list returns `size: null` and `tooLarge: null`. The contract types these as number and boolean. Needs owner approval. The OpenAPI file already allows null.
+4. **Download size shape.** Resolved: the website's canonical contract and the backend's copied spec now define `size` and `tooLarge` as nullable when the upstream cannot provide a measured size. The OpenAPI schema matches.
 5. **Single instance.** Sessions, approval tokens, stop markers and rate counters are in memory.
 6. **Root wiring.** Root `npm test` does not run this folder. Wiring needs a root `package.json` change, which needs owner review.
-7. **Documentation of canonical contract.** Proposed contract clarifications (not edited in the canonical file): `/health/ready` is additive; `POST /upload` returns `fileName` in addition to `page`; the download list shape for an unmeasured size.
+7. **Additive API fields/routes.** `/health/ready` and `fileName` on upload remain documented additive behaviour. The unmeasured download-size shape is now part of the canonical and copied API contracts.
 
 ## Approvals needed before any further step
 
@@ -34,4 +34,3 @@ Browser-service v2 backend, kept inside this folder on `arena/cf12a188-sprint-1-
 - Production environment changes (`BROWSER_SUPABASE_URL`, `HYPERBROWSER_API_KEY`, `BROWSER_WORKSPACE_ORIGINS`, `BROWSER_RATE_*`, and the transfer-limit variables).
 - Any live verification against Hyperbrowser or Supabase, including the staging checks.
 - Any new migration, PR, merge, or push to a protected branch.
-- The download-size shape change in item 4 above.
