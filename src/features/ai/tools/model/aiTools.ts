@@ -3,11 +3,11 @@
  * kill-switch allows it). Each tool returns a chat chip label.
  */
 import { useStore } from '../../../../store/useStore';
-import { DAYS, currentDayNumber, dayByN } from '../../../../data/days';
+import { DAYS, currentDayNumber, dayByN } from '../../../../data/plan/days';
 import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from '../../../../lib/compute';
-import { CHECKPOINTS } from '../../../../data/checkpoints';
+import { CHECKPOINTS } from '../../../../data/plan/checkpoints';
 import { taskLines } from '../../../../lib/situation';
-import { CHANNELS, MONEY_STATUSES, TOUCH_STATUSES } from '../../../../data/planConstants';
+import { CHANNELS, MONEY_STATUSES, TOUCH_STATUSES } from '../../../../data/plan/planConstants';
 import { db, enqueue, newId, type GuideRow } from '../../../../lib/db';
 import { saveEvidence } from '../../../../lib/fileQueue';
 import { guideText } from '../../../../lib/guideEdit';
