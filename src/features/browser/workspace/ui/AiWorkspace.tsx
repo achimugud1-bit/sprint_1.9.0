@@ -60,6 +60,7 @@ export default function AiWorkspace({
   const [transferBusy, setTransferBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const filesRevision = useRef(0);
+  const projectRevision = useRef(0);
   const sessionRef = useRef(session);
   const filesDrag = useRef<{ x: number; percent: number; width: number } | null>(null);
   sessionRef.current = session;
@@ -102,9 +103,10 @@ export default function AiWorkspace({
     const unsubscribe = onAuthChange(() => { if (live) refreshForCurrentOwner(); });
     const unsubscribeConfig = onSupabaseConfigChange(() => {
       if (!live) return;
-      // A browser session belongs to the project that created it. Do not leave
-      // the previous project's live view or controls mounted after a switch.
+      projectRevision.current += 1;
+      // A browser session and its workspace files belong to the project that created them.
       onSession(null);
+      refreshForCurrentOwner();
       setRemoteDownloads([]);
       setDownloadsOpen(false);
       setConfirmUpload(false);
@@ -187,9 +189,11 @@ export default function AiWorkspace({
   };
 
   const start = async () => {
+    const revision = projectRevision.current;
     setBusy(true); setNotice('Starting hosted browser…');
     try {
       const next = await startBrowserSession();
+      if (revision !== projectRevision.current) return;
       onSession(next);
       setUrl(next.page.url || 'https://example.com');
       setNotice('Browser ready. Thiã can inspect and use ordinary page controls; you handle sensitive actions in the live view.');
@@ -199,18 +203,27 @@ export default function AiWorkspace({
 
   const stop = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true);
-    try { await stopBrowserSession(session.sessionId); onSession(null); setNotice('Hosted browser stopped.'); }
-    catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error))); }
+    try {
+      await stopBrowserSession(session.sessionId);
+      if (revision !== projectRevision.current) return;
+      onSession(null); setNotice('Hosted browser stopped.');
+    } catch (error) {
+      if (revision !== projectRevision.current) return;
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error)));
+    }
     finally { setBusy(false); }
   };
 
   const navigate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true); setNotice('Opening page…');
     try {
       const result = await runBrowserAction(session.sessionId, { action: 'navigate', url });
+      if (revision !== projectRevision.current) return;
       if (result.page) onSession({ ...session, page: result.page });
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(result.page?.url ?? url) ?? '', result: 'done' });
       setNotice('Page opened.');
@@ -223,9 +236,11 @@ export default function AiWorkspace({
 
   const refresh = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setBusy(true);
     try {
       const result = await runBrowserAction(session.sessionId, { action: 'inspect' });
+      if (revision !== projectRevision.current) return;
       if (result.page) onSession({ ...session, page: result.page });
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(result.page?.url ?? '') ?? '', result: 'done' });
     } catch (error) {
@@ -237,9 +252,12 @@ export default function AiWorkspace({
 
   const loadDownloads = async () => {
     if (!session) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
-      setRemoteDownloads(await listBrowserDownloads(session.sessionId));
+      const downloads = await listBrowserDownloads(session.sessionId);
+      if (revision !== projectRevision.current) return;
+      setRemoteDownloads(downloads);
       setDownloadsOpen(true);
       setNotice('Choose which site download to add to your local workspace.');
     } catch (error) { setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.'); }
@@ -248,12 +266,15 @@ export default function AiWorkspace({
 
   const sendSelectedFile = async () => {
     if (!session || !selected || !siteOrigin) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
       const local = await getWorkspaceFile(selected.id);
+      if (revision !== projectRevision.current) return;
       if (!local) throw new Error('That workspace file is no longer available.');
       const file = new File([local.data], local.name, { type: local.type, lastModified: local.updatedAt });
       const nextPage = await uploadWorkspaceFileToBrowser(session.sessionId, file, uploadInputIndex);
+      if (revision !== projectRevision.current) return;
       onSession({ ...session, page: nextPage });
       setUrl(nextPage.url);
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'done' });
@@ -267,9 +288,11 @@ export default function AiWorkspace({
 
   const saveDownload = async (download: BrowserDownload) => {
     if (!session) return;
+    const revision = projectRevision.current;
     setTransferBusy(true);
     try {
       const file = await getBrowserDownload(session.sessionId, download.id);
+      if (revision !== projectRevision.current) return;
       const saved = await saveWorkspaceFile(file);
       setFiles(await listWorkspaceFiles());
       setSelectedId(saved.id);
