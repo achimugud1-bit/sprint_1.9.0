@@ -39,7 +39,7 @@ const toolMocks = {
 const toolPlugin = {
   name: 'tool-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /(?:\/store\/useStore|\/lib\/(?:db|fileQueue)|\/browser\/client\/browserService)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: toolMocks[path] }));
   },
 };
