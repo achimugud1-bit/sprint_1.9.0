@@ -5,7 +5,7 @@ import { useStore } from '../../../../store/useStore';
 import { dayByN } from '../../../../data/plan/days';
 import WeekStrip from '../../../../components/WeekStrip';
 import RenderMd from '../../../../shared/components/RenderMd';
-import Drawer from '../../../../components/Drawer';
+import Drawer from '../../../../shared/components/Drawer';
 import CopyZone from '../../../../components/CopyZone';
 
 /** The day's guide: one section per task (or one "Add guide" card). */
