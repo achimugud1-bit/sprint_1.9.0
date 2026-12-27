@@ -5,12 +5,10 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useChatViewport } from '../../lib/chatViewport';
 import { Flame, Images, Settings as Cog, Volume2, VolumeX } from 'lucide-react';
 import { useStore } from '../../store/useStore';
-import { invalidateSync, runSync, startSyncLoop } from '../../lib/sync';
 import { isDocFile, extractDocText } from '../../lib/docText';
 import { saveEvidence } from '../../lib/fileQueue';
 import { tasksForScenario } from '../../features/sprint/day/model/compute';
 import { newId } from '../../lib/db';
-import { onAuthChange, onSupabaseConfigChange } from '../../lib/supabase';
 import { sumReceivedNet } from '../../lib/fees';
 import { DAYS, dayByN } from '../../data/plan/days';
 import { TARGET_STRETCH, TARGET_SUCCESS } from '../../data/plan/planConstants';
@@ -21,6 +19,7 @@ import BackgroundTaskBar from '../../features/ai/runner/ui/BackgroundTaskBar';
 import { useAiRuns } from '../../features/ai/runner/model/aiRunner';
 
 import AppRoutes from '../router/AppRoutes';
+import { startApplicationServices } from '../bootstrap/appBootstrap';
 
 /* ── the preview's five icons (22px, 1.8 stroke) ─────── */
 const svgProps = {
@@ -250,32 +249,7 @@ export default function AppShell() {
 
   useEffect(() => {
     if (!ready) return;
-    let stopLoop: (() => void) | undefined;
-    let unsubscribeAuth: (() => void) | undefined;
-    const stop = () => {
-      unsubscribeAuth?.();
-      stopLoop?.();
-      invalidateSync();
-    };
-    const connect = () => {
-      stop();
-      useStore.getState().setAuth(null);
-      let priorUid: string | null | undefined;
-      stopLoop = startSyncLoop((report) => {
-        // A failed run may have successfully applied some remote rows already.
-        if (report.state === 'ok' || report.state === 'error') void hydrate().catch(() => {});
-      });
-      unsubscribeAuth = onAuthChange((email, uid) => {
-        useStore.getState().setAuth(email);
-        if (priorUid === uid) return; // an email or token refresh does not restart sync
-        if (priorUid !== undefined) invalidateSync();
-        priorUid = uid;
-        void runSync();
-      });
-    };
-    const unsubscribeConfig = onSupabaseConfigChange(connect);
-    connect();
-    return () => { unsubscribeConfig(); stop(); };
+    return startApplicationServices(hydrate);
   }, [ready, hydrate]);
 
   // save today's backup once the data is loaded, and again when the app is put away
