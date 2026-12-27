@@ -555,7 +555,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
           if (choice === 'manual') {
             return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
           }
-                    result = await runActiveBrowserAction({ ...action.value, approvalToken: result.approvalToken });
+          if (!result.approvalToken) return fail('The browser service did not issue an approval token. Nothing was changed.');
+          result = await runActiveBrowserAction({ ...action.value, approvalToken: result.approvalToken });
         }
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
