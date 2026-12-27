@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronLeft, Pencil } from 'lucide-react';
 import { useStore } from '../../../../store/useStore';
 import { dayByN } from '../../../../data/plan/days';
-import WeekStrip from '../../../../components/WeekStrip';
+import WeekStrip from '../../day/ui/WeekStrip';
 import RenderMd from '../../../../shared/components/RenderMd';
 import Drawer from '../../../../shared/components/Drawer';
 import CopyZone from '../../../../components/CopyZone';
