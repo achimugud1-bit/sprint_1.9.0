@@ -385,6 +385,8 @@ async function execute(
       webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
       browserAvailable: browserEnabled,
       browserActionsAvailable: browserActions,
+      // From the live check: a saved session that cannot be read is not described as a closed browser.
+      browserSession: browserSnapshot === null ? 'none' : browserSnapshot.status === 'ok' ? 'readable' : 'unreadable',
     }) + (browserBusyElsewhere ? `\n${BROWSER_BUSY_TEXT}` : '')
       + `\n\n${browserContextBlock({ snapshot: browserSnapshot, origin: snapshotOrigin, trusted: contextTrusted, checkpoint: progress.checkpoint })}`;
     const systemPrompt = retry?.keepChips?.some((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX))

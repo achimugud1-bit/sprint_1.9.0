@@ -334,6 +334,45 @@ test('the prompt mentions browser_search only when the tool is available for thi
   assert.match(buildSystemPrompt({ mode: 'answer', webSearchAvailable: true }), /Use browser_search/);
 });
 
+test('an unreadable browser session is never described as closed or not open', () => {
+  const unreadable = buildSystemPrompt({ browserAvailable: false, browserSession: 'unreadable' });
+  assert.doesNotMatch(unreadable, /hosted browser is not open/);
+  assert.doesNotMatch(unreadable, /browser is closed/i);
+  assert.match(unreadable, /exists, but its page could not be read/);
+  assert.match(unreadable, /It is not closed/);
+  assert.match(unreadable, /do not ask for a website address until the Browser context or a tool gives it to you/);
+});
+
+test('a session that is open but not usable this reply is not called closed', () => {
+  const busy = buildSystemPrompt({ browserAvailable: false, browserSession: 'readable' });
+  assert.doesNotMatch(busy, /hosted browser is not open/);
+  assert.match(busy, /is open, but it is not available to this reply/);
+  assert.match(busy, /do not say it is closed/);
+});
+
+test('no session still says the browser is not open, and the default matches it', () => {
+  assert.match(buildSystemPrompt({ browserAvailable: false, browserSession: 'none' }), /The hosted browser is not open/);
+  assert.match(buildSystemPrompt({ browserAvailable: false }), /The hosted browser is not open/);
+  assert.doesNotMatch(buildSystemPrompt({ browserAvailable: false, browserSession: 'none' }), /exists, but/);
+});
+
+test('a readable browser tells Thiã to check the context and inspect before asking for a website or details', () => {
+  const readable = buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true, browserSession: 'readable' });
+  assert.match(readable, /Before you ask the user for a website address or page details, check the Browser context/);
+  assert.match(readable, /call browser_inspect on the open page/);
+  assert.match(readable, /Ask only for what neither the context nor a tool can give you/);
+  const notEnabled = buildSystemPrompt({ browserAvailable: false, browserSession: 'readable' });
+  assert.doesNotMatch(notEnabled, /call browser_inspect/, 'no inspect tool is promised when browser tools are off');
+  assert.match(notEnabled, /check the Browser context section below before you ask the user for a website address/);
+});
+
+test('tab claims are limited to what the snapshot confirmed, and hidden or off-screen content is only claimed when a tool shows it', () => {
+  const readable = buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: true, browserSession: 'readable' });
+  assert.match(readable, /say there are no other tabs only when the Browser context confirms one open tab/);
+  assert.match(readable, /if its tabs were not retrieved, say you have not checked them/);
+  assert.match(readable, /say a control or text is hidden, off-screen, or missing only when a tool result shows it, and otherwise say it has not been checked/);
+});
+
 test('the prompt only offers browser use for an active session and keeps sensitive actions human-operated', () => {
   assert.match(buildSystemPrompt({ browserAvailable: true }), /visible hosted browser is open/);
   assert.match(buildSystemPrompt({ browserAvailable: true }), /Never enter passwords, verification codes, card numbers, or upload files/);

@@ -34,7 +34,7 @@ const toolMocks = {
   '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
   './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
   './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  './browserService': 'export const browserContextSnapshot = async () => ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1 }); export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+  './browserService': 'export const browserContextSnapshot = async () => globalThis.browserSnapshot ?? ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1, tabsKnown: true }); export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',
@@ -121,7 +121,7 @@ const runnerMocks = {
     export const explainGuideDeleteRefusal = () => null;`,
   './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
-  './browserService': `export const browserContextSnapshot = async () => ({ status: 'ok', url: '', title: '', activeDialog: null, tabs: [], tabCount: 1 }); export const activeBrowserSessionId = async () => globalThis.browserSession;
+  './browserService': `export const browserContextSnapshot = async () => globalThis.browserSnapshot ?? ({ status: 'ok', url: '', title: '', activeDialog: null, tabs: [], tabCount: 1, tabsKnown: true }); export const activeBrowserSessionId = async () => globalThis.browserSession;
     export const lastBrowserPageUrl = () => null;
     export const runActiveBrowserAction = async () => ({});`,
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
@@ -155,6 +155,7 @@ function installDoubles() {
   globalThis.toasts = [];
   globalThis.promptCalls = [];
   globalThis.browserSession = null;
+  globalThis.browserSnapshot = undefined;
   globalThis.mockGroq = {
     chat: async () => '{"mode":"answer"}',
     stream: async () => ({ text: 'Reply', toolCalls: [], webSearchSkipped: false }),
@@ -703,3 +704,57 @@ test('a guide deletion is not offered when the classifier could not confirm the 
   assert.equal(offersWrites(seen[0].options), false);
   assert.deepEqual(prepareCalls, []);
 });
+
+// Browser state in the reply's system text comes from the live check, so an unreadable session is never called closed.
+const systemText = (seen) => seen[0].messages[0].content;
+
+test('an unreadable browser session is reported as unreadable, not as closed', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  globalThis.browserSession = 'session-1';
+  globalThis.browserSnapshot = { status: 'unavailable', reason: 'error', message: 'timed out' };
+  const seen = streamRounds(say('ok'));
+  await runOnce(user);
+  assert.equal(lastPrompt().browserSession, 'unreadable');
+  assert.equal(lastPrompt().browserAvailable, false);
+  assert.match(systemText(seen), /Session: not readable\. The hosted browser could not be read/);
+  assert.doesNotMatch(systemText(seen), /Session: open and readable/);
+});
+
+test('no browser session is reported as none, with no address invented', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('ok'));
+  await runOnce(user);
+  assert.equal(lastPrompt().browserSession, 'none');
+  assert.match(systemText(seen), /Session: none is open/);
+  assert.doesNotMatch(systemText(seen), /Session: open/);
+});
+
+test('a session whose tabs were not retrieved is never described as having no other tabs', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  globalThis.browserSession = 'session-1';
+  globalThis.browserSnapshot = { status: 'ok', url: 'https://shop.example.test/cart', title: 'Cart', activeDialog: null, tabs: [], tabCount: 0, tabsKnown: false };
+  const seen = streamRounds(say('ok'));
+  await runOnce(user);
+  assert.equal(lastPrompt().browserSession, 'readable');
+  assert.match(systemText(seen), /Tabs: not retrieved for this reply/);
+  assert.doesNotMatch(systemText(seen), /Tabs: 1 open/);
+});
+
+test('a confirmed single tab is stated as confirmed, and unlisted content is marked as not confirmed', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  globalThis.browserSession = 'session-1';
+  globalThis.browserSnapshot = { status: 'ok', url: 'https://shop.example.test/cart', title: 'Cart', activeDialog: null, tabs: [], tabCount: 1, tabsKnown: true };
+  const seen = streamRounds(say('ok'));
+  await runOnce(user);
+  assert.match(systemText(seen), /Tabs: 1 open \(confirmed by the session snapshot\)/);
+  assert.match(systemText(seen), /Not confirmed: whether the page has hidden, off-screen, or unlisted content/);
+});
+

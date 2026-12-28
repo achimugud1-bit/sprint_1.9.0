@@ -43,7 +43,9 @@ globalThis.fetch = async (url, init = {}) => {
   calls.push(`${method} ${path}`);
   if (!server) return Response.json({ error: 'Browser session not found.' }, { status: 404 });
   if (method === 'GET' && path === `/api/browser/sessions/${SESSION}`) {
-    return Response.json({ sessionId: SESSION, liveViewUrl: 'https://live.example.test', page: server.page, tabs: server.tabs ?? [], tabCount: server.tabCount ?? 1 });
+    // An older service may not report tabs at all; omitTabs stands for that response.
+    const tabInfo = server.omitTabs ? {} : { tabs: server.tabs ?? [], tabCount: server.tabCount ?? 1 };
+    return Response.json({ sessionId: SESSION, liveViewUrl: 'https://live.example.test', page: server.page, ...tabInfo });
   }
   if (method === 'POST' && path === `/api/browser/sessions/${SESSION}/action`) {
     return Response.json({ page: server.page });
@@ -176,3 +178,25 @@ test('no false claims about inspection: the context lists controls as needing in
   assert.doesNotMatch(block, /data-sprint-id/);
   assert.match(block, /Visible dialog: "Confirm"\./);
 });
+
+test('tabs the service did not report are "not retrieved", never "no other tabs"', async () => {
+  reset(undefined, { omitTabs: true });
+  const api = await load();
+  const snap = await api.browserContextSnapshot(SESSION);
+  assert.equal(snap.status, 'ok');
+  assert.equal(snap.tabsKnown, false);
+  const block = api.browserContextBlock({ snapshot: snap, origin: 'https://shop.example.test', trusted: true, checkpoint: null });
+  assert.match(block, /Tabs: not retrieved for this reply\. Do not say whether other tabs are open or not\./);
+  assert.doesNotMatch(block, /Tabs: 1 open/);
+});
+
+test('a snapshot that reports tabs is confirmed, and the block states what was not confirmed', async () => {
+  reset();
+  const api = await load();
+  const snap = await api.browserContextSnapshot(SESSION);
+  assert.equal(snap.tabsKnown, true);
+  const block = api.browserContextBlock({ snapshot: snap, origin: 'https://shop.example.test', trusted: true, checkpoint: null });
+  assert.match(block, /Tabs: 1 open \(confirmed by the session snapshot\)\./);
+  assert.match(block, /Not confirmed: whether the page has hidden, off-screen, or unlisted content\./);
+});
+

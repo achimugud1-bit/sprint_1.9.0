@@ -217,7 +217,7 @@ export interface BrowserTabInfo { index: number; url: string; title: string; act
  * A failure is reported as unavailable, and the remembered address is cleared so it is not used as current.
  */
 export type BrowserContextSnapshot =
-  | { status: 'ok'; url: string; title: string; activeDialog: string | null; tabs: BrowserTabInfo[]; tabCount: number }
+  | { status: 'ok'; url: string; title: string; activeDialog: string | null; tabs: BrowserTabInfo[]; tabCount: number; tabsKnown: boolean }
   | { status: 'unavailable'; reason: 'session_ended' | 'error'; message: string };
 
 export async function browserContextSnapshot(sessionId: string): Promise<BrowserContextSnapshot> {
@@ -228,9 +228,11 @@ export async function browserContextSnapshot(sessionId: string): Promise<Browser
     const url = result.page?.url ?? '';
     if (!url) throw new Error('The browser did not report a page address.');
     lastPageUrl = url;
+    // Tabs are known only when the service reported them. A missing list is "not retrieved", never "no other tabs".
+    const tabsKnown = Array.isArray(result.tabs) && typeof result.tabCount === 'number';
     return {
       status: 'ok', url, title: result.page.title ?? '', activeDialog: result.page.activeDialog ?? null,
-      tabs: Array.isArray(result.tabs) ? result.tabs : [], tabCount: typeof result.tabCount === 'number' ? result.tabCount : 1,
+      tabs: tabsKnown ? result.tabs! : [], tabCount: tabsKnown ? result.tabCount! : 0, tabsKnown,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The browser could not be read.';

@@ -48,10 +48,12 @@ export function browserContextBlock(input: {
   }
   lines.push(snapshot.activeDialog
     ? `- Visible dialog: "${clip(snapshot.activeDialog, 120)}".`
-    : '- Visible dialog: none detected by the standard dialog check.');
+    : '- Visible dialog: none detected by the standard dialog check (dialogs only in standard dialog markup).');
 
   const tabs = snapshot.tabs;
-  if (snapshot.tabCount > 1) {
+  if (!snapshot.tabsKnown) {
+    lines.push('- Tabs: not retrieved for this reply. Do not say whether other tabs are open or not.');
+  } else if (snapshot.tabCount > 1) {
     lines.push(`- Tabs: ${snapshot.tabCount} open. Thiã acts on the active tab, the last one.`);
     for (const tab of tabs.slice(0, MAX_TAB_LINES)) {
       if (!tab.accessible) {
@@ -62,7 +64,7 @@ export function browserContextBlock(input: {
     }
     if (snapshot.tabCount > tabs.length) lines.push(`  - ${snapshot.tabCount - tabs.length} more tab(s) not listed.`);
   } else {
-    lines.push('- Tabs: 1 open.');
+    lines.push('- Tabs: 1 open (confirmed by the session snapshot).');
   }
 
   lines.push(checkpoint
@@ -72,6 +74,7 @@ export function browserContextBlock(input: {
   lines.push(
     'Requires inspection (not known yet; check with browser_inspect or browser_find_controls): control names and indexes, page text, and whether a click or typing will succeed.',
     'Unavailable: control indexes and page text from earlier replies are no longer valid. Do not use them.',
+    'Not confirmed: whether the page has hidden, off-screen, or unlisted content. Say so only when a tool result shows it; otherwise say it has not been checked.',
   );
   return lines.join('\n');
 }
