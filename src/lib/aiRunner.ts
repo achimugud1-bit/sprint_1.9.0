@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useStore } from '../store/useStore';
-import { buildSystemPrompt, CLASSIFIER_PROMPT } from './aiPrompt';
+import { buildSystemPrompt, CLASSIFIER_PROMPT, type WriteBlock } from './aiPrompt';
 import {
   BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq, type ChatMsg,
 } from './groq';
@@ -293,33 +293,48 @@ async function execute(
 
   try {
     let mode: ChatMode = 'answer';
+    // Why the classifier did not confirm a request. Stays null when it returned a clear mode.
+    let classifierIssue: 'classifier_failed' | 'classifier_malformed' | 'no_text' | null = null;
     if (lastUser.text) {
       try {
         const raw = await groqChat([
           { role: 'system', content: CLASSIFIER_PROMPT },
           { role: 'user', content: classifierInput(history) },
         ], { json: true, temperature: 0, signal: ac.signal });
-        mode = parseMode(raw, true) ?? 'answer';
+        const parsed = parseMode(raw, true);
+        if (parsed) mode = parsed;
+        else classifierIssue = 'classifier_malformed';
       } catch (err) {
         ac.signal.throwIfAborted();
         if (isGroqAuthError(err)) throw err;
         if (err instanceof GroqError && err.kind === 'rate_limit' && (err.retryAfterSec === undefined || err.retryAfterSec > 4)) throw err;
-        /* Unknown intent is read-only. */
+        // groqChat already retried transient, network, and parse failures once. Unknown intent stays read-only, and Thiã is told.
+        classifierIssue = 'classifier_failed';
       }
+    } else {
+      classifierIssue = 'no_text';
     }
+    // One read of the Settings kill switch per turn: tool selection, the prompt, and the pause all use this value.
+    let controlOn = loadAiPrefs().controlEnabled;
     const trusted = isBrowserSiteTrusted(lastBrowserPageUrl() ?? '');
     if (mode !== 'action' && browserEnabled && isBrowserFollowUpIntent(lastUser.text, {
-      browserOpen: sessionOpen, siteTrusted: trusted, controlEnabled: turnPrefs.controlEnabled, recentBrowserContext: hasRecentBrowserContext(history),
+      browserOpen: sessionOpen, siteTrusted: trusted, controlEnabled: controlOn, recentBrowserContext: hasRecentBrowserContext(history),
     })) mode = 'action';
     // AI control is a Settings kill switch. A browser task pauses here with a one-tap choice instead of failing.
-    if (browserEnabled && mode === 'action' && !retry && !loadAiPrefs().controlEnabled) {
+    if (browserEnabled && mode === 'action' && !retry && !controlOn) {
       const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off. Turn it on so Thiã can work in the browser and make app changes.', 'control');
       if (answer === 'manual') {
         throw new ControlPaused('AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.');
       }
       saveAiPrefs({ ...loadAiPrefs(), controlEnabled: true });
+      controlOn = true;
     }
-    const canWrite = !retry?.readOnly && mode === 'action' && !retry && loadAiPrefs().controlEnabled;
+    const canWrite = !retry?.readOnly && mode === 'action' && !retry && controlOn;
+    // The reason app changes are off for this reply, so the prompt and refusals can explain it.
+    const writeBlock: WriteBlock | null = canWrite ? null
+      : !controlOn ? 'control_off'
+        : retry ? 'retry'
+          : classifierIssue;
     const browserActions = browserEnabled && canWrite;
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });
@@ -338,6 +353,7 @@ async function execute(
     const basePrompt = buildSystemPrompt({
       mode: !canWrite && mode === 'action' ? 'answer' : mode,
       writeToolsAvailable: canWrite,
+      writeBlock,
       readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
       webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
       browserAvailable: browserEnabled,
@@ -397,17 +413,24 @@ async function execute(
           if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
         } catch { /* Invalid arguments are never executed. */ }
         if (!args || !allowedCalls.has(name) || (write && !canWrite)) {
-          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: 'This tool or its arguments are not allowed for this reply.' }) });
+          const refusal = write && !canWrite
+            ? (writeBlock === 'control_off' ? 'AI control is off in Settings. Nothing was changed.' : 'App changes are not available for this reply. Nothing was changed.')
+            : 'This tool or its arguments are not allowed for this reply.';
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: refusal }) });
           continue;
         }
         if (requiresApproval(name, args)) {
-          const plan = loadAiPrefs().controlEnabled ? prepareApproval(name, args, chatId) : null;
+          // Live check: the kill switch may have been turned off since this turn started.
+          const controlNow = loadAiPrefs().controlEnabled;
+          const plan = controlNow ? prepareApproval(name, args, chatId) : null;
           if (plan && addPlan(plan)) {
             proposed = plan.id;
             finalText = 'Review this change before approving it.';
           } else {
             failed = true;
-            finalText = 'I couldn’t prepare that change for approval. Nothing was applied for that request.';
+            finalText = controlNow
+              ? 'I couldn’t prepare that change for approval. Nothing was applied for that request.'
+              : 'AI control is off in Settings, so I did not prepare that change. Nothing was applied.';
           }
           break rounds;
         }

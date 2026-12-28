@@ -251,10 +251,7 @@ export default function SettingsScreen() {
           </span>
         </div>
         <div className="text-xs text-muted leading-relaxed">
-          When ON, the assistant can change this app for you: mark tasks done, add Log and Money
-          entries, file your attached photos into the right Evidence slot, save Guides, and flip
-          clearance. Every action shows a ✓ chip in the chat. Turn it off to make the AI
-          answer-only.
+          When ON, the assistant can change this app for you: mark tasks done or reopen them, log outreach and add Money jobs, edit or delete Log and Money entries, file your attached photos into Evidence slots, save Guides (for one task, or a whole day), save Sunday rituals, open another day, change the scenario or tick sound, and flip clearance. Changes that delete records, change amounts or fees, or replace a whole day’s guide show a review card first. Every action shows a ✓ chip in the chat. Turn it off to make the AI answer-only.
         </div>
         <button
           onClick={() => updateAiPrefs({ controlEnabled: !aiPrefs.controlEnabled })}

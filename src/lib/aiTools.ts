@@ -203,13 +203,13 @@ export const APP_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'save_guide',
-      description: 'Save a guide. With taskId, only that task changes. Saving the whole day without taskId requires confirmation.',
+      description: 'Save a guide. With taskId, only that task changes, on the day its id names (dayN is optional and must match). Saving the whole day without taskId requires confirmation.',
       parameters: {
         type: 'object',
         properties: {
-          dayN: { type: 'number', description: 'Day number (defaults to selected day)' },
+          dayN: { type: 'number', description: 'Day number. For a whole-day save, defaults to the selected day. For a task, must match the task id day.' },
           raw: { type: 'string', description: 'Markdown of the guide' },
-          taskId: { type: 'string', description: 'Save for this one task only, e.g. "d01-t2"' },
+          taskId: { type: 'string', description: 'Save for this one task only, e.g. \"d01-t2\" (the day comes from the id)' },
         },
         required: ['raw'],
       },
@@ -276,6 +276,12 @@ function validateArgs(name: ApprovalTool, args: Record<string, unknown>): Scalar
   }
   if ((name === 'update_money' || name === 'update_touch') && entries.length < 2) return null;
   return Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** The day a task id names, e.g. "d05-t1" → 5. Null when the id has no day prefix. */
+export function taskDayFromId(taskId: string): number | null {
+  const m = /^d(\d{2})-t\d+$/.exec(taskId);
+  return m ? Number(m[1]) : null;
 }
 
 /** Classify conservatively, even if the target is missing or the call is malformed. */
@@ -781,12 +787,18 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       }
 
       case 'save_guide': {
-        const dayN = Number(args.dayN ?? st.selectedDay);
         const raw = String(args.raw);
         if (typeof args.taskId === 'string') {
-          await st.saveTaskGuide(dayN, args.taskId, raw);
-          return { label: `Guide saved · ${args.taskId}`, ok: true, detail: `Day ${dayN}` };
+          // A task belongs to the day its id names. Never fall back to the selected day.
+          const taskDay = taskDayFromId(args.taskId);
+          if (taskDay === null) return fail(`Task id ${args.taskId} is not valid. Nothing was changed.`);
+          if (typeof args.dayN === 'number' && args.dayN !== taskDay) {
+            return fail(`Task ${args.taskId} is on Day ${taskDay}, not Day ${args.dayN}. Nothing was changed.`);
+          }
+          await st.saveTaskGuide(taskDay, args.taskId, raw);
+          return { label: `Guide saved · ${args.taskId}`, ok: true, detail: `Day ${taskDay}` };
         }
+        const dayN = Number(args.dayN ?? st.selectedDay);
         // Whole-day saves must use the explicit day bound to a validated approval.
         if (!approval || typeof args.dayN !== 'number') return fail('The approval needs a specific guide day.');
         const sections = await saveApprovedGuide(st, dayN, raw);
