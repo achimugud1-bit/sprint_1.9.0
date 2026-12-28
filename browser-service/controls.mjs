@@ -234,26 +234,34 @@ async function describeCover(locator) {
 
 const PRESS_ATTR = 'data-sc-press';
 const PRESS_GUARD_KEY = '__scPressGuard';
-const PRESS_CHANGED = 'The control changed. Inspect the page again.';
-// Identity that must match between classification and press. Same fields as the approval fingerprint, plus the path.
+export const CONTROL_CHANGED = 'The control changed. Inspect the page again.';
+const PRESS_CHANGED = CONTROL_CHANGED;
+// Full identity: matched against the inspection snapshot before any action.
 const IDENTITY_KEYS = ['tag', 'type', 'label', 'role', 'disabled', 'href', 'formId', 'pathHash'];
-// Compared by the in-page guard at the moment of each event. The path needs hashing, so the pre-press check covers it.
-const GUARD_KEYS = ['tag', 'type', 'label', 'role', 'disabled', 'href', 'formId'];
+// Stable identity: compared inside the page at install and at each guarded event. The label leaves out
+// text the user typed, so typing is not a change. The DOM path is compared too.
+const STABLE_KEYS = ['tag', 'type', 'label', 'role', 'disabled', 'href', 'formId'];
+export const CLICK_EVENTS = ['pointerdown', 'mousedown', 'mouseup', 'click'];
+export const TYPE_EVENTS = ['beforeinput', 'keydown'];
 
 /**
- * Page-side identity of one control, using the inspection list's own rules (label, role, link, form,
- * path). Self-contained: its source is injected into the page. Keep these rules in step with
- * collectControlsInPage; the consistency test in h1b-click-identity-real.test.mjs checks they agree.
+ * Page-side identity of one control (self-contained; injected into the page). ignoreValue leaves the
+ * text the user typed out of the label, so the stable identity does not change as the user types.
+ * The inspection list's own rules are used for the full identity (ignoreValue false).
  */
-function controlIdentity(el) {
+function controlIdentity(el, ignoreValue) {
   if (!(el instanceof Element)) return null;
   const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
   const visibleText = (node) => clean(node.innerText || node.textContent || '');
+  const isEditable = (node) => node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable || node.getAttribute('contenteditable') === 'true';
   const labelOf = (node) => {
     if (node.tagName === 'IFRAME') return clean(node.getAttribute('title') || node.getAttribute('name') || '');
-    const direct = node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.getAttribute('title') || node.getAttribute('alt')
-      || ((node.tagName === 'INPUT' || node.tagName === 'BUTTON') ? node.value : '');
-    return clean(direct) || visibleText(node) || clean(node.getAttribute('name') || '');
+    const typed = ignoreValue && isEditable(node);
+    const valueLabel = (node.tagName === 'INPUT' || node.tagName === 'BUTTON') && !typed ? node.value : '';
+    const direct = clean(node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.getAttribute('title') || node.getAttribute('alt') || valueLabel);
+    if (direct) return direct;
+    if (typed) return clean(node.getAttribute('name') || '');
+    return visibleText(node) || clean(node.getAttribute('name') || '');
   };
   const roleOf = (node) => {
     const explicit = node.getAttribute('role');
@@ -305,51 +313,91 @@ function sameIdentity(a, b) {
   return Boolean(a && b) && IDENTITY_KEYS.every((key) => String(a[key] ?? '') === String(b[key] ?? ''));
 }
 
-/** A function call as a page expression, with other functions passed in as values. No eval, no CSP dependency. */
+/** A page function call as an expression, with helper functions passed in as values. No eval. */
 function pageCall(fn, args, extras = []) {
   return `(${fn.toString()})(${JSON.stringify(args)}${extras.map((extra) => `, (${extra.toString()})`).join('')})`;
 }
 
+/** Finds the element carrying a press tag, including inside open shadow roots. Self-contained. */
+function findTagged(attr, id) {
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 64; i++) {
+    for (const host of roots[i].querySelectorAll('*')) if (host.shadowRoot && roots.length < 64) roots.push(host.shadowRoot);
+  }
+  for (const root of roots) {
+    const hit = root.querySelector('[' + attr + '="' + id + '"]');
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /**
- * Installed in the page just before a press. Checks the classified element's identity at the moment
- * each pointer and click event is delivered, and stops any event whose target is not that element or
- * whose identity changed. This covers the gap between a check made before the press and the press
- * itself, including an in-place label or control-type change. Runs inside the page.
+ * Installed just before an action, in the same synchronous step as the first identity check. Refuses
+ * (and returns false) if the tagged control is not the classified one. Afterwards, every listed event
+ * is checked when it is delivered: an event that does not land on the classified control, or that
+ * arrives after its identity changed, is cancelled and the action is refused. Runs inside the page.
  */
-function installPressGuard(args, identity) {
+function installPressGuard(args, identity, find) {
   const previous = window[args.key];
   if (previous && previous.remove) previous.remove();
   const guard = { refused: false, remove: null };
-  const stillClassified = (node) => {
+  const matches = (node) => {
     if (!node || !node.isConnected || node.getAttribute(args.attr) !== args.id) return false;
-    const now = identity(node);
+    if (args.requireFocus && !node.matches(':focus')) return false;
+    const now = identity(node, args.ignoreValue);
+    if (now.path !== args.expected.path) return false;
     return args.keys.every((key) => String(now[key] ?? '') === String(args.expected[key] ?? ''));
   };
+  if (!matches(find(args.attr, args.id))) return false;
   const onEvent = (event) => {
     // composedPath crosses open shadow roots, so a classified control inside one is still found.
     const classified = event.composedPath().find((node) => node instanceof Element && node.getAttribute(args.attr) === args.id) || null;
-    if (!classified || !stillClassified(classified)) {
+    if (!matches(classified)) {
       guard.refused = true;
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   };
-  const types = ['pointerdown', 'mousedown', 'mouseup', 'click'];
-  for (const type of types) window.addEventListener(type, onEvent, true);
-  guard.remove = () => { for (const type of types) window.removeEventListener(type, onEvent, true); };
+  for (const type of args.events) window.addEventListener(type, onEvent, true);
+  guard.remove = () => { for (const type of args.events) window.removeEventListener(type, onEvent, true); };
   window[args.key] = guard;
+  return true;
 }
 
-/** Tags one element for a press and returns its identity, with the tag id. Removes older tags first. */
-async function tagForPress(locator) {
+/** Reads the identities of a tagged element: the full one (for the inspection snapshot) and the stable one. */
+async function pressedFrom(locator, pressId) {
+  const raw = await locator.evaluate(controlIdentity, false);
+  const stable = await locator.evaluate(controlIdentity, true);
+  return { ...identityOf(raw), pressId, stable };
+}
+
+/** Tags one element for a press. Removes older tags first. */
+async function tagForPress(page, locator) {
   const pressId = await locator.evaluate((el, attr) => {
     document.querySelectorAll(`[${attr}]`).forEach((node) => node.removeAttribute(attr));
     const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
     el.setAttribute(attr, id);
     return id;
   }, PRESS_ATTR);
-  const identity = identityOf(await locator.evaluate(controlIdentity));
-  return { ...identity, pressId };
+  // Re-found by its tag, so the identity reads use the same element the press will use.
+  return pressedFrom(page.locator(`[${PRESS_ATTR}="${pressId}"]`).first(), pressId);
+}
+
+/** Removes a press tag and any guard. Safe to call with no press, and when the element is already gone. */
+export async function releasePress(page, pressed) {
+  const id = typeof pressed?.pressId === 'string' ? pressed.pressId : '';
+  if (!id) return;
+  await page.evaluate(([attr, value, key]) => {
+    const roots = [document];
+    for (let i = 0; i < roots.length; i++) for (const host of roots[i].querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+    for (const root of roots) for (const node of root.querySelectorAll(`[${attr}]`)) if (node.getAttribute(attr) === value) node.removeAttribute(attr);
+    const guard = window[key];
+    if (guard) { guard.remove(); delete window[key]; }
+  }, [PRESS_ATTR, id, PRESS_GUARD_KEY]).catch(() => {});
+}
+
+async function guardRefused(page) {
+  return page.evaluate((key) => Boolean(window[key]?.refused), PRESS_GUARD_KEY).catch(() => false);
 }
 
 /**
@@ -359,77 +407,137 @@ async function tagForPress(locator) {
 export async function describeTextMatch(page, query) {
   const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
   if ((await locator.count()) === 0) return null;
-  return tagForPress(locator);
+  return tagForPress(page, locator);
 }
 
 /**
  * Tags the element the inspection list numbered `index`, and confirms it is still the control that was
- * inspected. Use the result as the press target; never press by index.
+ * inspected. Use the result as the press target; never press by index. A refused tag is removed again.
  */
 export async function tagInspectedControl(page, index, inspected) {
   const locator = page.locator(`[data-sprint-id="${index}"]`).first();
   if ((await locator.count()) === 0) throw new Error(PRESS_CHANGED);
-  const tagged = await tagForPress(locator);
+  const tagged = await tagForPress(page, locator);
   if (!sameIdentity(tagged, inspected)) {
-    // Refused: remove the tag so a refused control is left as it was found.
-    await locator.evaluate((el, attr) => el.removeAttribute(attr), PRESS_ATTR).catch(() => {});
+    await releasePress(page, tagged);
     throw new Error(PRESS_CHANGED);
   }
   return tagged;
 }
 
+/** Tags the element that has focus now (descending into open shadow roots). Null when nothing has focus. */
+export async function tagFocusedControl(page) {
+  const pressId = await page.evaluate((attr) => {
+    let el = document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    if (!el || el === document.body || el === document.documentElement) return null;
+    document.querySelectorAll(`[${attr}]`).forEach((node) => node.removeAttribute(attr));
+    const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    el.setAttribute(attr, id);
+    return id;
+  }, PRESS_ATTR);
+  if (!pressId) return null;
+  return pressedFrom(page.locator(`[${PRESS_ATTR}="${pressId}"]`).first(), pressId);
+}
+
 /**
- * Press the element that was classified (by describeTextMatch or tagInspectedControl). Refused if the
- * element is gone or its identity changed since classification, and refused if any pointer or click
- * event would land on another element. Never falls back to a text or index search.
+ * Runs one interaction on a tagged control. Checks identity at install (inside the same step), then lets
+ * the browser action run while the guard refuses any event that reaches another element or follows an
+ * identity change. Never searches again by text or index. Refusal throws CONTROL_CHANGED.
  */
-export async function pressClassified(page, target) {
-  const id = typeof target?.pressId === 'string' ? target.pressId : '';
-  if (!id) throw new Error(PRESS_CHANGED);
+export async function guardedPress(page, pressed, { events, requireFocus = false, kind = 'action' }, act) {
+  const id = typeof pressed?.pressId === 'string' ? pressed.pressId : '';
+  if (!id || !pressed.stable) throw new Error(PRESS_CHANGED);
   const locator = page.locator(`[${PRESS_ATTR}="${id}"]`);
   try {
     if ((await locator.count()) !== 1) throw new Error(PRESS_CHANGED);
     await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
-    // The scroll may have replaced or changed the element, so check again. The read is bounded.
-    if ((await locator.count()) !== 1) throw new Error(PRESS_CHANGED);
-    const described = await locator.evaluate(controlIdentity, undefined, { timeout: 4000 }).catch(() => null);
-    if (!described || !sameIdentity(identityOf(described), target)) throw new Error(PRESS_CHANGED);
-    await page.evaluate(pageCall(installPressGuard, { key: PRESS_GUARD_KEY, attr: PRESS_ATTR, id, keys: GUARD_KEYS, expected: target }, [controlIdentity]));
-    await locator.click({ timeout: 8000 });
-    const refused = await page.evaluate((key) => Boolean(window[key]?.refused), PRESS_GUARD_KEY).catch(() => false);
-    if (refused) throw new Error(PRESS_CHANGED);
+    const installed = await page.evaluate(pageCall(installPressGuard, {
+      key: PRESS_GUARD_KEY, attr: PRESS_ATTR, id, events, requireFocus, ignoreValue: true, keys: STABLE_KEYS, expected: pressed.stable,
+    }, [controlIdentity, findTagged])).catch(() => false);
+    if (installed !== true) throw new Error(PRESS_CHANGED);
+    await act(locator);
+    if (await guardRefused(page)) throw new Error(PRESS_CHANGED);
   } catch (error) {
     const message = String(error?.message ?? error);
     if (message === PRESS_CHANGED) throw error;
-    if (/intercepts pointer events/i.test(message)) {
+    if (await guardRefused(page)) throw new Error(PRESS_CHANGED);
+    if (kind === 'click' && /intercepts pointer events/i.test(message)) {
       const cover = await describeCover(locator);
       throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
     }
     throw error;
   } finally {
-    // Page-level query: the element may already be gone, so this must not wait for it.
-    await page.evaluate(([attr, value, key]) => {
-      // Walk open shadow roots too, so the tag is removed wherever the element sits.
-      const roots = [document];
-      for (let i = 0; i < roots.length; i++) for (const host of roots[i].querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
-      for (const root of roots) for (const node of root.querySelectorAll(`[${attr}]`)) node.removeAttribute(attr);
-      const guard = window[key];
-      if (guard) { guard.remove(); delete window[key]; }
-    }, [PRESS_ATTR, id, PRESS_GUARD_KEY]).catch(() => {});
+    await releasePress(page, { pressId: id });
   }
 }
 
-export async function typeIntoControl(page, id, text) {
-  await page.locator(`[data-sprint-id="${id}"]`).first().fill(text, { timeout: 6000 });
+/** Press the element that was classified, by click. Refused if its identity changed; never searches again. */
+export async function pressClassified(page, target) {
+  return guardedPress(page, target, { events: CLICK_EVENTS, kind: 'click' }, (locator) => locator.click({ timeout: 8000 }));
 }
 
-export async function selectControlOption(page, id, option) {
-  const locator = page.locator(`[data-sprint-id="${id}"]`).first();
-  const byLabel = await locator.selectOption({ label: option }, { timeout: 6000 }).catch(() => null);
-  if (byLabel?.length) return;
-  const byValue = await locator.selectOption({ value: option }, { timeout: 6000 }).catch(() => null);
-  if (byValue?.length) return;
-  throw new Error('That option is not in this dropdown. Inspect the page again to see its choices.');
+/** Option lookup inside the page, as the native select would match it: label first, then value. Self-contained. */
+function resolveOption(args, find) {
+  const el = find(args.attr, args.id);
+  if (!(el instanceof HTMLSelectElement) || !el.isConnected) return null;
+  const want = String(args.option ?? '').trim();
+  const options = Array.from(el.options);
+  let index = options.findIndex((o) => o.label === want);
+  if (index < 0) index = options.findIndex((o) => o.value === want);
+  if (index < 0) return null;
+  const hit = options[index];
+  if (hit.disabled || el.disabled) return null;
+  // The signature covers every option's value, label and disabled state, so any change to the list shows up.
+  const signature = JSON.stringify(options.map((o) => [o.value, o.label, o.disabled]));
+  return { index, value: hit.value, signature };
+}
+
+/** Resolves the requested option on the tagged select. Null when the option is missing or disabled. */
+export async function resolveTaggedOption(page, pressed, option) {
+  if (!pressed?.pressId) return null;
+  return page.evaluate(pageCall(resolveOption, { attr: PRESS_ATTR, id: pressed.pressId, option }, [findTagged])).catch(() => null);
+}
+
+/**
+ * Selects the approved option on the tagged select, in one synchronous page step: the identity, the
+ * option list and the approved option (index and value) are all checked immediately before the change.
+ * Nothing can run between the check and the change. Dispatches input and change like a user selection.
+ */
+function commitSelect(args, identity, find, resolve) {
+  const el = find(args.attr, args.id);
+  if (!(el instanceof HTMLSelectElement) || !el.isConnected) return { ok: false, why: 'gone' };
+  if (el.disabled || el.getClientRects().length === 0) return { ok: false, why: 'unavailable' };
+  const now = identity(el, true);
+  if (now.path !== args.expected.path || !args.keys.every((key) => String(now[key] ?? '') === String(args.expected[key] ?? ''))) {
+    return { ok: false, why: 'identity' };
+  }
+  const resolved = resolve({ attr: args.attr, id: args.id, option: args.option }, find);
+  if (!resolved || resolved.index !== args.index || resolved.value !== args.value || resolved.signature !== args.signature) {
+    return { ok: false, why: 'option' };
+  }
+  for (let i = 0; i < el.options.length; i++) el.options[i].selected = i === args.index;
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true };
+}
+
+/** Commits the approved option on the tagged select. Refuses (throws CONTROL_CHANGED) on any mismatch. */
+export async function selectTagged(page, pressed, approved) {
+  const id = typeof pressed?.pressId === 'string' ? pressed.pressId : '';
+  if (!id || !pressed.stable) throw new Error(PRESS_CHANGED);
+  const locator = page.locator(`[${PRESS_ATTR}="${id}"]`);
+  try {
+    if ((await locator.count()) !== 1) throw new Error(PRESS_CHANGED);
+    await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+    const result = await page.evaluate(pageCall(commitSelect, {
+      attr: PRESS_ATTR, id, option: approved.option, index: approved.index, value: approved.value,
+      signature: approved.signature, keys: STABLE_KEYS, expected: pressed.stable,
+    }, [controlIdentity, findTagged, resolveOption])).catch(() => null);
+    if (result?.ok !== true) throw new Error(PRESS_CHANGED);
+  } finally {
+    await releasePress(page, { pressId: id });
+  }
 }
 
 export async function activeControl(page) {

@@ -52,7 +52,10 @@ async function fixture(userId = 'user-a') {
   const page = await context.newPage();
   await page.setContent(FIXTURE);
   counter += 1;
-  return { state: { id: `session-${counter}`, userId, context }, page, close: () => context.close() };
+  const state = { id: `session-${counter}`, userId, context };
+  // Record the view the model is shown, as the real protocol does, before any index-based action.
+  await runAction(state, { action: 'inspect' });
+  return { state, page, close: () => context.close() };
 }
 
 const indexOf = async (page, label) => (await inspectPageDetailed(page)).targets.find((t) => t.label === label)?.index;
@@ -121,6 +124,7 @@ test('a control moved to another container is refused; the same-container replac
     const index = await indexOf(page, 'Publish');
     const { approvalToken } = await runAction(state, { action: 'click', index });
     await page.evaluate(() => document.getElementById('b').appendChild(document.getElementById('pub')));
+    await runAction(state, { action: 'inspect' });
     const moved = await runAction(state, { action: 'click', index: await indexOf(page, 'Publish'), approvalToken });
     assert.equal(moved.needsApproval, true, 'a moved control is a different target');
     assert.equal(await clicks(page), 0);
@@ -131,6 +135,7 @@ test('a control moved to another container is refused; the same-container replac
       const fresh = old.cloneNode(true);
       old.replaceWith(fresh);
     });
+    await runAction(state, { action: 'inspect' });
     const again = await runAction(state, { action: 'click', index: await indexOf(page, 'Publish'), approvalToken: (await runAction(state, { action: 'click', index: await indexOf(page, 'Publish') })).approvalToken });
     assert.equal(again.needsApproval, undefined, 'same path: accepted by design');
   } finally { await close(); }
@@ -195,6 +200,7 @@ test('a control inside an open shadow root is inspected, approved by token, and 
     const { approvalToken } = await runAction(state, { action: 'click', index: shadow.index });
     assert.ok(approvalToken);
     await page.evaluate(() => document.getElementById('b').appendChild(document.getElementById('host')));
+    await runAction(state, { action: 'inspect' });
     const moved = await runAction(state, { action: 'click', index: (await indexOf(page, 'Send message')), approvalToken });
     assert.equal(moved.needsApproval, true, 'moving the shadow host changes the target');
     assert.equal(await clicks(page), 0);

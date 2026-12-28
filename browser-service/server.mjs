@@ -7,8 +7,9 @@ import { gateAction } from './approval-gate.mjs';
 import { createApprovalStore, hashValue } from './approval-tokens.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
-  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, describeTextMatch, pressClassified, tagInspectedControl, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
-  matchControlText, scrollPage, selectControlOption, typeIntoControl, inspectPageDetailed,
+  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, describeTextMatch, pressClassified, tagInspectedControl, drawCursor, elementAtPoint, goBackSafely, pointClickDecision, removeCursor,
+  matchControlText, scrollPage, inspectPageDetailed, CONTROL_CHANGED, TYPE_EVENTS, guardedPress, releasePress,
+  resolveTaggedOption, selectTagged, tagFocusedControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
@@ -186,7 +187,7 @@ async function uploadWorkspaceFile(state, payload) {
     if (!nodeId) throw new Error('The file input changed before the upload could be attached.');
     await cdp.send('DOM.setFileInputFiles', { files: [remoteFilePath], nodeId });
   } finally { await cdp.detach().catch(() => {}); }
-  return { page: await inspectPage(page), fileName: file.name };
+  return { page: await viewPage(state, page), fileName: file.name };
 }
 
 async function listDownloads(sessionId) {
@@ -220,7 +221,7 @@ async function createSession(userId) {
   const running = [...sessions.values()].find((state) => state.userId === userId);
   if (running) {
     try {
-      return { sessionId: running.id, liveViewUrl: running.liveViewUrl, page: await inspectPage(await browserPage(running)) };
+      return { sessionId: running.id, liveViewUrl: running.liveViewUrl, page: await viewPage(running, await browserPage(running)) };
     } catch {
       await endSession(running.id, running);
     }
@@ -250,7 +251,7 @@ async function createSession(userId) {
     sessions.set(session.id, state);
     const page = await browserPage(state);
     await configureDownloads(state, page);
-    return { sessionId: session.id, liveViewUrl: session.liveUrl, page: await inspectPage(page) };
+    return { sessionId: session.id, liveViewUrl: session.liveUrl, page: await viewPage(state, page) };
   } catch (error) {
     if (state) await endSession(session.id, state);
     else await fetch(`${sessionEndpoint}/${encodeURIComponent(session.id)}/stop`, {
@@ -272,6 +273,26 @@ export async function endSession(id, state = sessions.get(id)) {
   }).catch(() => {});
 }
 
+// The fields of a control that must not change between the view the model was shown and the action.
+const VIEW_FIELDS = ['tag', 'type', 'role', 'href', 'formId', 'disabled', 'label', 'pathHash'];
+
+/** Inspects the page, records the controls the model is being shown, and returns the page state. */
+async function viewPage(state, page) {
+  const detailed = await inspectPageDetailed(page);
+  if (state) state.view = detailed.targets;
+  return detailed.state;
+}
+
+/**
+ * An index names a control only as the model saw it. Refuses if no view was recorded for this session,
+ * or if the control at that index is not the one the model was shown. Never moves to another index.
+ */
+function assertViewed(state, index, target) {
+  const viewed = state?.view?.[index];
+  if (!viewed) throw new Error('Inspect the page again before acting on this control.');
+  if (!VIEW_FIELDS.every((key) => String(viewed[key] ?? '') === String(target?.[key] ?? ''))) throw new Error(CONTROL_CHANGED);
+}
+
 // The approval gate. Only a server-issued token that matches this exact target, action and value passes.
 // input.approved and input.expectLabel are never read.
 export async function runAction(state, input, approvals = browserApprovals) {
@@ -287,11 +308,11 @@ export async function runAction(state, input, approvals = browserApprovals) {
   };
   const finish = async (delayMs = 0) => {
     if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    return { page: await inspectPage(page) };
+    return { page: await viewPage(state, page) };
   };
   switch (input.action) {
     case 'inspect':
-      return { page: await inspectPage(page) };
+      return { page: await viewPage(state, page) };
     case 'screenshot': {
       // A screenshot lets Thiã click what it sees when the page's own controls are hard to target.
       const viewport = page.viewportSize() ?? VIEWPORT_FALLBACK;
@@ -299,7 +320,7 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const bytes = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 15_000 });
       return {
         screenshot: { mime: 'image/jpeg', base64: bytes.toString('base64'), width: viewport.width, height: viewport.height },
-        page: await inspectPage(page),
+        page: await viewPage(state, page),
       };
     }
     case 'click_at': {
@@ -338,6 +359,7 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const current = await inspectPageDetailed(page);
       const target = current.targets[id];
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
+      assertViewed(state, id, target);
       const held = hold('click', target); if (held) return held;
       // Tag the inspected element and confirm it is still that control. The press uses this tag, never the index.
       let pressed;
@@ -354,6 +376,7 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const target = matchControlText(current.targets, query);
       if (target) {
         if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
+        assertViewed(state, target.index, target);
         const held = hold('click_text', target, query); if (held) return held;
         let pressed;
         try { pressed = await tagInspectedControl(page, target.index, target); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
@@ -394,19 +417,32 @@ export async function runAction(state, input, approvals = browserApprovals) {
           if (!indexIsLastClick(clicked, id, target) || !(await focusMatchesLastClick(page))) {
             return needsHuman('Thiã could not tell which text box you clicked. Click the text box first, then ask Thiã to inspect the page again.');
           }
+          // Tag the focused element and confirm it is the one that was focused just now.
+          const pressed = await tagFocusedControl(page);
+          if (!pressed || pressed.pathHash !== focused.pathHash || pressed.tag !== focused.tag) {
+            await releasePress(page, pressed);
+            throw new Error(CONTROL_CHANGED);
+          }
           const held = hold('type', { ...focused, valueHash: hashValue(input.text) });
-          if (held) return held;
+          if (held) { await releasePress(page, pressed); return held; }
           if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
           // Typing a newline would press Enter, which can submit a form. Keep it on one line.
-          if (hasLineBreak(input.text)) throw new Error('Text for this box must be on one line.');
-          await page.keyboard.type(input.text, { delay: 15 });
+          if (hasLineBreak(input.text)) { await releasePress(page, pressed); throw new Error('Text for this box must be on one line.'); }
+          try {
+            await guardedPress(page, pressed, { events: TYPE_EVENTS, requireFocus: true, kind: 'type' }, () => page.keyboard.type(input.text, { delay: 15 }));
+          } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
           return finish();
         }
         return needsHuman('Thiã could not find an editable text box to type into. Click the text box first, then ask Thiã to inspect the page again.');
       }
       if (target.type === 'password' || target.type === 'file') return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
+      assertViewed(state, id, target);
       const held = hold('type', { ...target, valueHash: hashValue(input.text) }); if (held) return held;
-      try { await typeIntoControl(page, id, input.text); } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
+      let pressed;
+      try { pressed = await tagInspectedControl(page, id, target); } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
+      try {
+        await guardedPress(page, pressed, { events: TYPE_EVENTS, kind: 'type' }, (locator) => locator.fill(input.text, { timeout: 6000 }));
+      } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
       return finish();
     }
     case 'select_option': {
@@ -416,8 +452,18 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const current = await inspectPageDetailed(page);
       const target = current.targets[id];
       if (!target || target.tag !== 'select' || target.disabled) throw new Error('Choose a dropdown from the latest browser inspection.');
-      const held = hold('select_option', { ...target, option }, option); if (held) return held;
-      await selectControlOption(page, id, option);
+      assertViewed(state, id, target);
+      // Tag the dropdown the inspection listed, then resolve the requested option on that element.
+      const pressed = await tagInspectedControl(page, id, target);
+      const resolved = await resolveTaggedOption(page, pressed, option);
+      if (!resolved) {
+        await releasePress(page, pressed);
+        throw new Error('That option is not in this dropdown. Inspect the page again to see its choices.');
+      }
+      // The approval binds the approved option's value and the whole option list, not just the text.
+      const held = hold('select_option', { ...target, option, optionValue: resolved.value, optionSignature: hashValue(resolved.signature) }, option);
+      if (held) { await releasePress(page, pressed); return held; }
+      await selectTagged(page, pressed, { option, ...resolved });
       return finish();
     }
     case 'press_key': {
@@ -502,7 +548,7 @@ export function createBrowserService() {
       if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found. Start a new one.' }, corsOrigin);
       if (req.method === 'GET' && !match[2]) {
         const liveUrl = await liveViewUrl(id);
-        return send(res, 200, { sessionId: id, liveViewUrl: liveUrl, page: await inspectPage(await browserPage(state)) }, corsOrigin);
+        return send(res, 200, { sessionId: id, liveViewUrl: liveUrl, page: await viewPage(state, await browserPage(state)) }, corsOrigin);
       }
       if (req.method === 'DELETE' && !match[2]) {
         await endSession(id, state);

@@ -65,7 +65,10 @@ async function open(html) {
   const pg = await context.newPage();
   await pg.setContent(html);
   counter += 1;
-  return { state: { id: `h1-session-${counter}`, userId: 'user-a', context }, page: pg, close: () => context.close() };
+  const state = { id: `h1-session-${counter}`, userId: 'user-a', context };
+  // Record the view the model is shown, as the real protocol does, before any index-based action.
+  await runAction(state, { action: 'inspect' });
+  return { state, page: pg, close: () => context.close() };
 }
 
 const counts = (pg) => pg.evaluate(() => window.counts);

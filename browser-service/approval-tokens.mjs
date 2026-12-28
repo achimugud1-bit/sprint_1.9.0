@@ -31,6 +31,10 @@ export function fingerprintTarget(action, target) {
     y: target?.y ?? null,
     button: target?.button ?? null,
     option: target?.option ?? null,
+    optionValue: target?.optionValue ?? null,
+    optionSignature: target?.optionSignature ?? null,
+    role: target?.role ?? null,
+    formId: target?.formId ?? null,
     valueHash: target?.valueHash ?? null,
     pathHash: target?.pathHash ?? null,
   });
