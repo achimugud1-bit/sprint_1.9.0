@@ -14,13 +14,13 @@ const TOO_MANY_REASON = 'Too many approvals are waiting for this browser session
  *   { needsHuman, reason }                     - the person must act in the live browser
  *   { needsApproval, approvalLabel, reason, approvalToken } - a fresh token for this exact target
  *
- * options.secretsForPerson (default true): password and file fields always go to the person.
- * Pass false only to keep the existing point-click behaviour, where those fields need approval.
+ * Password and file fields are human-only for every action, point clicks included. The gate never
+ * issues a token for them, so no approval can ever reach one.
  */
 export function gateAction({
-  store, userId, sessionId, action, target, text = '', approvalToken, secretsForPerson = true,
+  store, userId, sessionId, action, target, text = '', approvalToken,
 }) {
-  if (secretsForPerson && SECRET_TYPES.includes(target?.type)) {
+  if (SECRET_TYPES.includes(target?.type)) {
     return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
   }
   const sensitive = requiresHumanControl(target) || (Boolean(text) && requiresHumanControl({ label: text }));

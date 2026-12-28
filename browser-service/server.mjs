@@ -309,11 +309,11 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const button = clickButtonFor(input.button);
       const target = await elementAtPoint(page, point.x, point.y);
       if (target) {
+        // A point on or around a password or file input is for the person, never for an approval.
+        if (target.secretField) return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
         const decision = pointClickDecision(target);
         if (decision.human) {
-          // Point clicks keep their existing rule: a sensitive spot needs approval, passwords and files included.
-          const held = hold('click_at', { ...target, x: point.x, y: point.y, button }, '', { secretsForPerson: false });
-          if (held) return held;
+          const held = hold('click_at', { ...target, x: point.x, y: point.y, button }); if (held) return held;
         } else if (!decision.allowed) {
           throw new Error(decision.reason);
         }

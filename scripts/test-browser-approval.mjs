@@ -172,3 +172,16 @@ test('no tool result, detail, or label ever contains an approval token', async (
     assert.equal(text.includes('tok-secret'), false);
   }
 });
+
+test('a point click the server marks human-only is never offered approval or retried', async () => {
+  globalThis.browserQueue = [{ needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' }];
+  let asked = 0;
+  const result = await toolsMod.executeTool('browser_click_at', { x: 10, y: 20 }, {
+    controlEnabled: true, pointClicksAllowed: true,
+    askBrowserApproval: async () => { asked += 1; return 'once'; },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(asked, 0, 'no approval question for a password or file field');
+  assert.equal(calls().length, 1, 'no retry');
+  assert.match(result.detail, /Enter it yourself/);
+});

@@ -55,12 +55,28 @@ test('the option chosen is bound: approval for one option does not cover another
   assert.equal(other.needsApproval, true);
 });
 
-test('passwords and files always go to the person, and point clicks keep their approval rule', () => {
+test('password and file fields are human-only for every action, including point clicks, and never receive a token', () => {
   const store = fresh();
-  assert.equal(gateAction({ store, ...base, action: 'type', target: { tag: 'input', type: 'password', label: 'Password' } }).needsHuman, true);
-  assert.equal(gateAction({ store, ...base, action: 'type', target: { tag: 'input', type: 'file', label: 'Upload' } }).needsHuman, true);
-  const pointPassword = gateAction({ store, ...base, action: 'click_at', target: { tag: 'input', type: 'password', label: 'Password' }, secretsForPerson: false });
-  assert.equal(pointPassword.needsApproval, true, 'existing point-click rule is preserved');
+  const password = { tag: 'input', type: 'password', label: 'Password', pathHash: 'p' };
+  const file = { tag: 'input', type: 'file', label: 'Upload', pathHash: 'p' };
+  for (const action of ['click', 'click_at', 'click_text', 'type', 'select_option']) {
+    for (const target of [password, file]) {
+      const held = gateAction({ store, ...base, action, target, text: 'anything' });
+      assert.equal(held.needsHuman, true, `${action} ${target.type}`);
+      assert.equal(held.needsApproval, undefined);
+      assert.equal(held.approvalToken, undefined);
+    }
+  }
+  assert.equal(store.size, 0, 'no token was issued for a secret field');
+});
+
+test('a token issued for an ordinary control cannot be used on a password or file field', () => {
+  const store = fresh();
+  const publish = { tag: 'button', label: 'Publish', type: '', pathHash: 'same-path' };
+  const { approvalToken } = gateAction({ store, ...base, action: 'click_at', target: publish });
+  const onPassword = gateAction({ store, ...base, action: 'click_at', target: { tag: 'input', type: 'password', label: 'Publish', pathHash: 'same-path' }, approvalToken });
+  assert.equal(onPassword.needsHuman, true);
+  assert.equal(onPassword.approvalToken, undefined);
 });
 
 test('ordinary controls and text fields proceed without an approval', () => {

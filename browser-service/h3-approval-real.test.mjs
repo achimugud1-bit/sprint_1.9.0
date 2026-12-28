@@ -13,6 +13,9 @@ const FIXTURE = `<!doctype html><html><body>
 <section id="b"></section>
 <label>Email <input id="mail" aria-label="Email address" type="text"></label>
 <label>Plan <select id="plan" aria-label="Plan"><option>Basic</option><option>Delete account</option><option>Remove account</option></select></label>
+<label>Pin <input id="pw" type="password" aria-label="Pin code"></label>
+<label>Upload notes <input id="up" type="file"></label>
+<button id="search" type="button" onclick="window.searched=(window.searched||0)+1">Search</button>
 <div id="host"></div>
 <script>
   window.clicks = 0;
@@ -241,5 +244,77 @@ test('the public page state never exposes approval tokens, DOM paths, or identit
     assert.equal(publicState.includes('div[') || publicState.includes('main['), false);
     assert.equal(JSON.stringify(issued).includes(issued.approvalToken), true, 'the token is returned only in approvalToken');
     assert.equal(issued.reason.includes(issued.approvalToken), false);
+  } finally { await close(); }
+});
+
+// ── Point clicks on password and file fields are human-only (H-3 follow-up) ──────────────────────
+
+async function centreOf(page, selector) {
+  const box = await page.locator(selector).boundingBox();
+  return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+}
+
+test('a point click on a password input is refused for the person, issues no token, and types nothing', { skip }, async () => {
+  const { state, page, close } = await fixture();
+  try {
+    const approvals = createApprovalStore();
+    const point = await centreOf(page, '#pw');
+    const held = await runAction(state, { action: 'click_at', ...point }, approvals);
+    assert.equal(held.needsHuman, true);
+    assert.equal(held.needsApproval, undefined);
+    assert.equal(held.approvalToken, undefined);
+    assert.equal(approvals.size, 0, 'no token was issued');
+    assert.equal(await page.inputValue('#pw'), '');
+  } finally { await close(); }
+});
+
+test('a point click on a file input is refused for the person and issues no token', { skip }, async () => {
+  const { state, page, close } = await fixture();
+  try {
+    const approvals = createApprovalStore();
+    const point = await centreOf(page, '#up');
+    const held = await runAction(state, { action: 'click_at', ...point }, approvals);
+    assert.equal(held.needsHuman, true);
+    assert.equal(held.approvalToken, undefined);
+    assert.equal(approvals.size, 0);
+  } finally { await close(); }
+});
+
+test('a point on a label that wraps a file input, under a harmless name, is also refused for the person', { skip }, async () => {
+  const { state, page, close } = await fixture();
+  try {
+    const approvals = createApprovalStore();
+    const point = await page.locator('label', { hasText: 'Upload notes' }).boundingBox();
+    const held = await runAction(state, { action: 'click_at', x: Math.round(point.x + 4), y: Math.round(point.y + point.height / 2) }, approvals);
+    assert.equal(held.needsHuman, true);
+    assert.equal(held.approvalToken, undefined);
+    assert.equal(approvals.size, 0);
+  } finally { await close(); }
+});
+
+test('a token issued for an ordinary control cannot be replayed onto a password input', { skip }, async () => {
+  const { state, page, close } = await fixture();
+  try {
+    const approvals = createApprovalStore();
+    const publish = await centreOf(page, '#pub');
+    const { approvalToken } = await runAction(state, { action: 'click_at', ...publish }, approvals);
+    assert.ok(approvalToken);
+    const pw = await centreOf(page, '#pw');
+    const attempt = await runAction(state, { action: 'click_at', ...pw, approvalToken }, approvals);
+    assert.equal(attempt.needsHuman, true);
+    assert.equal(await clicks(page), 0, 'nothing was clicked');
+  } finally { await close(); }
+});
+
+test('ordinary point clicks still run without any approval', { skip }, async () => {
+  const { state, page, close } = await fixture();
+  try {
+    const approvals = createApprovalStore();
+    const point = await centreOf(page, '#search');
+    const result = await runAction(state, { action: 'click_at', ...point }, approvals);
+    assert.equal(result.needsApproval, undefined);
+    assert.equal(result.needsHuman, undefined);
+    assert.equal(await page.evaluate(() => window.searched), 1);
+    assert.equal(approvals.size, 0, 'no token was needed');
   } finally { await close(); }
 });

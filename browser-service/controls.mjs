@@ -402,6 +402,13 @@ export async function elementAtPoint(page, x, y) {
     const hit = document.elementFromPoint(x, y);
     if (!hit) return null;
     const control = hit.closest('a,button,input,select,textarea,label,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable="true"],[contenteditable=""]') || hit;
+    // A point is a secret field when the hit element, the control, or a label that owns it is or wraps a password or file input.
+    const SECRET_INPUT = 'input[type="password" i],input[type="file" i]';
+    const isSecret = (node) => Boolean(node && node.matches && node.matches(SECRET_INPUT));
+    const owningLabel = (node) => (node && node.closest ? node.closest('label') : null);
+    const secretField = isSecret(hit) || isSecret(control) || Boolean(control.querySelector && control.querySelector(SECRET_INPUT))
+      || isSecret(owningLabel(hit)?.control) || isSecret(owningLabel(control)?.control)
+      || Boolean(owningLabel(hit)?.querySelector(SECRET_INPUT));
     const anchor = hit.closest('a');
     function domPath(el) {
     // Structural path from the document (or shadow root) down to el. Shadow hosts appear as #shadow hops.
@@ -419,6 +426,7 @@ export async function elementAtPoint(page, x, y) {
   }
     return {
       path: domPath(control),
+      secretField,
       tag: control.tagName.toLowerCase(),
       type: (control.getAttribute('type') || '').toLowerCase(),
       role: control.getAttribute('role') || '',
