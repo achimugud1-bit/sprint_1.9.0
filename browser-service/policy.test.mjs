@@ -31,26 +31,36 @@ test('workspace keeps only images and supported documents within the local size 
 });
 
 test('consequential controls ask the user first, while passwords and files stay with the user', async () => {
-  const { gateFor } = await import('./policy.mjs');
+  // Rewritten for the token protocol: the client flag approved:true no longer proves anything.
+  const { gateAction } = await import('./approval-gate.mjs');
+  const { createApprovalStore } = await import('./approval-tokens.mjs');
+  const store = createApprovalStore();
+  const ctx = { store, userId: 'user-a', sessionId: 's1', action: 'click' };
   const publish = { tag: 'button', label: 'Publish', type: '' };
-  const asked = gateFor(publish, '', {});
+  const asked = gateAction({ ...ctx, target: publish });
   assert.equal(asked.needsApproval, true);
   assert.equal(asked.approvalLabel, 'Publish');
-  assert.equal(gateFor(publish, '', { approved: true }), null);
-  assert.equal(gateFor({ tag: 'input', label: 'Name', type: 'text' }, '', {}), null);
-  assert.equal(gateFor({ tag: 'input', label: 'Password', type: 'password' }, '', { approved: true }).needsHuman, true);
-  assert.equal(gateFor({ tag: 'input', label: 'Upload', type: 'file' }, '', { approved: true }).needsHuman, true);
+  assert.equal(gateAction({ ...ctx, target: publish, approved: true }).needsApproval, true, 'a client flag is not approval');
+  assert.equal(gateAction({ ...ctx, target: { tag: 'input', label: 'Name', type: 'text' } }), null);
+  assert.equal(gateAction({ ...ctx, action: 'type', target: { tag: 'input', label: 'Password', type: 'password' }, approved: true }).needsHuman, true);
+  assert.equal(gateAction({ ...ctx, action: 'type', target: { tag: 'input', label: 'Upload', type: 'file' }, approved: true }).needsHuman, true);
 });
 
 test('an approved control must still be the one the person saw', async () => {
-  const { gateFor, sameControl } = await import('./policy.mjs');
-  const publish = { tag: 'button', label: 'Publish', type: '' };
-  assert.equal(gateFor(publish, '', { approved: true, expectLabel: 'Publish' }), null);
-  const moved = gateFor({ tag: 'button', label: 'Delete', type: '' }, '', { approved: true, expectLabel: 'Publish' });
+  // Rewritten for the token protocol: the token binds the control's identity, not a label the client repeats.
+  const { gateAction } = await import('./approval-gate.mjs');
+  const { createApprovalStore, fingerprintTarget } = await import('./approval-tokens.mjs');
+  const store = createApprovalStore();
+  const ctx = { store, userId: 'user-a', sessionId: 's1', action: 'click' };
+  const publish = { tag: 'button', label: 'Publish', type: '', pathHash: 'path-a' };
+  const { approvalToken } = gateAction({ ...ctx, target: publish });
+  assert.equal(gateAction({ ...ctx, target: publish, approvalToken }), null);
+  const { approvalToken: second } = gateAction({ ...ctx, target: publish });
+  const moved = gateAction({ ...ctx, target: { tag: 'button', label: 'Delete', type: '', pathHash: 'path-a' }, approvalToken: second });
   assert.equal(moved.needsApproval, true);
   assert.equal(moved.approvalLabel, 'Delete');
-  assert.equal(gateFor(publish, 'Publish', {}).approvalLabel, 'Publish', 'no doubled label');
-  assert.equal(sameControl('  Publish ', 'publish'), true);
-  assert.equal(sameControl('', 'this control'), true);
-  assert.equal(sameControl('Save', 'this control'), false);
+  const relabelled = gateAction({ ...ctx, target: publish, text: 'Publish' });
+  assert.equal(relabelled.approvalLabel, 'Publish', 'no doubled label');
+  assert.equal(fingerprintTarget('click', publish), fingerprintTarget('click', { ...publish, label: '  publish ' }), 'same control, normalised label');
+  assert.notEqual(fingerprintTarget('click', publish), fingerprintTarget('click', { ...publish, pathHash: 'path-b' }), 'moved control is a different target');
 });

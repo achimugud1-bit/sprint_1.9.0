@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { browserUrl, gateFor, requiresHumanControl, sameControl } from './policy.mjs';
+import { browserUrl } from './policy.mjs';
+import { gateAction } from './approval-gate.mjs';
+import { createApprovalStore, hashValue } from './approval-tokens.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
-  matchControlText, scrollPage, selectControlOption, typeIntoControl,
+  matchControlText, scrollPage, selectControlOption, typeIntoControl, inspectPageDetailed,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
 const sessions = new Map();
+// Pending approval tokens for consequential actions. Process-local, like sessions. Revoked when a session ends.
+export const browserApprovals = createApprovalStore();
 const lastSessionStart = new Map();
 const lastSessionEnd = new Map();
 const profileIds = new Map();
@@ -258,7 +262,8 @@ async function createSession(userId) {
   }
 }
 
-async function endSession(id, state = sessions.get(id)) {
+export async function endSession(id, state = sessions.get(id)) {
+  browserApprovals.revokeSession(id);
   if (!state) return;
   sessions.delete(id);
   lastSessionEnd.set(state.userId, Date.now());
@@ -268,9 +273,15 @@ async function endSession(id, state = sessions.get(id)) {
   }).catch(() => {});
 }
 
-async function runAction(state, input) {
+// The approval gate. Only a server-issued token that matches this exact target, action and value passes.
+// input.approved and input.expectLabel are never read.
+export async function runAction(state, input, approvals = browserApprovals) {
   const page = await browserPage(state);
   const needsHuman = (reason) => ({ needsHuman: true, reason });
+  const hold = (action, target, text = '', options = {}) => gateAction({
+    store: approvals, userId: state.userId, sessionId: state.id, action, target, text,
+    approvalToken: input.approvalToken, ...options,
+  });
   const indexOf = (value, message) => {
     if (!Number.isInteger(value) || value < 0 || value >= MAX_ELEMENTS) throw new Error(message);
     return value;
@@ -299,13 +310,13 @@ async function runAction(state, input) {
       const target = await elementAtPoint(page, point.x, point.y);
       if (target) {
         const decision = pointClickDecision(target);
-        if (decision.human && input.approved === true && input.expectLabel !== undefined && !sameControl(target.label || target.text || '', input.expectLabel)) {
-          return { needsApproval: true, approvalLabel: (target.label || target.text || 'this spot').slice(0, 120), reason: 'The control changed after you approved it. Review it and approve again.' };
+        if (decision.human) {
+          // Point clicks keep their existing rule: a sensitive spot needs approval, passwords and files included.
+          const held = hold('click_at', { ...target, x: point.x, y: point.y, button }, '', { secretsForPerson: false });
+          if (held) return held;
+        } else if (!decision.allowed) {
+          throw new Error(decision.reason);
         }
-        if (decision.human && input.approved !== true) {
-          return { needsApproval: true, approvalLabel: (target.label || target.text || 'this spot').slice(0, 120), reason: 'Thiã wants to use a control that may make a consequential change.' };
-        }
-        if (!decision.allowed && !(decision.human && input.approved === true)) throw new Error(decision.reason);
         if (target.href) browserUrl(target.href);
       }
       await drawCursor(page, point.x, point.y, button);
@@ -325,10 +336,10 @@ async function runAction(state, input) {
     }
     case 'click': {
       const id = indexOf(input.index, 'Choose a visible element from the latest browser inspection.');
-      const current = await inspectPage(page);
-      const target = current.elements[id];
+      const current = await inspectPageDetailed(page);
+      const target = current.targets[id];
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      const gate = gateFor(target, '', input); if (gate) return gate;
+      const held = hold('click', target); if (held) return held;
       if (target.tag === 'a' && target.href) browserUrl(target.href);
       try { await clickControl(page, id); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       await rememberClickFocus(page, id, target.label);
@@ -337,11 +348,11 @@ async function runAction(state, input) {
     case 'click_text': {
       const query = typeof input.text === 'string' ? input.text.trim().replace(/\s+/g, ' ') : '';
       if (!query || query.length > 200) throw new Error('Enter the visible text of the control to click.');
-      const current = await inspectPage(page);
-      const target = matchControlText(current.elements, query);
+      const current = await inspectPageDetailed(page);
+      const target = matchControlText(current.targets, query);
       if (target) {
         if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-        const gate = gateFor(target, query, input); if (gate) return gate;
+        const held = hold('click_text', target, query); if (held) return held;
         if (target.tag === 'a' && target.href) browserUrl(target.href);
         try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
         await rememberClickFocus(page, target.index, target.label);
@@ -351,7 +362,7 @@ async function runAction(state, input) {
       const textTarget = await describeTextMatch(page, query);
       if (!textTarget) throw new Error(`No visible control says "${query}". Inspect the page again.`);
       if (textTarget.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
-      const gate = gateFor(textTarget, query, input); if (gate) return gate;
+      const held = hold('click_text', textTarget, query); if (held) return held;
       if (textTarget.href) browserUrl(textTarget.href);
       try { await clickTextMatch(page, query); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       await rememberClickFocus(page, null, query);
@@ -360,8 +371,8 @@ async function runAction(state, input) {
     case 'type': {
       const id = indexOf(input.index, 'Choose a visible text field from the latest browser inspection.');
       if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
-      const current = await inspectPage(page);
-      const target = current.elements[id];
+      const current = await inspectPageDetailed(page);
+      const target = current.targets[id];
       const blockedTypes = ['password', 'file', 'submit', 'button', 'hidden', 'checkbox', 'radio', 'image', 'reset'];
       const fieldOk = target && !target.disabled && (
         (target.tag === 'input' && !blockedTypes.includes(target.type))
@@ -378,8 +389,8 @@ async function runAction(state, input) {
           if (!indexIsLastClick(clicked, id, target) || !(await focusMatchesLastClick(page))) {
             return needsHuman('Thiã could not tell which text box you clicked. Click the text box first, then ask Thiã to inspect the page again.');
           }
-          const gate = gateFor({ tag: focused.tag, type: focused.type, label: focused.label }, '', input);
-          if (gate) return gate;
+          const held = hold('type', { ...focused, valueHash: hashValue(input.text) });
+          if (held) return held;
           if (typeof input.text !== 'string' || input.text.length > MAX_TEXT_CHARS) throw new Error('Text is too long to enter.');
           // Typing a newline would press Enter, which can submit a form. Keep it on one line.
           if (hasLineBreak(input.text)) throw new Error('Text for this box must be on one line.');
@@ -389,7 +400,7 @@ async function runAction(state, input) {
         return needsHuman('Thiã could not find an editable text box to type into. Click the text box first, then ask Thiã to inspect the page again.');
       }
       if (target.type === 'password' || target.type === 'file') return needsHuman('This field may contain sensitive information. Enter it yourself in the live browser.');
-      const gate = gateFor(target, '', input); if (gate) return gate;
+      const held = hold('type', { ...target, valueHash: hashValue(input.text) }); if (held) return held;
       try { await typeIntoControl(page, id, input.text); } catch (error) { throw new Error(formatPlaywrightError('type', error)); }
       return finish();
     }
@@ -397,10 +408,10 @@ async function runAction(state, input) {
       const id = indexOf(input.index, 'Choose a dropdown from the latest browser inspection.');
       const option = typeof input.option === 'string' ? input.option.trim() : '';
       if (!option || option.length > 200) throw new Error('Choose the option to select.');
-      const current = await inspectPage(page);
-      const target = current.elements[id];
+      const current = await inspectPageDetailed(page);
+      const target = current.targets[id];
       if (!target || target.tag !== 'select' || target.disabled) throw new Error('Choose a dropdown from the latest browser inspection.');
-      const gate = gateFor(target, option, input); if (gate) return gate;
+      const held = hold('select_option', { ...target, option }, option); if (held) return held;
       await selectControlOption(page, id, option);
       return finish();
     }

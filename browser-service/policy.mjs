@@ -35,35 +35,3 @@ export function requiresHumanControl(target) {
   if (target?.type === 'submit') return true;
   return sensitiveWords.test(label);
 }
-
-/**
- * Consequential controls (Publish, Save, Delete, submit, send, purchase) need the user's answer first.
- * The app shows Allow once / Allow always in this chat / Do it myself, then retries with approved: true.
- * Passwords, verification codes, card numbers, and file uploads stay with the user.
- */
-export function gateFor(target, text, input) {
-  const label = [target?.label, text].filter(Boolean).join(' ');
-  if (target?.type === 'password' || target?.type === 'file') {
-    return { needsHuman: true, reason: 'This field may contain sensitive information. Enter it yourself in the live browser.' };
-  }
-  if (!requiresHumanControl(target) && !(text && requiresHumanControl({ label: text }))) return null;
-  const shown = (target?.label || target?.text || text || 'this control').slice(0, 120);
-  if (input?.approved === true) {
-    if (input.expectLabel === undefined || sameControl(target?.label || target?.text || '', input.expectLabel)) return null;
-    return { needsApproval: true, approvalLabel: shown, reason: 'The control changed after you approved it. Review it and approve again.' };
-  }
-  return {
-    needsApproval: true,
-    approvalLabel: shown,
-    reason: 'Thiã wants to use a control that may make a consequential change.',
-  };
-}
-
-/** The control the person approved is still the one about to be used. Unlabeled controls match the generic prompt label. */
-export function sameControl(current, expected) {
-  const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120);
-  const a = norm(current);
-  const b = norm(expected);
-  if (b === 'this control' || b === 'this spot') return a === '';
-  return a === b;
-}

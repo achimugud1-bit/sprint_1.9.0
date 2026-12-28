@@ -348,8 +348,9 @@ test('"Turn on and continue" turns AI control on and carries on with the task', 
   }
 });
 
-test('an approved click sends the label the person approved, so a moved control is not clicked', async () => {
-  globalThis.browserResult = { needsApproval: true, approvalLabel: 'Publish', reason: 'Thiã wants to use a control that may make a consequential change.' };
+test('an approved click retries with the server token, so a control that moved is not clicked', async () => {
+  // Rewritten for the token protocol: the client no longer repeats approved:true or a label.
+  globalThis.browserResult = { needsApproval: true, approvalToken: 'tok-1', approvalLabel: 'Publish', reason: 'Thiã wants to use a control that may make a consequential change.' };
   const asked = [];
   const result = await toolsMod.executeTool('browser_click', { index: 2 }, {
     controlEnabled: true,
@@ -357,9 +358,10 @@ test('an approved click sends the label the person approved, so a moved control 
   });
   assert.deepEqual(asked, ['Publish']);
   const sent = globalThis.browserActions.at(-1);
-  assert.equal(sent.approved, true);
-  assert.equal(sent.expectLabel, 'Publish');
-  assert.equal(result.ok, false);
+  assert.equal(sent.approvalToken, 'tok-1');
+  assert.equal('approved' in sent, false);
+  assert.equal('expectLabel' in sent, false);
+  assert.equal(result.ok, false, 'the server still answers needsApproval for a moved control');
   globalThis.browserResult = { page: { url: 'https://example.test/', title: 'Example', text: '', elements: [], activeDialog: null } };
 });
 

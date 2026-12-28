@@ -48,11 +48,13 @@ export interface BrowserActionResult {
   /** A consequential control needs the user's answer (allow once, allow always, or do it myself). */
   needsApproval?: boolean;
   approvalLabel?: string;
+  /** Single-use, expiring token for this exact control, value, and option. Only the retry may send it back. */
+  approvalToken?: string;
   reason?: string;
   screenshot?: BrowserScreenshot;
 }
 
-export type BrowserAction =
+export type BrowserAction = (
   | { action: 'inspect' }
   | { action: 'screenshot' }
   | { action: 'click_at'; x: number; y: number; button?: 'left' | 'right' | 'double' }
@@ -64,7 +66,11 @@ export type BrowserAction =
   | { action: 'select_option'; index: number; option: string }
   | { action: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom'; amount?: number }
   | { action: 'go_back' }
-  | { action: 'wait'; ms?: number };
+  | { action: 'wait'; ms?: number }
+  ) & {
+    /** Sent only on the approved retry, with the token the server issued for this exact call. */
+    approvalToken?: string;
+  };
 
 /** Actions that change the page or send input, so they require the origin to be trusted. */
 export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'click_at', 'type', 'press_key', 'select_option']);

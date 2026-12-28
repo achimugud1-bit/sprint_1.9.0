@@ -554,14 +554,20 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         if (!action.ok) return fail(action.message);
         let result = await runActiveBrowserAction(action.value);
         if (result.needsApproval) {
+          // The server issues a single-use token for this exact control, value, and option. Only the retry
+          // that carries that token can run the action. "Always allow" skips the question, never the token.
+          const approvalToken = result.approvalToken;
+          if (!approvalToken) return fail('The control still needs approval. Inspect the page again.');
           const choice = ctx.browserAlwaysAllowed ? 'once' : ctx.askBrowserApproval
             ? await ctx.askBrowserApproval(result.approvalLabel ?? 'this control', result.reason ?? '')
             : 'manual';
           if (choice === 'manual') {
             return { label: 'Needs your action in the live browser', ok: false, detail: 'The user chose to do this step themselves in the live view. Do not retry it. Tell them what is left to do.' };
           }
+          result = await runActiveBrowserAction({ ...action.value, approvalToken });
+          if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
+          // Recorded only after the server accepted the approved action.
           if (choice === 'always') ctx.onBrowserAlwaysAllow?.();
-          result = await runActiveBrowserAction({ ...action.value, approved: true, expectLabel: result.approvalLabel ?? '' } as unknown as Parameters<typeof runActiveBrowserAction>[0]);
         }
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };

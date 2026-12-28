@@ -2,10 +2,20 @@
  * Page-side control discovery and interaction primitives for the hosted browser.
  * Pure helpers (matching, key guard, normalizers) are exported for offline tests.
  */
+import { createHash } from 'node:crypto';
 import { browserUrl, requiresHumanControl } from './policy.mjs';
 
 export const MAX_ELEMENTS = 80;
 export const MAX_PAGE_CHARS = 12_000;
+/** Hash of a DOM path. The raw path stays on the server and never reaches the model or the client. */
+export const pathHashOf = (path) => createHash('sha256').update(String(path ?? '')).digest('hex');
+
+function withPathHash(found) {
+  if (!found) return null;
+  const { path, ...rest } = found;
+  return { ...rest, pathHash: pathHashOf(path) };
+}
+
 export const ALLOWED_KEYS = ['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
 
 /**
@@ -45,13 +55,35 @@ function collectControlsInPage(limit) {
     if (tag === 'iframe') return 'frame';
     return 'control';
   };
+  function domPath(el) {
+    // Structural path from the document (or shadow root) down to el. Shadow hosts appear as #shadow hops.
+    const parts = [];
+    let node = el;
+    for (let guard = 0; node && node.nodeType === 1 && guard < 400; guard++) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.localName === node.localName) index++;
+      parts.push(node.localName + '[' + index + ']');
+      if (node.parentElement) node = node.parentElement;
+      else if (node.getRootNode().host) { parts.push('#shadow'); node = node.getRootNode().host; }
+      else node = null;
+    }
+    return parts.reverse().join('/');
+  }
   const coveredAt = (el, rect) => {
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     if (x < 0 || y < 0 || x > vw || y > vh) return false;
-    const top = document.elementFromPoint(x, y);
+    const top = el.getRootNode().elementFromPoint(x, y);
     return Boolean(top && top !== el && !el.contains(top) && !top.contains(el));
   };
+
+  // Open shadow roots are searched too, so controls inside web components are inspected and identified.
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 64; i++) {
+    for (const host of roots[i].querySelectorAll('*')) {
+      if (host.shadowRoot && roots.length < 64) roots.push(host.shadowRoot);
+    }
+  }
 
   const found = new Map();
   const consider = (el, source) => {
@@ -67,10 +99,10 @@ function collectControlsInPage(limit) {
     found.set(el, { el, rect, inView, label, source });
   };
 
-  for (const el of document.querySelectorAll(SELECTOR)) consider(el, 'selector');
+  for (const root of roots) for (const el of root.querySelectorAll(SELECTOR)) consider(el, 'selector');
   // Visual builders often make clickable headings and cards out of plain divs with a pointer cursor.
   let scanned = 0;
-  for (const el of document.querySelectorAll('div,span,p,li,label,section,article,img')) {
+  for (const root of roots) for (const el of root.querySelectorAll('div,span,p,li,label,section,article,img')) {
     if (++scanned > 1500) break;
     if (getComputedStyle(el).cursor !== 'pointer') continue;
     if (el.children.length > 4) continue;
@@ -95,6 +127,7 @@ function collectControlsInPage(limit) {
         disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
         href: tag === 'a' ? el.href : '',
         formId: Boolean(el.closest && el.closest('form')),
+        path: domPath(el),
         inView,
         covered,
         editable: Boolean(el.isContentEditable || el.getAttribute('contenteditable') === 'true' || tag === 'input' || tag === 'textarea'),
@@ -103,7 +136,7 @@ function collectControlsInPage(limit) {
     });
   }
   rows.sort((a, b) => b.score - a.score);
-  for (const old of document.querySelectorAll('[data-sprint-id]')) old.removeAttribute('data-sprint-id');
+  for (const root of roots) for (const old of root.querySelectorAll('[data-sprint-id]')) old.removeAttribute('data-sprint-id');
   const elements = rows.slice(0, limit).map((row, index) => {
     row.el.setAttribute('data-sprint-id', String(index));
     return { index, ...row.desc };
@@ -158,17 +191,29 @@ export function matchControlText(elements, query) {
     ?? null;
 }
 
-export async function inspectPage(page) {
+/**
+ * Inspect the page and return both the public state (for the model and the client, no identity fields)
+ * and `targets`, the same elements with pathHash, for the approval gate. Both come from one pass.
+ */
+export async function inspectPageDetailed(page) {
   const { elements, dialog, moreControls } = await page.evaluate(collectControlsInPage, MAX_ELEMENTS);
   const text = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+  const targets = elements.map(({ path, ...rest }) => ({ ...rest, pathHash: pathHashOf(path) }));
   return {
-    url: page.url(),
-    title: await page.title().catch(() => ''),
-    text: text.slice(0, MAX_PAGE_CHARS),
-    elements,
-    activeDialog: dialog,
-    moreControls,
+    state: {
+      url: page.url(),
+      title: await page.title().catch(() => ''),
+      text: text.slice(0, MAX_PAGE_CHARS),
+      elements: targets.map(({ pathHash, ...rest }) => rest),
+      activeDialog: dialog,
+      moreControls,
+    },
+    targets,
   };
+}
+
+export async function inspectPage(page) {
+  return (await inspectPageDetailed(page)).state;
 }
 
 async function describeCover(locator) {
@@ -208,10 +253,25 @@ export async function clickControl(page, id) {
 export async function describeTextMatch(page, query) {
   const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
   if ((await locator.count()) === 0) return null;
-  return locator.evaluate((el) => {
+  const found = await locator.evaluate((el) => {
     const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
     const anchor = el.closest('a');
+    function domPath(el) {
+    // Structural path from the document (or shadow root) down to el. Shadow hosts appear as #shadow hops.
+    const parts = [];
+    let node = el;
+    for (let guard = 0; node && node.nodeType === 1 && guard < 400; guard++) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.localName === node.localName) index++;
+      parts.push(node.localName + '[' + index + ']');
+      if (node.parentElement) node = node.parentElement;
+      else if (node.getRootNode().host) { parts.push('#shadow'); node = node.getRootNode().host; }
+      else node = null;
+    }
+    return parts.reverse().join('/');
+  }
     return {
+      path: domPath(el),
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || (anchor ? 'link' : (/^H[1-6]$/.test(el.tagName) ? 'heading' : 'control')),
       label: clean(el.getAttribute('aria-label') || el.innerText || el.textContent),
@@ -221,6 +281,7 @@ export async function describeTextMatch(page, query) {
       href: anchor?.href || '',
     };
   });
+  return withPathHash(found);
 }
 
 /** Click the first visible element with this text, using Playwright's own click checks. */
@@ -253,11 +314,26 @@ export async function selectControlOption(page, id, option) {
 }
 
 export async function activeControl(page) {
-  return page.evaluate(() => {
+  const found = await page.evaluate(() => {
     const el = document.activeElement;
     if (!el || el === document.body) return null;
     const tag = el.tagName.toLowerCase();
+    function domPath(el) {
+    // Structural path from the document (or shadow root) down to el. Shadow hosts appear as #shadow hops.
+    const parts = [];
+    let node = el;
+    for (let guard = 0; node && node.nodeType === 1 && guard < 400; guard++) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.localName === node.localName) index++;
+      parts.push(node.localName + '[' + index + ']');
+      if (node.parentElement) node = node.parentElement;
+      else if (node.getRootNode().host) { parts.push('#shadow'); node = node.getRootNode().host; }
+      else node = null;
+    }
+    return parts.reverse().join('/');
+  }
     return {
+      path: domPath(el),
       tag,
       type: (el.getAttribute('type') || '').toLowerCase(),
       label: String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').slice(0, 180),
@@ -266,6 +342,7 @@ export async function activeControl(page) {
       editable: Boolean(el.isContentEditable || tag === 'input' || tag === 'textarea'),
     };
   });
+  return withPathHash(found);
 }
 
 export async function scrollPage(page, direction, amount = 600) {
@@ -320,13 +397,28 @@ export function pointClickDecision(target) {
 
 /** What is under a point: the control it belongs to (or the element itself). Runs in the page. */
 export async function elementAtPoint(page, x, y) {
-  return page.evaluate(({ x, y }) => {
+  const found = await page.evaluate(({ x, y }) => {
     const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
     const hit = document.elementFromPoint(x, y);
     if (!hit) return null;
     const control = hit.closest('a,button,input,select,textarea,label,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable="true"],[contenteditable=""]') || hit;
     const anchor = hit.closest('a');
+    function domPath(el) {
+    // Structural path from the document (or shadow root) down to el. Shadow hosts appear as #shadow hops.
+    const parts = [];
+    let node = el;
+    for (let guard = 0; node && node.nodeType === 1 && guard < 400; guard++) {
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) if (sib.localName === node.localName) index++;
+      parts.push(node.localName + '[' + index + ']');
+      if (node.parentElement) node = node.parentElement;
+      else if (node.getRootNode().host) { parts.push('#shadow'); node = node.getRootNode().host; }
+      else node = null;
+    }
+    return parts.reverse().join('/');
+  }
     return {
+      path: domPath(control),
       tag: control.tagName.toLowerCase(),
       type: (control.getAttribute('type') || '').toLowerCase(),
       role: control.getAttribute('role') || '',
@@ -336,6 +428,7 @@ export async function elementAtPoint(page, x, y) {
       href: anchor?.href || '',
     };
   }, { x, y });
+  return withPathHash(found);
 }
 
 /** A visible cursor drawn inside the page, so you can see where Thiã clicks. It ignores all pointer input. */

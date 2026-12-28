@@ -4,7 +4,7 @@ This is the small Node service used by the web-only AI workspace. It connects a 
 
 ## Deploy
 
-Deploy `browser-service/` as a single long-running Node 22+ service. Install its production dependency and run `npm start` from this directory. Use one service instance: active session handles live in process memory. The hosted browser sessions have an explicit timeout and are stopped when the user ends them or the provider session expires.
+Deploy `browser-service/` as a single long-running Node 22+ service. Install its production dependency and run `npm start` from this directory. Use one service instance: active session handles and pending approval tokens live in process memory, so a second instance cannot see them. A request for a session or token that another instance holds fails closed. The hosted browser sessions have an explicit timeout and are stopped when the user ends them or the provider session expires. Ending a session revokes its pending approvals.
 
 Set these service environment variables:
 
