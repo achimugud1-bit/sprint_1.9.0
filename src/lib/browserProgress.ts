@@ -116,6 +116,12 @@ export class BrowserProgress {
     return new BrowserProgress();
   }
 
+  /** The last page a successful step verified, or null. Read-only, for the context of a later reply. */
+  get checkpoint(): { url: string; title: string; label: string } | null {
+    const verified = this.state.lastVerified;
+    return verified ? { url: verified.url, title: verified.title, label: verified.label } : null;
+  }
+
   get hasLedger(): boolean {
     return this.state.plan.length > 0 || this.state.events.length > 0 || this.state.failStreak > 0 || Boolean(this.state.lastVerified);
   }

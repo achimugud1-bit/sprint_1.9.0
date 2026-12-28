@@ -43,7 +43,7 @@ const mocks = {
     export const enqueue = async () => {};
     export const newId = () => 'new-id';`,
   './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
-  './browserService': `export const runActiveBrowserAction = async (action) => {
+  './browserService': `export const browserContextSnapshot = async () => ({ status: 'ok', url: '', title: '', activeDialog: null, tabs: [], tabCount: 1 }); export const runActiveBrowserAction = async (action) => {
     globalThis.browserActions.push(action);
     if (globalThis.browserThrow) throw new Error(globalThis.browserThrow);
     return globalThis.browserResult;

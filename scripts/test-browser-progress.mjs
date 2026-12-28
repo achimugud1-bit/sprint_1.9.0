@@ -30,6 +30,15 @@ test('a plan is recorded only as short, capped, non-empty steps', () => {
   assert.match(p.render(), /2\. \[pending\] Add project/);
 });
 
+test('the checkpoint is the last verified page and its step, and is empty until a step is verified', () => {
+  const p = new BrowserProgress();
+  assert.equal(p.checkpoint, null, 'no checkpoint before any verified step');
+  p.setPlan(['Open the cart']);
+  p.recordBrowser(true, 'Opened the cart');
+  p.setVerifiedPage('https://shop.test/cart', 'Cart');
+  assert.deepEqual(p.checkpoint, { url: 'https://shop.test/cart', title: 'Cart', label: 'Opened the cart' });
+});
+
 test('a step is verified only after a successful browser step, and it quotes that step', () => {
   const p = new BrowserProgress();
   p.setPlan(['Open the form', 'Save the project']);

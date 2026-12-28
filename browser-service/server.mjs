@@ -157,6 +157,29 @@ async function browserPage(state) {
   return pages.at(-1) ?? state.context.newPage();
 }
 
+const MAX_LISTED_TABS = 10;
+
+/**
+ * Every open tab, read-only. The active tab is the last one, the same tab browserPage() acts on. A tab whose
+ * title cannot be read is still listed, with accessible: false, and no title is invented for it.
+ * Closed tabs are left out. Never creates a page.
+ */
+export async function tabsSnapshot(state) {
+  const open = state.context.pages().filter((page) => !page.isClosed());
+  const active = open.at(-1);
+  const shown = new Set(open.slice(0, MAX_LISTED_TABS));
+  if (active) shown.add(active);
+  const tabs = [];
+  for (const page of open) {
+    if (!shown.has(page)) continue;
+    let title = '';
+    let accessible = true;
+    try { title = String(await page.title()); } catch { accessible = false; }
+    tabs.push({ index: open.indexOf(page), url: page.url(), title: title.slice(0, 200), active: page === active, accessible });
+  }
+  return { tabs, tabCount: open.length };
+}
+
 async function configureDownloads(state, page) {
   const cdp = await state.context.newCDPSession(page);
   try {
@@ -279,7 +302,7 @@ const VIEW_FIELDS = ['tag', 'type', 'role', 'href', 'formId', 'disabled', 'label
 /** Inspects the page, records the controls the model is being shown, and returns the page state. */
 async function viewPage(state, page) {
   const detailed = await inspectPageDetailed(page);
-  if (state) state.view = detailed.targets;
+  if (state) { state.view = detailed.targets; state.viewUrl = detailed.state.url; }
   return detailed.state;
 }
 
@@ -614,8 +637,17 @@ export function createBrowserService() {
       const state = sessions.get(id);
       if (!state || state.userId !== identity.userId) return send(res, 404, { error: 'Browser session not found. Start a new one.' }, corsOrigin);
       if (req.method === 'GET' && !match[2]) {
+        // Read-only context for the app (on reload, or before a reply). It reports the page and every open tab,
+        // but it does not record a new control view: a click still needs an inspection of the page the model sees.
         const liveUrl = await liveViewUrl(id);
-        return send(res, 200, { sessionId: id, liveViewUrl: liveUrl, page: await viewPage(state, await browserPage(state)) }, corsOrigin);
+        const page = await browserPage(state);
+        const snap = await quickSnapshot(page);
+        const tabs = await tabsSnapshot(state);
+        // The controls from the last inspection, shown only while the page is still at that address. Nothing is re-tagged.
+        const sameView = Boolean(state.view) && state.viewUrl === snap.url;
+        const elements = sameView ? state.view.map(({ pathHash, ...rest }) => rest) : [];
+        const pageState = { url: snap.url, title: snap.title, text: '', elements, activeDialog: snap.dialog ?? null };
+        return send(res, 200, { sessionId: id, liveViewUrl: liveUrl, page: pageState, ...tabs }, corsOrigin);
       }
       if (req.method === 'DELETE' && !match[2]) {
         await endSession(id, state);

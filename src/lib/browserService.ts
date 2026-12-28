@@ -118,6 +118,8 @@ export function savedBrowserSessionId(userId: string): string | null {
 }
 
 function saveSession(userId: string, sessionId: string | null) {
+  // A remembered address belongs to one session. Ending the session forgets it.
+  if (!sessionId) lastPageUrl = null;
   try {
     if (sessionId) sessionStorage.setItem(sessionKey(userId), sessionId);
     else sessionStorage.removeItem(sessionKey(userId));
@@ -191,6 +193,7 @@ async function request<T>(path: string, init?: RequestInit, options: { retry?: b
 export async function startBrowserSession(): Promise<BrowserSession> {
   const { userId, result } = await request<BrowserSession>('/api/browser/sessions', { method: 'POST', body: '{}' });
   saveSession(userId, result.sessionId);
+  lastPageUrl = result.page?.url ?? null;
   return result;
 }
 
@@ -201,7 +204,40 @@ export async function activeBrowserSessionId(): Promise<string | null> {
 
 export async function resumeBrowserSession(sessionId: string): Promise<BrowserSession> {
   const { result } = await request<BrowserSession>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`, undefined, { retry: true });
+  // The live page is the source of truth for where the session is, so reload and resume restore it here.
+  if (result.page?.url) lastPageUrl = result.page.url;
   return result;
+}
+
+export interface BrowserTabInfo { index: number; url: string; title: string; active: boolean; accessible: boolean }
+
+/**
+ * What the browser looks like right now, read without changing it: the address, title, a visible dialog's
+ * label, and every open tab. It never records control indexes, so it cannot make a click look approved.
+ * A failure is reported as unavailable, and the remembered address is cleared so it is not used as current.
+ */
+export type BrowserContextSnapshot =
+  | { status: 'ok'; url: string; title: string; activeDialog: string | null; tabs: BrowserTabInfo[]; tabCount: number }
+  | { status: 'unavailable'; reason: 'session_ended' | 'error'; message: string };
+
+export async function browserContextSnapshot(sessionId: string): Promise<BrowserContextSnapshot> {
+  try {
+    const { result } = await request<BrowserSession & { tabs?: BrowserTabInfo[]; tabCount?: number }>(
+      `/api/browser/sessions/${encodeURIComponent(sessionId)}`, undefined, { retry: true },
+    );
+    const url = result.page?.url ?? '';
+    if (!url) throw new Error('The browser did not report a page address.');
+    lastPageUrl = url;
+    return {
+      status: 'ok', url, title: result.page.title ?? '', activeDialog: result.page.activeDialog ?? null,
+      tabs: Array.isArray(result.tabs) ? result.tabs : [], tabCount: typeof result.tabCount === 'number' ? result.tabCount : 1,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The browser could not be read.';
+    lastPageUrl = null;
+    const ended = /session not found|no longer active/i.test(message);
+    return { status: 'unavailable', reason: ended ? 'session_ended' : 'error', message };
+  }
 }
 
 /** The hosted browser session ended (time limit, restart, or stop). */

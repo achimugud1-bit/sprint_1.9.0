@@ -61,7 +61,7 @@ const doubles = {
   '@capacitor/filesystem': 'export const Filesystem = {}; export const Directory = {}; export const Encoding = {};',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
   './supabase': 'export async function getCloudSyncContext() { return globalThis.__cloud.on ? { uid: "u1" } : null; }',
-  './browserService': 'export const activeBrowserSessionId = async () => null; export const lastBrowserPageUrl = () => null; export const runActiveBrowserAction = async () => ({});',
+  './browserService': 'export const browserContextSnapshot = async () => ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1 }); export const activeBrowserSessionId = async () => null; export const lastBrowserPageUrl = () => null; export const runActiveBrowserAction = async () => ({});',
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
   './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
   './groq': `export const GROQ_VISION_MODEL = 'vision';

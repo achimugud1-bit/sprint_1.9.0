@@ -34,7 +34,7 @@ const toolMocks = {
   '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {} };',
   './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
   './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  './browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
+  './browserService': 'export const browserContextSnapshot = async () => ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1 }); export const runActiveBrowserAction = async (action) => { globalThis.browserActions.push(action); if (globalThis.browserNeedsHuman) return { needsHuman: true, reason: globalThis.browserNeedsHuman }; return globalThis.browserResult; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',
@@ -121,7 +121,7 @@ const runnerMocks = {
     export const explainGuideDeleteRefusal = () => null;`,
   './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
-  './browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
+  './browserService': `export const browserContextSnapshot = async () => ({ status: 'ok', url: '', title: '', activeDialog: null, tabs: [], tabCount: 1 }); export const activeBrowserSessionId = async () => globalThis.browserSession;
     export const lastBrowserPageUrl = () => null;
     export const runActiveBrowserAction = async () => ({});`,
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',

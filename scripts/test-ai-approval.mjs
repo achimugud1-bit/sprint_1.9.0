@@ -16,7 +16,7 @@ const mocks = {
     export const enqueue = async (...args) => globalThis.testQueue.push(args);
     export const newId = () => 'new-id';`,
   './fileQueue': `export function saveEvidence() { throw new Error('Unexpected evidence write'); }`,
-  './browserService': `export const runActiveBrowserAction = async (action) => {
+  './browserService': `export const browserContextSnapshot = async () => ({ status: 'ok', url: '', title: '', activeDialog: null, tabs: [], tabCount: 1 }); export const runActiveBrowserAction = async (action) => {
     globalThis.browserActions.push(action); return globalThis.browserResult;
   };`,
   './supabase': `export async function getCloudSyncContext() {

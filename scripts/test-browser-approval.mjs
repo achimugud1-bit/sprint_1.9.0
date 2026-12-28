@@ -35,7 +35,7 @@ const toolMocks = {
   '../store/useStore': 'export const useStore = { getState: () => ({ selectedDay: 1, settings: { scenario: "A", clearance: false }, completion: {}, evidence: [], rituals: [], touches: [], money: [], guides: {} }), setState: () => {}, subscribe: () => () => {} };',
   './db': 'export const db = {}; export const enqueue = async () => {}; export const newId = () => "id";',
   './fileQueue': 'export function saveEvidence() { throw new Error("unexpected"); }',
-  './browserService': 'export const runActiveBrowserAction = async (action) => { globalThis.browserEvents.push({ call: action }); const next = globalThis.browserQueue.shift(); if (!next) throw new Error("unscripted browser call"); return next; };',
+  './browserService': 'export const browserContextSnapshot = async () => ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1 }); export const runActiveBrowserAction = async (action) => { globalThis.browserEvents.push({ call: action }); const next = globalThis.browserQueue.shift(); if (!next) throw new Error("unscripted browser call"); return next; };',
 };
 const toolPlugin = {
   name: 'tool-mocks',

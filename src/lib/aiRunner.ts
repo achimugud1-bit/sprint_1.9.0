@@ -23,8 +23,9 @@ import {
   type AiMsg, type AiToolChip, type RetrySource,
 } from './aiChat';
 import { pushChat } from './aiSync';
-import { activeBrowserSessionId, lastBrowserPageUrl } from './browserService';
-import { isBrowserSiteTrusted } from './browserPreferences';
+import { activeBrowserSessionId, browserContextSnapshot, lastBrowserPageUrl, type BrowserContextSnapshot } from './browserService';
+import { browserContextBlock } from './browserContext';
+import { browserOrigin, isBrowserSiteTrusted } from './browserPreferences';
 
 const SCREENSHOT_NOTE = 'Screenshot of the hosted browser page.';
 
@@ -297,7 +298,11 @@ async function execute(
   };
 
   // The browser is shared: only one chat may hold it. Other chats still answer without browser tools.
-  const sessionOpen = Boolean(await activeBrowserSessionId().catch(() => null));
+  // One read-only snapshot per reply. It tells the reply where the browser is now, so a reload or a new reply does not
+  // start from "no link" when the live session still has a page. It does not tag controls or change any index.
+  const savedSessionId = await activeBrowserSessionId().catch(() => null);
+  const browserSnapshot: BrowserContextSnapshot | null = savedSessionId ? await browserContextSnapshot(savedSessionId) : null;
+  const sessionOpen = browserSnapshot?.status === 'ok';
   const browserFree = !browserOwner || browserOwner === chatId;
   const browserEnabled = sessionOpen && !Capacitor.isNativePlatform() && browserFree;
   if (browserEnabled) {
@@ -305,6 +310,9 @@ async function execute(
     patch(chatId, { browser: true });
   }
   const browserBusyElsewhere = sessionOpen && !browserFree;
+  const snapshotUrl = browserSnapshot?.status === 'ok' ? browserSnapshot.url : '';
+  const snapshotOrigin = snapshotUrl ? browserOrigin(snapshotUrl) : null;
+  const contextTrusted = Boolean(snapshotOrigin && isBrowserSiteTrusted(snapshotUrl));
   let maxRounds = 6;
 
   try {
@@ -377,7 +385,8 @@ async function execute(
       webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
       browserAvailable: browserEnabled,
       browserActionsAvailable: browserActions,
-    }) + (browserBusyElsewhere ? `\n${BROWSER_BUSY_TEXT}` : '');
+    }) + (browserBusyElsewhere ? `\n${BROWSER_BUSY_TEXT}` : '')
+      + `\n\n${browserContextBlock({ snapshot: browserSnapshot, origin: snapshotOrigin, trusted: contextTrusted, checkpoint: progress.checkpoint })}`;
     const systemPrompt = retry?.keepChips?.some((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX))
       ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.filter((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX)).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
       : basePrompt;
