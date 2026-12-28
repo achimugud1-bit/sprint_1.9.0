@@ -183,3 +183,11 @@ test('retrySource allows safe read-only recovery after an errored chip reply whi
   const completedWithChips = msg('a3', { role: 'assistant', text: 'Done', chips: [{ label: 'Logged touch', ok: true }] });
   assert.equal(retrySource([user, completedWithChips]), null);
 });
+
+test('strict classifier parsing accepts exactly one known mode and rejects anything else', () => {
+  assert.equal(parseMode('{"mode":"action"}', true), 'action');
+  assert.equal(parseMode('{"mode":"unclear"}', true), 'unclear');
+  for (const raw of ['{"mode":"action","reason":"x"}', '{"mode":"Action"}', '```json\n{"mode":"action"}\n```', 'Action', '{"mode":"delete"}']) {
+    assert.equal(parseMode(raw, true), null, raw);
+  }
+});

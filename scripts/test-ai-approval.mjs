@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mocks = {
@@ -33,6 +34,7 @@ const { outputFiles } = await build({
 const {
   addPlan, loadPlans, takePlan, prepareApproval, requiresApproval, executeTool, saveAiPrefs,
   DEFAULT_AI_PREFS, buildSystemPrompt, CLASSIFIER_PROMPT, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
+  taskDayFromId, APP_TOOLS, WRITE_BLOCK_NOTE,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
 
 const outreach = { id: 't1', target: 'Private contact', channel: 'Email', date: '2026-12-01', notes: '', amount: null, updatedAt: 11 };
@@ -254,4 +256,116 @@ test('the prompt only offers browser use for an active session and keeps sensiti
   assert.match(buildSystemPrompt({ browserAvailable: true, browserActionsAvailable: false }), /enable AI control/);
   assert.match(CLASSIFIER_PROMPT, /operate the active hosted browser/);
   assert.match(CLASSIFIER_PROMPT, /yes, build it for me/);
+});
+
+// ── save_guide day resolution and approval requirements ───────────────
+test('task guides save to the day their id names, never to the selected day', async () => {
+  globalThis.testApp.selectedDay = 1;
+  const result = await executeTool('save_guide', { taskId: 'd05-t1', raw: 'Task five guide' }, { controlEnabled: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.detail, 'Day 5');
+  assert.deepEqual(testWrites, [['task guide', 5, 'd05-t1', 'Task five guide']]);
+});
+
+test('a task guide whose dayN disagrees with the task id is refused and nothing is written', async () => {
+  globalThis.testApp.selectedDay = 1;
+  const result = await executeTool('save_guide', { taskId: 'd05-t1', dayN: 1, raw: 'x' }, { controlEnabled: true });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /Task d05-t1 is on Day 5, not Day 1/);
+  assert.deepEqual(testWrites, []);
+});
+
+test('a task guide with a matching dayN still saves to that day', async () => {
+  const result = await executeTool('save_guide', { taskId: 'd05-t1', dayN: 5, raw: 'x' }, { controlEnabled: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(testWrites, [['task guide', 5, 'd05-t1', 'x']]);
+});
+
+test('a task id without a day prefix is refused rather than written to the selected day', async () => {
+  globalThis.testApp.selectedDay = 1;
+  for (const taskId of ['task-two', 'd1-t2', 'd01-t2-e1', 'd01-t']) {
+    const result = await executeTool('save_guide', { taskId, raw: 'x' }, { controlEnabled: true });
+    assert.equal(result.ok, false, taskId);
+  }
+  assert.deepEqual(testWrites, []);
+});
+
+test('taskDayFromId reads only real task ids', () => {
+  assert.equal(taskDayFromId('d01-t2'), 1);
+  assert.equal(taskDayFromId('d84-t10'), 84);
+  for (const id of ['d1-t2', 'd01-t', 'd01-t2-e1', 'task-two', '', 'd01-t2 ']) assert.equal(taskDayFromId(id), null, id);
+});
+
+test('a task guide needs no approval; a whole-day guide needs one and writes nothing without it', async () => {
+  assert.equal(requiresApproval('save_guide', { taskId: 'd05-t1', raw: 'x' }), false);
+  assert.equal(requiresApproval('save_guide', { raw: 'x' }), true);
+  const result = await executeTool('save_guide', { raw: 'x' }, { controlEnabled: true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(testWrites, []);
+});
+
+test('a task guide is refused while AI control is off', async () => {
+  const result = await executeTool('save_guide', { taskId: 'd05-t1', raw: 'x' }, { controlEnabled: false });
+  assert.equal(result.ok, false);
+  assert.match(`${result.label} ${result.detail}`, /control is off/i);
+  assert.deepEqual(testWrites, []);
+});
+
+// ── prompt explanations for blocked writes ─────────────────────────────
+test('a blocked write tells the reply why, and only when writes are off', () => {
+  const off = buildSystemPrompt({ mode: 'action', writeToolsAvailable: false, writeBlock: 'control_off' });
+  assert.match(off, /This reply is read-only/);
+  assert.match(off, /AI control is off in Settings/);
+  assert.match(off, /Never say a change was made/);
+  const expected = {
+    control_off: /AI control is off in Settings/,
+    retry: /This is a retry/,
+    classifier_failed: /could not be checked just now/,
+    classifier_malformed: /could not be confirmed/,
+    no_text: /had no text/,
+  };
+  for (const [reason, pattern] of Object.entries(expected)) {
+    const prompt = buildSystemPrompt({ mode: 'answer', writeToolsAvailable: false, writeBlock: reason });
+    assert.match(prompt, pattern, reason);
+    assert.ok(prompt.includes(WRITE_BLOCK_NOTE[reason]), reason);
+  }
+  assert.doesNotMatch(buildSystemPrompt({ mode: 'answer', writeToolsAvailable: false }), /AI control is off in Settings|This is a retry|could not be/);
+  assert.doesNotMatch(buildSystemPrompt({ mode: 'action', writeToolsAvailable: true, writeBlock: 'control_off' }), /AI control is off in Settings/);
+});
+
+// ── Settings copy must name every write tool the assistant has ─────────
+const CAPABILITY_COPY = {
+  mark_task_done: /reopen/,
+  log_touch: /log outreach/,
+  log_money: /Money jobs/,
+  update_touch: /edit or delete/,
+  update_money: /edit or delete/,
+  delete_entry: /edit or delete/,
+  file_evidence: /Evidence/,
+  save_guide: /save Guides/,
+  save_ritual: /rituals/,
+  open_day: /open another day/,
+  change_settings: /scenario/,
+  set_clearance: /clearance/,
+};
+function settingsAiControlCopy() {
+  const source = readFileSync(new URL('../src/screens/Settings.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('When ON, the assistant can change this app for you');
+  const end = source.indexOf('answer-only.', start);
+  assert.ok(start > 0 && end > start, 'AI control copy not found in Settings');
+  return source.slice(start, end).replace(/\s+/g, ' ');
+}
+
+test('Settings describes every write tool the assistant has, and says which changes need review', () => {
+  const copy = settingsAiControlCopy();
+  for (const pattern of [/reopen/, /log outreach/, /Money jobs/, /edit or delete/, /Evidence/, /save Guides/, /whole day/, /rituals/, /open another day/, /scenario/, /clearance/, /review card/]) {
+    assert.match(copy, pattern);
+  }
+});
+
+test('every APP_TOOLS entry has a Settings description, and no description is left for a removed tool', () => {
+  const copy = settingsAiControlCopy();
+  const names = APP_TOOLS.map((tool) => tool.function.name).sort();
+  assert.deepEqual(names, Object.keys(CAPABILITY_COPY).sort(), 'add or remove the matching Settings copy when a write tool changes');
+  for (const name of names) assert.match(copy, CAPABILITY_COPY[name], name);
 });

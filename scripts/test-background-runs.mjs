@@ -113,9 +113,9 @@ const runnerMocks = {
   './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
     export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
-    export const APP_TOOLS = [];
-    export const requiresApproval = () => false;
-    export const prepareApproval = () => null;
+    export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }];
+    export const requiresApproval = (name, args) => name === 'save_guide' && !args?.taskId;
+    export const prepareApproval = (name, args, chatId) => { globalThis.prepareCalls.push(name); return { id: 'plan-1', chatId, summary: 'Save guide', steps: [], createdAt: 1, operation: { name, args } }; };
     export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
   './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
@@ -125,13 +125,12 @@ const runnerMocks = {
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
   './plans': 'export const addPlan = () => true; export const takePlan = () => null;',
   './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
-  './artifacts': 'export function parseMode(raw) { try { return JSON.parse(raw).mode ?? null; } catch { return null; } }',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
 };
 const runnerPlugin = {
   name: 'runner-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync|artifacts)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
   },
 };
@@ -157,8 +156,10 @@ function installDoubles() {
   globalThis.mockGroq = {
     chat: async () => '{"mode":"answer"}',
     stream: async () => ({ text: 'Reply', toolCalls: [], webSearchSkipped: false }),
-    tool: async () => ({ label: 'ok', ok: true, detail: '' }),
+    tool: async (name, args, ctx) => { globalThis.toolCalls.push({ name, args, ctx }); return { label: 'ok', ok: true, detail: '' }; },
   };
+  globalThis.toolCalls = [];
+  globalThis.prepareCalls = [];
 }
 
 beforeEach(installDoubles);
@@ -446,4 +447,212 @@ test('each browser tool runs its own action: clicks do not fall into screenshots
   assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1.5, y: 2 }, ctx)).ok, false);
   assert.equal((await toolsMod.executeTool('browser_click_at', { x: 1, y: 2, button: 'middle' }, ctx)).ok, false);
   assert.equal(globalThis.browserActions.length, before + 2);
+});
+
+// ── write-tool gating: classifier, kill switch, retries, and explanations ─
+const WRITE_TOOLS = ['update_touch', 'save_guide'];
+const offeredNames = (opts) => (opts?.tools ?? []).map((t) => t.function?.name ?? t.type);
+const offersWrites = (opts) => WRITE_TOOLS.some((name) => offeredNames(opts).includes(name));
+const setControl = (on) => localStorage.setItem('sc.ai.prefs', JSON.stringify({ controlEnabled: on }));
+const say = (text) => ({ text, toolCalls: [], webSearchSkipped: false });
+const call = (name, args = {}, id = 't1') => ({ text: '', toolCalls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }], webSearchSkipped: false });
+const toolResults = (messages) => messages.filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content).result);
+
+/** Each model round returns the next entry; a function runs first and may change the world. */
+function streamRounds(...rounds) {
+  const seen = [];
+  mockGroq.stream = async (messages, options) => {
+    seen.push({ messages: [...messages], options });
+    const round = rounds[Math.min(seen.length - 1, rounds.length - 1)];
+    return typeof round === 'function' ? round() : round;
+  };
+  return seen;
+}
+/** The classifier either returns this raw text or throws this error. Counts its calls. */
+function classifierReply(reply) {
+  const counter = { calls: 0 };
+  mockGroq.chat = async () => {
+    counter.calls += 1;
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  return counter;
+}
+const runOnce = (user, chatId = 'c1') => runner.startAiRun({ chatId, chatTitle: 'Chat', history: [user] });
+const lastPrompt = () => promptCalls.at(-1);
+
+test('an explicit change request is offered write tools when AI control is on', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(say('Done.'));
+  assert.equal((await runOnce(user)).status, 'done');
+  assert.ok(offeredNames(seen[0].options).includes('update_touch'));
+  assert.ok(offeredNames(seen[0].options).includes('save_guide'));
+  assert.equal(lastPrompt().writeToolsAvailable, true);
+  assert.equal(lastPrompt().writeBlock, null);
+});
+
+test('a question is never offered write tools, and nothing is explained as blocked', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('You earned $90.'));
+  await runOnce(user);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, null);
+});
+
+test('an unclear request is not an action, and is not reported as a failure', async () => {
+  const user = userMsg('u1', 'Change that one');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"unclear"}');
+  const seen = streamRounds(say('Which entry do you mean?'));
+  await runOnce(user);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, null);
+});
+
+test('a classifier error keeps the reply read-only, says so, and makes one classifier call only', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  const classifier = classifierReply(new Error('Groq timed out'));
+  const seen = streamRounds(say('I could not check that.'));
+  assert.equal((await runOnce(user)).status, 'done');
+  assert.equal(classifier.calls, 1);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, 'classifier_failed');
+});
+
+test('malformed classifier replies are never treated as an action', async () => {
+  for (const raw of ['{"mode":"action","reason":"x"}', '{"mode":"Action"}', '```json\n{"mode":"action"}\n```', 'Action', '{"mode":"delete"}']) {
+    const user = userMsg('u1', 'Delete this job');
+    seedChats([['c1', 'Chat', [user]]]);
+    classifierReply(raw);
+    const seen = streamRounds(say('ok'));
+    await runOnce(user);
+    assert.equal(offersWrites(seen[0].options), false, raw);
+    assert.equal(lastPrompt().writeBlock, 'classifier_malformed', raw);
+  }
+});
+
+test('an image-only request is not classified and is explained as having no text', async () => {
+  const user = userMsg('u1', '');
+  seedChats([['c1', 'Chat', [user]]]);
+  const classifier = classifierReply('{"mode":"action"}');
+  const seen = streamRounds(say('Please send the change as text.'));
+  await runOnce(user);
+  assert.equal(classifier.calls, 0);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, 'no_text');
+});
+
+test('AI control off in Settings: no write tools, and the reply is told why', async () => {
+  setControl(false);
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(say('AI control is off.'));
+  await runOnce(user);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeToolsAvailable, false);
+  assert.equal(lastPrompt().writeBlock, 'control_off');
+});
+
+test('AI control off is explained before a classifier error', async () => {
+  setControl(false);
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply(new Error('boom'));
+  streamRounds(say('ok'));
+  await runOnce(user);
+  assert.equal(lastPrompt().writeBlock, 'control_off');
+});
+
+test('a read-only retry never gets write tools, even for a clear action', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(say('ok'));
+  const outcome = await runner.startAiRun({ chatId: 'c1', chatTitle: 'Chat', history: [user], retry: { history: [user], readOnly: true } });
+  assert.equal(outcome.status, 'done');
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, 'retry');
+});
+
+test('an ordinary retry also keeps write tools off, and says it is a retry', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(say('ok'));
+  await runner.startAiRun({ chatId: 'c1', chatTitle: 'Chat', history: [user], retry: { history: [user] } });
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, 'retry');
+});
+
+test('turning AI control off during a request refuses the write at the live check, with the tool list fixed per request', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(() => { setControl(false); return call('update_touch', { id: 't1', reply: true }); }, say('Stopped.'));
+  assert.equal((await runOnce(user)).status, 'done');
+  assert.equal(offersWrites(seen[0].options), true, 'the first round was offered writes before the switch changed');
+  assert.equal(toolCalls.length, 1);
+  assert.equal(toolCalls[0].ctx.controlEnabled, false, 'the live check still sees the switch as off');
+});
+
+test('turning AI control on during a request does not add write tools to that request', async () => {
+  setControl(false);
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]], ['c2', 'Next', [userMsg('u2', 'Mark the outreach to Ada as replied')]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(() => { setControl(true); return say('Turn it on and ask again.'); });
+  await runOnce(user, 'c1');
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.equal(lastPrompt().writeBlock, 'control_off');
+  const second = streamRounds(say('ok'));
+  await runner.startAiRun({ chatId: 'c2', chatTitle: 'Next', history: [userMsg('u2', 'Mark the outreach to Ada as replied')] });
+  assert.equal(offersWrites(second[0].options), true, 'the next request uses the new setting');
+});
+
+test('a change needing approval is not prepared if AI control went off during the request', async () => {
+  const user = userMsg('u1', 'Save a new guide for day 4');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  streamRounds(() => { setControl(false); return call('save_guide', { raw: 'New guide' }); }, say('unused'));
+  await runOnce(user);
+  assert.deepEqual(prepareCalls, []);
+  assert.match(savedMessages('c1').at(-1).text, /AI control is off in Settings, so I did not prepare that change/);
+});
+
+test('with AI control on, a change needing approval is prepared for review and never executed directly', async () => {
+  const user = userMsg('u1', 'Save a new guide for day 4');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  streamRounds(call('save_guide', { raw: 'New guide' }), say('unused'));
+  await runOnce(user);
+  assert.deepEqual(prepareCalls, ['save_guide']);
+  assert.deepEqual(toolCalls, []);
+  assert.match(savedMessages('c1').at(-1).text, /Review this change before approving it/);
+});
+
+test('a refused write tells the model why: AI control is off', async () => {
+  setControl(false);
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(call('update_touch', { id: 't1', reply: true }), say('ok'));
+  await runOnce(user);
+  assert.deepEqual(toolResults(seen[1].messages), ['AI control is off in Settings. Nothing was changed.']);
+  assert.deepEqual(toolCalls, []);
+});
+
+test('a refused write tells the model why: the request type could not be checked', async () => {
+  const user = userMsg('u1', 'Mark the outreach to Ada as replied');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply(new Error('boom'));
+  const seen = streamRounds(call('update_touch', { id: 't1', reply: true }), say('ok'));
+  await runOnce(user);
+  assert.deepEqual(toolResults(seen[1].messages), ['App changes are not available for this reply. Nothing was changed.']);
+  assert.deepEqual(toolCalls, []);
 });
