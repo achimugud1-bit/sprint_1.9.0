@@ -14,7 +14,7 @@ import {
 import { parseMode, type ChatMode } from './artifacts';
 import { addPlan, takePlan } from './plans';
 import { speak } from './speech';
-import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from './aiTools';
+import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, explainGuideDeleteRefusal, prepareApproval, requiresApproval } from './aiTools';
 import { loadAiPrefs, saveAiPrefs } from './aiPrefs';
 import {
   buildChatContext, classifierInput, emitAiChatsChanged, formatErrorReply, isBrowserFollowUpIntent, loadAiStore, msgId,
@@ -423,9 +423,16 @@ async function execute(
           // Live check: the kill switch may have been turned off since this turn started.
           const controlNow = loadAiPrefs().controlEnabled;
           const plan = controlNow ? prepareApproval(name, args, chatId) : null;
+          // A guide deletion refused before approval is a definite answer, not a failed attempt.
+          // It is saved as a plain reply with a receipt, so Retry is not offered for it.
+          const refusal = controlNow && name === 'delete_guide' && !plan ? explainGuideDeleteRefusal(args, history) : null;
           if (plan && addPlan(plan)) {
             proposed = plan.id;
             finalText = 'Review this change before approving it.';
+          } else if (refusal) {
+            chips.push({ label: 'Guide not deleted', ok: false, detail: refusal.detail });
+            finalText = refusal.text;
+            completed = true;
           } else {
             failed = true;
             finalText = controlNow

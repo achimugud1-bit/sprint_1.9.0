@@ -305,6 +305,68 @@ export function taskDayFromId(taskId: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** Why a guide deletion cannot be proposed. Only 'ok' lets a deletion reach approval. */
+export type GuideDeleteRefusal = 'invalid' | 'signed_in' | 'bad_task' | 'wrong_day' | 'no_guide' | 'no_section' | 'starter_day' | 'ok';
+
+/** The same checks, in the same order, that decide whether a guide deletion can be proposed. */
+export function deleteGuideRefusal(args: Record<string, unknown>, st: AppState = useStore.getState()): GuideDeleteRefusal {
+  if (st.authEmail) return 'signed_in';
+  const checked = validateArgs('delete_guide', args);
+  if (!checked) return 'invalid';
+  const dayN = Number(checked.dayN);
+  if (typeof checked.taskId === 'string') {
+    const taskDay = taskDayFromId(checked.taskId);
+    if (taskDay === null) return 'bad_task';
+    if (taskDay !== dayN) return 'wrong_day';
+  }
+  const old = st.guides[dayN];
+  if (!old) return 'no_guide';
+  if (typeof checked.taskId === 'string') {
+    return old.sections.some((s) => s.taskId === checked.taskId) ? 'ok' : 'no_section';
+  }
+  return dayN === STARTER_DAY ? 'starter_day' : 'ok';
+}
+
+/** True when this chat already shows a successful deletion of the same guide or task. */
+function deletedBefore(messages: readonly { chips?: readonly { label: string; ok: boolean }[] }[], dayN: number, taskId: string | undefined): boolean {
+  const labels = [`Guide deleted · Day ${dayN}`, ...(taskId ? [`Guide deleted · ${taskId}`] : [])];
+  return messages.some((m) => m.chips?.some((c) => c.ok && labels.includes(c.label)) ?? false);
+}
+
+/** A plain-language reply for a refused guide deletion, or null when the deletion can be proposed. Nothing is changed in any case. */
+export function explainGuideDeleteRefusal(
+  args: Record<string, unknown>,
+  messages: readonly { chips?: readonly { label: string; ok: boolean }[] }[],
+): { text: string; detail: string } | null {
+  const reason = deleteGuideRefusal(args);
+  if (reason === 'ok') return null;
+  const checked = validateArgs('delete_guide', args);
+  const dayN = checked ? Number(checked.dayN) : 0;
+  const taskId = checked && typeof checked.taskId === 'string' ? checked.taskId : undefined;
+  const already = (reason === 'no_guide' || reason === 'no_section') && checked !== null && deletedBefore(messages, dayN, taskId);
+  const nothing = 'Nothing was deleted.';
+  switch (reason) {
+    case 'signed_in':
+      return { text: `Deleting a guide isn’t available while this account is signed in and syncing to the cloud. ${nothing}`, detail: 'Not available while signed in' };
+    case 'invalid':
+      return { text: `A guide deletion needs a Day from 1 to 84, and optionally a task ID such as d08-t5 to remove one task. ${nothing}`, detail: 'Request not understood' };
+    case 'bad_task':
+      return { text: `“${String(args.taskId)}” is not a valid task ID. Task IDs look like d08-t5. ${nothing}`, detail: 'Invalid task ID' };
+    case 'wrong_day':
+      return { text: `Task ${taskId} belongs to Day ${taskDayFromId(taskId ?? '')}, not Day ${dayN}. ${nothing} Check the Day number and ask again.`, detail: 'Task is on another day' };
+    case 'no_guide':
+      return already
+        ? { text: `Day ${dayN}’s guide was already deleted, so there is nothing to remove. Nothing was changed.`, detail: 'Already deleted' }
+        : { text: `Day ${dayN} has no saved guide, so there is nothing to delete. Nothing was changed.`, detail: 'Guide not found' };
+    case 'no_section':
+      return already
+        ? { text: `The section for ${taskId} in Day ${dayN}’s guide was already deleted. Nothing was changed.`, detail: 'Already deleted' }
+        : { text: `Day ${dayN}’s guide has no saved section for ${taskId}. Nothing was changed.`, detail: 'Section not found' };
+    case 'starter_day':
+      return { text: `Day 1’s whole guide can’t be deleted, because the app restores it. Ask to delete one Day 1 task instead. Nothing was changed.`, detail: 'Day 1 guide is kept' };
+  }
+}
+
 /** Classify conservatively, even if the target is missing or the call is malformed. */
 export function requiresApproval(name: string, args: Record<string, unknown>): boolean {
   if (name === 'delete_guide') return true;
@@ -386,7 +448,7 @@ function targetFor(name: ApprovalTool, args: ScalarArgs, st: AppState) {
 export function prepareApproval(name: string, args: Record<string, unknown>, chatId: string): PendingPlan | null {
   if (typeof chatId !== 'string' || !chatId.trim() || !loadAiPrefs().controlEnabled ||
       !isApprovalTool(name) || !requiresApproval(name, args)) return null;
-  if (name === 'delete_guide' && useStore.getState().authEmail) return null;
+  if (name === 'delete_guide' && deleteGuideRefusal(args) !== 'ok') return null;
   const checked = validateArgs(name, args);
   if (!checked) return null;
   const st = useStore.getState();

@@ -116,7 +116,8 @@ const runnerMocks = {
     export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }, { type: 'function', function: { name: 'delete_guide' } }];
     export const requiresApproval = (name, args) => name === 'delete_guide' || (name === 'save_guide' && !args?.taskId);
     export const prepareApproval = (name, args, chatId) => { globalThis.prepareCalls.push(name); return { id: 'plan-1', chatId, summary: 'Save guide', steps: [], createdAt: 1, operation: { name, args } }; };
-    export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
+    export const executeTool = (...args) => globalThis.mockGroq.tool(...args);
+    export const explainGuideDeleteRefusal = () => null;`,
   './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
     export const buildSystemPrompt = (opts) => { globalThis.promptCalls.push(opts); return 'system'; };`,
   './browserService': `export const activeBrowserSessionId = async () => globalThis.browserSession;
