@@ -48,6 +48,19 @@ export interface BrowserActionResult {
   /** A consequential control needs the user's answer (allow once, allow always, or do it myself). */
   needsApproval?: boolean;
   approvalLabel?: string;
+  /** What the last page-changing action did to the page. Set once the page settled or the wait ran out. */
+  change?: {
+    changed: boolean;
+    urlChanged: boolean;
+    from?: string;
+    to?: string;
+    dialogOpened: string | null;
+    dialogClosed: boolean;
+    textChanged: boolean;
+    settled: boolean;
+  };
+  /** HTTP status of the last navigation. An error status means the page did not load. */
+  httpStatus?: number | null;
   /** Result of dismiss_dialog. Closed only when the page shows the dialog gone. */
   dismissal?: {
     status: 'closed' | 'still-open' | 'refused' | 'none';

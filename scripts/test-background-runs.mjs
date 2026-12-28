@@ -113,6 +113,7 @@ const runnerMocks = {
   './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
     export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
+    export const BROWSER_PLAN_TOOLS = [];
     export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }, { type: 'function', function: { name: 'delete_guide' } }];
     export const requiresApproval = (name, args) => name === 'delete_guide' || (name === 'save_guide' && !args?.taskId);
     export const prepareApproval = (name, args, chatId) => { globalThis.prepareCalls.push(name); return { id: 'plan-1', chatId, summary: 'Save guide', steps: [], createdAt: 1, operation: { name, args } }; };

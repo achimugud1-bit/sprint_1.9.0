@@ -28,7 +28,7 @@ const { outputFiles } = await build({
   absWorkingDir: root,
   stdin: { contents: `export * from './src/lib/aiTools';
     export * from './src/lib/plans'; export * from './src/lib/aiPrefs';
-    export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
+    export * from './src/lib/aiPrompt'; export * from './src/lib/browserProgress';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false,
   plugins: [{ name: 'mock-app', setup(builder) {
     builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService|supabase))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
@@ -38,7 +38,7 @@ const { outputFiles } = await build({
 const {
   addPlan, loadPlans, takePlan, prepareApproval, requiresApproval, executeTool, saveAiPrefs,
   DEFAULT_AI_PREFS, buildSystemPrompt, CLASSIFIER_PROMPT, BROWSER_READ_TOOLS, BROWSER_ACTION_TOOLS,
-  taskDayFromId, APP_TOOLS, WRITE_BLOCK_NOTE,
+  taskDayFromId, APP_TOOLS, WRITE_BLOCK_NOTE, BROWSER_PLAN_TOOLS, BrowserProgress,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`);
 
 const outreach = { id: 't1', target: 'Private contact', channel: 'Email', date: '2026-12-01', notes: '', amount: null, updatedAt: 11 };
@@ -236,6 +236,38 @@ test('browser inspection is read-only while browser actions require enabled app 
   assert.equal(guarded.ok, false);
   assert.match(guarded.detail, /live view/);
   assert.deepEqual(browserActions.at(-1), { action: 'click', index: 4 });
+});
+
+test('browser plan tools record the plan and only verify steps from a successful browser step', async () => {
+  const progress = new BrowserProgress();
+  const ctx = { controlEnabled: false, progress };
+  assert.deepEqual(BROWSER_PLAN_TOOLS.map((t) => t.function.name), ['browser_set_plan', 'browser_complete_step']);
+  assert.equal((await executeTool('browser_set_plan', { steps: ['Open the form', 'Save'] }, ctx)).ok, true, 'planning needs no app control');
+  assert.equal((await executeTool('browser_complete_step', { step: 1 }, ctx)).ok, false, 'no browser step has succeeded yet');
+
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: true });
+  const quiet = { url: 'https://example.test', title: 'Cards', text: 'Cards', elements: [], activeDialog: null };
+  browserResult = { page: quiet, change: { changed: true, urlChanged: false, dialogOpened: null, dialogClosed: false, textChanged: true, settled: true } };
+  const clicked = await executeTool('browser_click', { index: 0 }, { controlEnabled: true, progress });
+  assert.equal(clicked.ok, true);
+  assert.equal((await executeTool('browser_complete_step', { step: 1 }, { controlEnabled: true, progress })).ok, true);
+  assert.match(progress.render(), /1\. \[verified: /);
+});
+
+test('a browser result is observed: a page that did not load fails, and an unexpected dialog is recorded as an event', async () => {
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: true });
+  const page = { url: 'https://example.test/outage', title: 'Down', text: 'Service unavailable', elements: [], activeDialog: null };
+  browserResult = { page, httpStatus: 503, change: { changed: true, urlChanged: true, from: 'https://example.test/', to: 'https://example.test/outage', dialogOpened: null, dialogClosed: false, textChanged: true, settled: true } };
+  const down = await executeTool('browser_navigate', { url: 'https://example.test/outage' }, { controlEnabled: true });
+  assert.equal(down.ok, false, 'a 503 is never reported as a success');
+  assert.equal(down.label, 'Page did not load (HTTP 503)');
+
+  browserResult = { page: { ...page, activeDialog: 'Gallery editor' }, change: { changed: true, urlChanged: false, dialogOpened: 'Gallery editor', dialogClosed: false, textChanged: false, settled: true } };
+  const opened = await executeTool('browser_click', { index: 2 }, { controlEnabled: true });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.event, 'Dialog opened: Gallery editor');
+  assert.match(opened.detail, /browser_dismiss_dialog/);
+  assert.match(opened.detail, /"httpStatus":null/);
 });
 
 test('dismiss_dialog reports closed only when the page shows it closed; everything else goes back to the person or stops', async () => {

@@ -8,7 +8,7 @@ import { createApprovalStore, hashValue } from './approval-tokens.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, describeTextMatch, pressClassified, tagInspectedControl, drawCursor, elementAtPoint, goBackSafely, pointClickDecision, removeCursor,
-  matchControlText, scrollPage, inspectPageDetailed, activeDialogText, CONTROL_CHANGED, TYPE_EVENTS, guardedPress, releasePress,
+  matchControlText, scrollPage, inspectPageDetailed, activeDialogText, quickSnapshot, settlePage, describeChange, trackRequests, CONTROL_CHANGED, TYPE_EVENTS, guardedPress, releasePress,
   resolveTaggedOption, selectTagged, tagFocusedControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
@@ -295,8 +295,27 @@ function assertViewed(state, index, target) {
 
 // The approval gate. Only a server-issued token that matches this exact target, action and value passes.
 // input.approved and input.expectLabel are never read.
+// Actions that can change what the person sees. Each one reports what changed and whether the page settled.
+const OBSERVED_ACTIONS = new Set(['click', 'click_text', 'click_at', 'navigate', 'go_back', 'press_key', 'select_option', 'type']);
+
+/**
+ * Runs one action, then reports what it changed. The page is waited on until it settles (or the wait
+ * limit passes), so a result never describes a page that is still loading. A result that is not settled
+ * says so, and the caller must not treat it as finished.
+ */
 export async function runAction(state, input, approvals = browserApprovals) {
   const page = await browserPage(state);
+  trackRequests(page);
+  const observed = OBSERVED_ACTIONS.has(input?.action) ? await quickSnapshot(page).catch(() => null) : null;
+  const result = await performAction(state, input, approvals, page);
+  if (!observed || !result?.page) return result;
+  const settled = await settlePage(page);
+  const change = describeChange(observed, await quickSnapshot(page), settled);
+  // The page may have changed while it settled, so the state returned to the model is read again.
+  return { ...result, page: await viewPage(state, page), change };
+}
+
+async function performAction(state, input, approvals, page) {
   const needsHuman = (reason) => ({ needsHuman: true, reason });
   const hold = (action, target, text = '', options = {}) => gateAction({
     store: approvals, userId: state.userId, sessionId: state.id, action, target, text,
@@ -347,12 +366,14 @@ export async function runAction(state, input, approvals = browserApprovals) {
     }
     case 'navigate': {
       const target = browserUrl(input.url);
+      let response;
       try {
-        await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+        response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 25_000 });
       } catch (error) {
         throw new Error(formatPlaywrightError('navigate', error));
       }
-      return finish();
+      // The HTTP status is evidence the page loaded. An error status means the page is not what was asked for.
+      return { ...(await finish()), httpStatus: response ? response.status() : null };
     }
     case 'click': {
       const id = indexOf(input.index, 'Choose a visible element from the latest browser inspection.');

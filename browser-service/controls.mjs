@@ -759,3 +759,86 @@ export function hasLineBreak(text) {
   return /[\r\n]/.test(String(text ?? ''));
 }
 
+
+// ---- Observation: what an action changed, and whether the page has settled. ----
+
+/** A cheap, comparable picture of the page: enough to tell whether an action changed anything. */
+export async function quickSnapshot(page) {
+  const snap = await page.evaluate(() => {
+    const isShown = (node) => {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && rect.width >= 2 && rect.height >= 2;
+    };
+    const dialogNode = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')].find(isShown);
+    const body = document.body ? document.body.innerText || '' : '';
+    return {
+      title: document.title || '',
+      dialog: dialogNode ? (dialogNode.getAttribute('aria-label') || (dialogNode.innerText || '').replace(/\s+/g, ' ').slice(0, 80) || 'Untitled dialog') : null,
+      length: body.length,
+      head: body.slice(0, 400),
+      busy: document.querySelectorAll('[aria-busy="true"]').length,
+      ready: document.readyState === 'complete',
+    };
+  });
+  return { url: page.url(), ...snap };
+}
+
+/**
+ * Wait until the page stops changing: document loaded, no aria-busy regions, and the same picture for
+ * quietMs. Bounded by maxMs. Returns false when the page is still changing, so the caller says so.
+ */
+export async function settlePage(page, { maxMs = 3000, quietMs = 300 } = {}) {
+  const started = Date.now();
+  let last = null;
+  let quietSince = Date.now();
+  while (Date.now() - started < maxMs) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const snap = await quickSnapshot(page).catch(() => null);
+    if (!snap) return false;
+    const key = JSON.stringify(snap);
+    if (key !== last) {
+      last = key;
+      quietSince = Date.now();
+    } else if (snap.ready && snap.busy === 0 && pendingRequests(page) === 0 && Date.now() - quietSince >= quietMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** What changed between two snapshots. Pure, so the rules can be tested without a browser. */
+export function describeChange(before, after, settled = true) {
+  const urlChanged = before.url !== after.url;
+  const dialogOpened = after.dialog && after.dialog !== before.dialog ? after.dialog : null;
+  const dialogClosed = Boolean(before.dialog && !after.dialog);
+  const textChanged = before.length !== after.length || before.head !== after.head;
+  const titleChanged = before.title !== after.title;
+  return {
+    changed: urlChanged || Boolean(dialogOpened) || dialogClosed || textChanged || titleChanged,
+    urlChanged,
+    from: urlChanged ? before.url : undefined,
+    to: urlChanged ? after.url : undefined,
+    dialogOpened,
+    dialogClosed,
+    textChanged,
+    titleChanged,
+    settled,
+  };
+}
+
+// In-flight data requests (fetch, XHR, document loads). A page is not settled while one is running.
+const inflightByPage = new WeakMap();
+const DATA_REQUESTS = new Set(['fetch', 'xhr', 'document']);
+export function trackRequests(page) {
+  if (inflightByPage.has(page)) return;
+  const counter = { n: 0 };
+  inflightByPage.set(page, counter);
+  page.on('request', (request) => { if (DATA_REQUESTS.has(request.resourceType())) counter.n += 1; });
+  const done = (request) => { if (DATA_REQUESTS.has(request.resourceType())) counter.n = Math.max(0, counter.n - 1); };
+  page.on('requestfinished', done);
+  page.on('requestfailed', done);
+}
+export function pendingRequests(page) {
+  return inflightByPage.get(page)?.n ?? 0;
+}

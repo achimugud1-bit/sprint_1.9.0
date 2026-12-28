@@ -14,7 +14,8 @@ import {
 import { parseMode, type ChatMode } from './artifacts';
 import { addPlan, takePlan } from './plans';
 import { speak } from './speech';
-import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, explainGuideDeleteRefusal, prepareApproval, requiresApproval } from './aiTools';
+import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_PLAN_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, explainGuideDeleteRefusal, prepareApproval, requiresApproval } from './aiTools';
+import { BrowserProgress, LEDGER_DETAIL_PREFIX, canResumeBrowser } from './browserProgress';
 import { loadAiPrefs, saveAiPrefs } from './aiPrefs';
 import {
   buildChatContext, classifierInput, emitAiChatsChanged, formatErrorReply, isBrowserFollowUpIntent, loadAiStore, msgId,
@@ -252,6 +253,9 @@ async function execute(
   const turnPrefs = loadAiPrefs();
   const chatTitle = input.chatTitle;
   const chips: AiToolChip[] = retry?.keepChips ? [...retry.keepChips] : [];
+  // The task's plan and verified steps. A retry rebuilds them from the saved progress chip.
+  const progress = BrowserProgress.fromChips(retry?.keepChips ?? []);
+  let progressStop = '';
   const stored = loadAiStore().chats.find((c) => c.id === chatId);
   let expected: readonly AiMsg[] = retry && stored ? stored.messages : history;
   let proposed: string | undefined;
@@ -279,6 +283,17 @@ async function execute(
     if (!commitResult?.saved) {
       useStore.getState().toast(`${receipt.ok ? 'App action result' : 'App action did not complete'}: ${receipt.label}. Receipt not saved in this chat.`);
     }
+  };
+
+  // Keeps the saved progress chip current, so an interrupted task can be resumed from its last verified step.
+  const syncLedger = () => {
+    if (!progress.dirty) return;
+    progress.dirty = false;
+    const ledger = progress.toChip();
+    const at = chips.findIndex((c) => c.detail?.startsWith(LEDGER_DETAIL_PREFIX));
+    if (at >= 0) chips[at] = ledger;
+    else chips.unshift(ledger);
+    saveReply({ ...draft, text: 'See the app action results.', chips: [...chips] });
   };
 
   // The browser is shared: only one chat may hold it. Other chats still answer without browser tools.
@@ -331,12 +346,14 @@ async function execute(
       controlOn = true;
     }
     const canWrite = !retry?.readOnly && mode === 'action' && !retry && controlOn;
+    // A retried browser task carries its saved progress. It may continue in the browser; app writes stay blocked on retry.
+    const resumeBrowser = Boolean(retry?.keepChips) && canResumeBrowser({ hasSavedProgress: progress.hasLedger, mode, controlOn });
     // The reason app changes are off for this reply, so the prompt and refusals can explain it.
     const writeBlock: WriteBlock | null = canWrite ? null
       : !controlOn ? 'control_off'
         : retry ? 'retry'
           : classifierIssue;
-    const browserActions = browserEnabled && canWrite;
+    const browserActions = browserEnabled && (canWrite || resumeBrowser);
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });
     // Browser tasks get one web search, in the first round only. Research mode keeps its own search.
@@ -345,7 +362,8 @@ async function execute(
       ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
       ...READ_TOOLS,
       ...(browserEnabled ? BROWSER_READ_TOOLS : []),
-      ...(canWrite ? [...APP_TOOLS, ...(browserActions ? BROWSER_ACTION_TOOLS : [])] : []),
+      ...(canWrite ? APP_TOOLS : []),
+      ...(browserActions ? [...BROWSER_ACTION_TOOLS, ...BROWSER_PLAN_TOOLS] : []),
       // One web search, offered only in the first round, so Thiã learns the site before it acts.
       ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
     ]);
@@ -360,8 +378,8 @@ async function execute(
       browserAvailable: browserEnabled,
       browserActionsAvailable: browserActions,
     }) + (browserBusyElsewhere ? `\n${BROWSER_BUSY_TEXT}` : '');
-    const systemPrompt = retry?.keepChips?.length
-      ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
+    const systemPrompt = retry?.keepChips?.some((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX))
+      ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.filter((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX)).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
       : basePrompt;
     const apiMsgs: ChatMsg[] = [{ role: 'system', content: systemPrompt }, ...conversation];
     const failures = new Map<string, number>();
@@ -374,6 +392,8 @@ async function execute(
     let declineStop = false;
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
+      // Every round sees the task's verified progress, so it continues from the last verified step.
+      apiMsgs[0] = { role: 'system', content: progress.hasLedger ? `${systemPrompt}\n\n${progress.render()}` : systemPrompt };
       // Browser tasks think harder; the user accepts slower replies for a better result.
       const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
       const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
@@ -449,7 +469,8 @@ async function execute(
         patch(chatId, { step: isBrowser && maxRounds > 6 ? `${stepText} (step ${browserSteps}/${maxRounds})` : `${stepText}…` });
         const result = await executeTool(name, args, {
           images: lastUser.images,
-          controlEnabled: canWrite && loadAiPrefs().controlEnabled,
+          progress,
+          controlEnabled: (canWrite || resumeBrowser) && loadAiPrefs().controlEnabled,
           pointClicksAllowed: POINT_CLICK_REQUEST.test(lastUser.text ?? ''),
           askBrowserApproval: (label, reason) => askBrowserApproval(chatId, ac.signal, label, reason),
           browserAlwaysAllowed: browserAlwaysChats.has(chatId),
@@ -460,6 +481,9 @@ async function execute(
           patch(chatId, { needsYou: true });
         }
         if (write || (!result.ok && isBrowser)) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
+        // The tool layer recorded this step. Here: save the ledger, and stop if steps keep failing.
+        syncLedger();
+        if (progress.stopReason) progressStop = progress.stopReason;
         if (result.image) pendingImage = result.image;
         ac.signal.throwIfAborted();
         apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
@@ -494,6 +518,11 @@ async function execute(
       }
       if (declineStop) {
         finalText = 'You chose to do this step yourself, so I stopped here. Tell me when it is done and I can continue.';
+        completed = true;
+        break rounds;
+      }
+      if (progressStop) {
+        finalText = `${progressStop} I stopped here so I do not keep guessing. Tell me how you want to continue, or handle this step in the live view.`;
         completed = true;
         break rounds;
       }
