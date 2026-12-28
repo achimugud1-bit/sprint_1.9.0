@@ -363,7 +363,8 @@ export async function runAction(state, input, approvals = browserApprovals) {
       if (textTarget.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
       const held = hold('click_text', textTarget, query); if (held) return held;
       if (textTarget.href) browserUrl(textTarget.href);
-      try { await clickTextMatch(page, query); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      // Press the element classified above, by the id tagged at classification. The text is not searched again.
+      try { await clickTextMatch(page, textTarget); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       await rememberClickFocus(page, null, query);
       return finish(450);
     }
