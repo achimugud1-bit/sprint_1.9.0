@@ -223,7 +223,7 @@ test('browser inspection is read-only while browser actions require enabled app 
   assert.deepEqual(BROWSER_READ_TOOLS.map((tool) => tool.function.name), ['browser_inspect', 'browser_find_controls', 'browser_screenshot']);
   assert.deepEqual(BROWSER_ACTION_TOOLS.map((tool) => tool.function.name), [
     'browser_navigate', 'browser_click', 'browser_click_at', 'browser_click_text', 'browser_type', 'browser_press_key',
-    'browser_select_option', 'browser_scroll', 'browser_go_back', 'browser_wait',
+    'browser_select_option', 'browser_scroll', 'browser_go_back', 'browser_dismiss_dialog', 'browser_wait',
   ]);
   const inspected = await executeTool('browser_inspect', {}, { controlEnabled: false });
   assert.equal(inspected.ok, true);
@@ -236,6 +236,47 @@ test('browser inspection is read-only while browser actions require enabled app 
   assert.equal(guarded.ok, false);
   assert.match(guarded.detail, /live view/);
   assert.deepEqual(browserActions.at(-1), { action: 'click', index: 4 });
+});
+
+test('dismiss_dialog reports closed only when the page shows it closed; everything else goes back to the person or stops', async () => {
+  saveAiPrefs({ ...DEFAULT_AI_PREFS, controlEnabled: true });
+  const quiet = { url: 'https://example.test', title: 'Cards', text: 'Cards', elements: [], activeDialog: null };
+  const open = { ...quiet, activeDialog: 'Gallery editor' };
+  const run = () => executeTool('browser_dismiss_dialog', {}, { controlEnabled: true });
+  try {
+    browserResult = { page: quiet, dismissal: { status: 'closed', control: 'Done', blockedRequests: 0, urlChanged: false } };
+    const closed = await run();
+    assert.equal(closed.ok, true);
+    assert.match(closed.label, /Closed the dialog with “Done”/);
+    assert.deepEqual(browserActions.at(-1), { action: 'dismiss_dialog' });
+    assert.match(closed.detail, /Continue the task from this page/);
+
+    browserResult = { page: open, dismissal: { status: 'refused', control: 'Done', reason: 'The dialog mentions unsaved changes. Closing could lose them, so the person decides.' } };
+    const refused = await run();
+    assert.equal(refused.ok, false);
+    assert.match(refused.label, /Needs your action in the live browser/);
+    assert.match(refused.detail, /Ask the user what to do with it/);
+
+    browserResult = { page: quiet, dismissal: { status: 'closed', control: 'Done', blockedRequests: 1, urlChanged: false } };
+    const blocked = await run();
+    assert.equal(blocked.ok, false, 'a blocked write is never reported as a clean close');
+    assert.match(blocked.label, /Needs your action in the live browser/);
+
+    browserResult = { page: open, dismissal: { status: 'still-open', control: 'Done', dialog: 'Gallery editor' } };
+    const stuck = await run();
+    assert.equal(stuck.ok, false);
+    assert.equal(stuck.label, 'Dialog is still open');
+
+    browserResult = { page: quiet, dismissal: { status: 'closed', control: 'Close', blockedRequests: 0, urlChanged: true } };
+    const moved = await run();
+    assert.equal(moved.ok, true);
+    assert.match(moved.detail, /page address changed/);
+
+    browserResult = { page: quiet, dismissal: { status: 'none' } };
+    assert.equal((await run()).ok, true);
+  } finally {
+    browserResult = { page: { url: 'https://example.test', title: 'Example', text: 'Public page', elements: [] } };
+  }
 });
 
 test('the prompt distinguishes general questions from app facts without injecting contact or job labels', () => {

@@ -26,6 +26,17 @@ function collectControlsInPage(limit) {
   const SELECTOR = 'a,button,input,textarea,select,h1,h2,h3,h4,h5,h6,iframe,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[onclick],[tabindex]:not([tabindex="-1"]),[contenteditable="true"],[contenteditable=""],[aria-haspopup]';
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  // The first visible dialog, the one the model is told about as activeDialog.
+  const activeDialogNode = () => {
+    for (const node of document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')) {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || rect.width < 2 || rect.height < 2) continue;
+      return node;
+    }
+    return null;
+  };
+  const dialogNode = activeDialogNode();
   const hiddenHere = (el) => {
     for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
       const style = getComputedStyle(node);
@@ -127,6 +138,9 @@ function collectControlsInPage(limit) {
         disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
         href: tag === 'a' ? el.href : '',
         formId: Boolean(el.closest && el.closest('form')),
+        // Inside the active dialog, and a button that would submit its form (no type attribute counts).
+        inDialog: Boolean(dialogNode && dialogNode.contains(el)),
+        submits: tag === 'button' && el.type === 'submit',
         path: domPath(el),
         inView,
         covered,
@@ -142,14 +156,9 @@ function collectControlsInPage(limit) {
     return { index, ...row.desc };
   });
 
-  let dialog = null;
-  for (const node of document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')) {
-    const style = getComputedStyle(node);
-    const rect = node.getBoundingClientRect();
-    if (style.display === 'none' || style.visibility === 'hidden' || rect.width < 2 || rect.height < 2) continue;
-    dialog = clean(node.getAttribute('aria-label') || node.querySelector('h1,h2,h3,[role="heading"]')?.innerText || node.innerText).slice(0, 120) || 'Untitled dialog';
-    break;
-  }
+  const dialog = dialogNode
+    ? clean(dialogNode.getAttribute('aria-label') || dialogNode.querySelector('h1,h2,h3,[role="heading"]')?.innerText || dialogNode.innerText).slice(0, 120) || 'Untitled dialog'
+    : null;
   return { elements, dialog, moreControls: Math.max(0, rows.length - limit) };
 }
 
@@ -210,6 +219,20 @@ export async function inspectPageDetailed(page) {
     },
     targets,
   };
+}
+
+/** Visible text of the active dialog, for the consequence checks. Empty when no dialog is open. */
+export async function activeDialogText(page) {
+  const text = await page.evaluate(() => {
+    for (const node of document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')) {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || rect.width < 2 || rect.height < 2) continue;
+      return node.innerText || '';
+    }
+    return '';
+  });
+  return String(text ?? '').slice(0, MAX_PAGE_CHARS);
 }
 
 export async function inspectPage(page) {

@@ -198,6 +198,7 @@ function describeStep(name: string, args: Record<string, unknown>): string {
     case 'browser_select_option': return 'Choosing an option';
     case 'browser_scroll': return `Scrolling ${String(args.direction ?? '')}`.trim();
     case 'browser_go_back': return 'Going back';
+    case 'browser_dismiss_dialog': return 'Closing the open dialog';
     case 'browser_wait': return 'Waiting for the page';
     case 'read_app': case 'read_guide': return 'Checking your app';
     default: return 'Working on it';

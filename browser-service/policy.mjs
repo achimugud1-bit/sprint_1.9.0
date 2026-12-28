@@ -35,3 +35,41 @@ export function requiresHumanControl(target) {
   if (target?.type === 'submit') return true;
   return sensitiveWords.test(label);
 }
+
+// Recovery from an unexpected dialog, pop-up, or editor. Only these labels may close a dialog without
+// the person. Cancel and Back are left out on purpose: Cancel can discard edits and Back changes the page.
+const dismissLabel = /^(?:close|done|dismiss|not now|no thanks|got it|skip)(?: (?:dialog|modal|window|popup|pop-up|editor|panel|preview))?$/;
+// Wording that means closing could lose work. The person decides these.
+const unsavedWording = /unsaved|not (?:been )?saved|discard|lose (?:your |any |all )?(?:changes|edits|work)|save (?:your )?changes|changes (?:have not|haven't) been saved/i;
+// A dialog that asks the person to confirm something permanent or consequential. Its button may be the confirm.
+const confirmWording = /are you sure|cannot be undone|can(?:not|'t) be undone|permanently|this will (?:publish|delete|remove|send|submit|save|charge|pay|cancel)/i;
+
+export function isDismissLabel(label) {
+  return dismissLabel.test(String(label ?? '').trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '').toLowerCase());
+}
+
+/**
+ * Decide whether one control inside the open dialog may be pressed to close that dialog.
+ * It judges the control, not only its label: a submit button, a link, or a sensitive label is refused
+ * even when it says Done or Close. Returns { dismiss: true } or { dismiss: false, reason }.
+ */
+export function dismissalDecision(target, dialogText = '') {
+  if (!target?.inDialog) return { dismiss: false, reason: 'That control is not inside the open dialog.' };
+  if (target.tag !== 'button' && target.role !== 'button') return { dismiss: false, reason: 'Only a button can close a dialog automatically.' };
+  if (target.disabled) return { dismiss: false, reason: 'That button is disabled.' };
+  if (target.href) return { dismiss: false, reason: 'That control is a link, which could leave the page.' };
+  if (target.submits) return { dismiss: false, reason: 'That button submits its form, so it could save or send the dialog. The person decides.' };
+  if (!isDismissLabel(target.label)) return { dismiss: false, reason: 'That button does not only close the dialog.' };
+  if (sensitiveWords.test(target.label)) return { dismiss: false, reason: 'That button is a consequential action.' };
+  if (unsavedWording.test(dialogText)) return { dismiss: false, reason: 'The dialog mentions unsaved changes. Closing could lose them, so the person decides.' };
+  if (confirmWording.test(dialogText)) return { dismiss: false, reason: 'The dialog asks you to confirm something that cannot be undone. The person decides.' };
+  return { dismiss: true };
+}
+
+const DISMISS_ORDER = ['close', 'done', 'dismiss', 'not now', 'no thanks', 'got it', 'skip'];
+/** Which dismiss label to use when a dialog offers more than one. Lower is preferred; all of them only close. */
+export function dismissRank(label) {
+  const text = String(label ?? '').trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '').toLowerCase();
+  const index = DISMISS_ORDER.findIndex((word) => text === word || text.startsWith(`${word} `));
+  return index < 0 ? DISMISS_ORDER.length : index;
+}

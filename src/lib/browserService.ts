@@ -48,6 +48,15 @@ export interface BrowserActionResult {
   /** A consequential control needs the user's answer (allow once, allow always, or do it myself). */
   needsApproval?: boolean;
   approvalLabel?: string;
+  /** Result of dismiss_dialog. Closed only when the page shows the dialog gone. */
+  dismissal?: {
+    status: 'closed' | 'still-open' | 'refused' | 'none';
+    control?: string;
+    dialog?: string;
+    reason?: string;
+    blockedRequests?: number;
+    urlChanged?: boolean;
+  };
   /** Single-use, expiring token for this exact control, value, and option. Only the retry may send it back. */
   approvalToken?: string;
   reason?: string;
@@ -67,13 +76,14 @@ export type BrowserAction = (
   | { action: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom'; amount?: number }
   | { action: 'go_back' }
   | { action: 'wait'; ms?: number }
+  | { action: 'dismiss_dialog' }
   ) & {
     /** Sent only on the approved retry, with the token the server issued for this exact call. */
     approvalToken?: string;
   };
 
 /** Actions that change the page or send input, so they require the origin to be trusted. */
-export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'click_at', 'type', 'press_key', 'select_option']);
+export const WRITE_BROWSER_ACTIONS: ReadonlySet<BrowserAction['action']> = new Set(['click', 'click_text', 'click_at', 'type', 'press_key', 'select_option', 'dismiss_dialog']);
 
 const SESSION_EVENT = 'sc:browser-session';
 let lastPageUrl: string | null = null;

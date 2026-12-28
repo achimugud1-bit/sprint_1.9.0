@@ -16,7 +16,7 @@ import { feePctFor, netOf } from './fees';
 import { loadAiPrefs } from './aiPrefs';
 import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type ApprovalTool, type JsonScalar, type PendingPlan } from './plans';
 import type { ToolDef } from './groq';
-import { runActiveBrowserAction } from './browserService';
+import { runActiveBrowserAction, type BrowserActionResult } from './browserService';
 import { formatBrowserToolFailure, sanitizeToolError } from './browserErrors';
 import { getCloudSyncContext } from './supabase';
 
@@ -99,6 +99,7 @@ export const BROWSER_ACTION_TOOLS: ToolDef[] = [
   def('browser_select_option', 'Choose an option in a visible dropdown by its index from browser_inspect and the option text.', { index: { type: 'integer' }, option: { type: 'string' } }, ['index', 'option']),
   def('browser_scroll', 'Scroll the visible hosted browser page up, down, or to the top or bottom.', { direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] }, amount: { type: 'integer', description: 'Pixels for up or down, 100 to 3000' } }, ['direction']),
   def('browser_go_back', 'Go back to the previous page in the hosted browser.', {}, []),
+  def('browser_dismiss_dialog', 'Close an unexpected pop-up, dialog, or editor that is in the way when the current task does not need it open. Presses only its own Done, Close, Dismiss, Not now, No thanks, Got it, or Skip button. Refuses if the dialog mentions unsaved changes, if that button would submit a form, or if no such button exists. Never use it to save, publish, delete, send, or submit, and never press Cancel or Back through it.', {}, []),
   def('browser_wait', 'Wait briefly for the page to load or animate, then inspect again. Use 500 to 3000 milliseconds.', { ms: { type: 'integer' } }, []),
 ];
 
@@ -481,6 +482,35 @@ function fail(detail: string): ToolResult {
   return { label: detail, ok: false, detail };
 }
 
+const NEEDS_YOU_TEXT = 'Needs your action in the live browser';
+
+/**
+ * Turns a dismiss_dialog result into a tool result. It is ok only when the page shows the dialog closed.
+ * A dialog that tried to send data, or one that cannot be closed safely, goes to the person.
+ */
+function dismissalOutcome(result: BrowserActionResult): ToolResult {
+  const page = result.page;
+  const d = result.dismissal;
+  const pageDetail = page
+    ? { url: page.url, title: page.title, text: page.text, elements: page.elements, activeDialog: page.activeDialog ?? null }
+    : {};
+  const withNote = (note: string) => JSON.stringify({ ...pageDetail, dismissal: d ?? null, note }).slice(0, 9000);
+  if (!d || d.status === 'none') {
+    return { label: 'No dialog to close', ok: true, detail: withNote('No dialog is open. Continue the task from this page.') };
+  }
+  if (d.status === 'refused') {
+    return { label: NEEDS_YOU_TEXT, ok: false, detail: withNote(`${d.reason ?? 'The dialog cannot be closed safely.'} Ask the user what to do with it. Do not retry.`) };
+  }
+  if ((d.blockedRequests ?? 0) > 0) {
+    return { label: NEEDS_YOU_TEXT, ok: false, detail: withNote('The dialog tried to send data, so that request was stopped and nothing was sent. Ask the user to finish or close it in the live view. Do not retry.') };
+  }
+  if (d.status === 'still-open') {
+    return { label: 'Dialog is still open', ok: false, detail: withNote(`The dialog is still open after pressing "${d.control ?? 'its button'}". Inspect the page again. If it stays open, ask the user what to do.`) };
+  }
+  const moved = d.urlChanged ? ' The page address changed, so check it matches the task before you continue.' : '';
+  return { label: `Closed the dialog with “${d.control ?? 'Done'}”`, ok: true, detail: withNote(`The dialog is closed. Continue the task from this page.${moved}`) };
+}
+
 function dataUrlToBlob(url: string): Blob | null {
   const m = /^data:(image\/[a-z+.-]+);base64,(.*)$/s.exec(url);
   if (!m) return null;
@@ -580,6 +610,7 @@ function browserActionFor(name: string, args: Record<string, unknown>, pointAllo
       return { ok: true, value: { action: 'scroll', direction: direction as 'up' | 'down' | 'top' | 'bottom', amount }, label: `Scrolled ${direction}` };
     }
     case 'browser_go_back': return { ok: true, value: { action: 'go_back' }, label: 'Went back in hosted browser' };
+    case 'browser_dismiss_dialog': return { ok: true, value: { action: 'dismiss_dialog' }, label: 'Closing the open dialog' };
     case 'browser_wait': {
       const ms = typeof args.ms === 'number' ? args.ms : undefined;
       return { ok: true, value: { action: 'wait', ms }, label: 'Waited for the page to settle' };
@@ -671,6 +702,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       case 'browser_click_at':
       case 'browser_scroll':
       case 'browser_go_back':
+      case 'browser_dismiss_dialog':
       case 'browser_wait': {
         const action = browserActionFor(name, args, ctx.pointClicksAllowed === true);
         if (!action.ok) return fail(action.message);
@@ -694,6 +726,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         if (result.needsApproval) return fail('The control still needs approval. Inspect the page again.');
         if (result.needsHuman) return { label: 'Needs your action in the live browser', ok: false, detail: result.reason ?? 'Complete this action yourself in the live view.' };
         if (!result.page) return fail('The browser did not return its current page. Inspect it again.');
+        if (name === 'browser_dismiss_dialog') return dismissalOutcome(result);
         const detail = JSON.stringify({
           url: result.page.url, title: result.page.title, text: result.page.text, elements: result.page.elements,
           activeDialog: result.page.activeDialog ?? null,

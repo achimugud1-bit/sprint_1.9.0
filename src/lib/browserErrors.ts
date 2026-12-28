@@ -184,6 +184,7 @@ const BROWSER_TOOL_PREFIX: Record<string, string> = {
   browser_press_key: 'Key press',
   browser_select_option: 'Dropdown choice',
   browser_go_back: 'Going back',
+  browser_dismiss_dialog: 'Closing dialog',
   browser_wait: 'Wait',
 };
 

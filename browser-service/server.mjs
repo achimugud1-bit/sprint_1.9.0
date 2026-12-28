@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { fetchBrowserArchive } from './archive.mjs';
-import { browserUrl } from './policy.mjs';
+import { browserUrl, dismissalDecision, dismissRank, isDismissLabel } from './policy.mjs';
 import { gateAction } from './approval-gate.mjs';
 import { createApprovalStore, hashValue } from './approval-tokens.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, describeTextMatch, pressClassified, tagInspectedControl, drawCursor, elementAtPoint, goBackSafely, pointClickDecision, removeCursor,
-  matchControlText, scrollPage, inspectPageDetailed, CONTROL_CHANGED, TYPE_EVENTS, guardedPress, releasePress,
+  matchControlText, scrollPage, inspectPageDetailed, activeDialogText, CONTROL_CHANGED, TYPE_EVENTS, guardedPress, releasePress,
   resolveTaggedOption, selectTagged, tagFocusedControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
@@ -485,6 +485,52 @@ export async function runAction(state, input, approvals = browserApprovals) {
     case 'go_back': {
       await goBackSafely(page);
       return finish(300);
+    }
+    case 'dismiss_dialog': {
+      // Recovery from an unexpected dialog, pop-up, or editor. It presses one of the dialog's own dismiss
+      // buttons (Done, Close, Dismiss, Not now, No thanks, Got it, Skip) and nothing else. The approval gate
+      // is not used here: a dismiss button that does not save or send is not a consequential control.
+      const before = await inspectPageDetailed(page);
+      const dialog = before.state.activeDialog;
+      const refuse = async (reason, extra = {}) => ({ page: await viewPage(state, page), dismissal: { status: 'refused', reason, ...extra } });
+      if (!dialog) return { page: await viewPage(state, page), dismissal: { status: 'none', reason: 'No dialog is open.' } };
+      const dialogText = await activeDialogText(page);
+      const candidates = before.targets.filter((t) => t.inDialog && t.label && isDismissLabel(t.label));
+      if (!candidates.length) return refuse('The open dialog has no Done, Close, Dismiss, Not now, No thanks, Got it, or Skip button. Ask the user what to do with it.');
+      const chosen = [...candidates].sort((a, b) => dismissRank(a.label) - dismissRank(b.label))[0];
+      const decision = dismissalDecision(chosen, dialogText);
+      if (!decision.dismiss) return refuse(decision.reason, { control: chosen.label });
+      assertViewed(state, chosen.index, chosen);
+      // While the button is pressed, any request that would send data is stopped. Only GET passes.
+      const blocked = [];
+      const block = (route) => {
+        if (route.request().method() === 'GET') return route.continue();
+        blocked.push(route.request().method());
+        return route.abort();
+      };
+      await page.route('**/*', block);
+      try {
+        const pressed = await tagInspectedControl(page, chosen.index, chosen);
+        await pressClassified(page, pressed);
+        await rememberClickFocus(page, chosen.index, chosen.label);
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      } catch (error) {
+        throw new Error(formatPlaywrightError('click', error));
+      } finally {
+        await page.unroute('**/*', block).catch(() => {});
+      }
+      // Verified from the page, not from the click: the dialog must be gone or replaced.
+      const after = await viewPage(state, page);
+      return {
+        page: after,
+        dismissal: {
+          status: after.activeDialog === dialog ? 'still-open' : 'closed',
+          control: chosen.label,
+          dialog,
+          blockedRequests: blocked.length,
+          urlChanged: after.url !== before.state.url,
+        },
+      };
     }
     default: throw new Error('Unknown browser action.');
   }
