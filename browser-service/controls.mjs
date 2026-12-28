@@ -231,63 +231,43 @@ async function describeCover(locator) {
  * Playwright already waits until the element is visible, stable, enabled, and not covered before it clicks.
  * We rely on those checks instead of our own reachability guess, and we report Playwright's real reason.
  */
-export async function clickControl(page, id) {
-  const locator = page.locator(`[data-sprint-id="${id}"]`).first();
-  await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
-  try {
-    await locator.click({ timeout: 8000 });
-  } catch (error) {
-    const message = String(error?.message ?? error);
-    if (/intercepts pointer events/i.test(message)) {
-      const cover = await describeCover(locator);
-      throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
-    }
-    throw error;
-  }
-}
 
-const TEXT_TARGET_ATTR = 'data-sc-text-target';
+const PRESS_ATTR = 'data-sc-press';
 const PRESS_GUARD_KEY = '__scPressGuard';
-const TEXT_CHANGED = 'The control changed. Inspect the page again.';
+const PRESS_CHANGED = 'The control changed. Inspect the page again.';
+// Identity that must match between classification and press. Same fields as the approval fingerprint, plus the path.
+const IDENTITY_KEYS = ['tag', 'type', 'label', 'role', 'disabled', 'href', 'formId', 'pathHash'];
+// Compared by the in-page guard at the moment of each event. The path needs hashing, so the pre-press check covers it.
+const GUARD_KEYS = ['tag', 'type', 'label', 'role', 'disabled', 'href', 'formId'];
 
 /**
- * Installed in the page just before a text press. It checks the classified element's identity (still
- * connected, same tag, label, and link) at the moment each pointer or click event is delivered, and
- * stops any event whose target is not that element or whose identity changed. This closes the gap
- * between a check made before the press and the press itself. Runs inside the page; keep it self-contained.
+ * Page-side identity of one control, using the inspection list's own rules (label, role, link, form,
+ * path). Self-contained: its source is injected into the page. Keep these rules in step with
+ * collectControlsInPage; the consistency test in h1b-click-identity-real.test.mjs checks they agree.
  */
-function installPressGuard(args) {
-  const previous = window[args.key];
-  if (previous && previous.remove) previous.remove();
+function controlIdentity(el) {
+  if (!(el instanceof Element)) return null;
   const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
-  const guard = { refused: false, remove: null };
-  const sameIdentity = (node) => Boolean(node && node.isConnected
-    && node.getAttribute(args.attr) === args.id
-    && node.tagName.toLowerCase() === args.tag
-    && clean(node.getAttribute('aria-label') || node.innerText || node.textContent) === args.label
-    && (node.closest('a')?.href || '') === args.href);
-  const onEvent = (event) => {
-    const classified = document.querySelector('[' + args.attr + '="' + args.id + '"]');
-    if (!classified || !(event.target instanceof Node) || !classified.contains(event.target) || !sameIdentity(classified)) {
-      guard.refused = true;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
+  const visibleText = (node) => clean(node.innerText || node.textContent || '');
+  const labelOf = (node) => {
+    if (node.tagName === 'IFRAME') return clean(node.getAttribute('title') || node.getAttribute('name') || '');
+    const direct = node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.getAttribute('title') || node.getAttribute('alt')
+      || ((node.tagName === 'INPUT' || node.tagName === 'BUTTON') ? node.value : '');
+    return clean(direct) || visibleText(node) || clean(node.getAttribute('name') || '');
   };
-  const types = ['pointerdown', 'mousedown', 'mouseup', 'click'];
-  for (const type of types) window.addEventListener(type, onEvent, true);
-  guard.remove = () => { for (const type of types) window.removeEventListener(type, onEvent, true); };
-  window[args.key] = guard;
-}
-
-/**
- * Page-side description of one element, shared by the classification and the pre-click re-check so
- * both read identity the same way. Runs inside the page; keep it self-contained.
- */
-function describeTextNode(el) {
-  const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, 180);
-  const anchor = el.closest('a');
-  function domPath(node) {
+  const roleOf = (node) => {
+    const explicit = node.getAttribute('role');
+    if (explicit) return explicit;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button') return 'button';
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'input' || tag === 'textarea' || node.isContentEditable) return 'textbox';
+    if (tag === 'iframe') return 'frame';
+    return 'control';
+  };
+  const domPath = (node) => {
     // Structural path from the document (or shadow root) down to node. Shadow hosts appear as #shadow hops.
     const parts = [];
     let current = node;
@@ -300,66 +280,127 @@ function describeTextNode(el) {
       else current = null;
     }
     return parts.reverse().join('/');
-  }
-  return {
-    path: domPath(el),
-    tag: el.tagName.toLowerCase(),
-    role: el.getAttribute('role') || (anchor ? 'link' : (/^H[1-6]$/.test(el.tagName) ? 'heading' : 'control')),
-    label: clean(el.getAttribute('aria-label') || el.innerText || el.textContent),
-    type: (el.getAttribute('type') || '').toLowerCase(),
-    formId: Boolean(el.closest('form')),
-    disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
-    href: anchor?.href || '',
   };
+  const tag = el.tagName.toLowerCase();
+  return {
+    tag,
+    type: (el.getAttribute('type') || '').toLowerCase(),
+    label: labelOf(el),
+    role: roleOf(el),
+    disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+    href: tag === 'a' ? el.href : '',
+    formId: Boolean(el.closest('form')),
+    path: domPath(el),
+  };
+}
+
+/** Node-side identity: the page's description with its path replaced by a hash, as the approval fingerprint uses. */
+function identityOf(raw) {
+  if (!raw) return null;
+  const { path, ...rest } = raw;
+  return { ...rest, pathHash: pathHashOf(path) };
+}
+
+function sameIdentity(a, b) {
+  return Boolean(a && b) && IDENTITY_KEYS.every((key) => String(a[key] ?? '') === String(b[key] ?? ''));
+}
+
+/** A function call as a page expression, with other functions passed in as values. No eval, no CSP dependency. */
+function pageCall(fn, args, extras = []) {
+  return `(${fn.toString()})(${JSON.stringify(args)}${extras.map((extra) => `, (${extra.toString()})`).join('')})`;
+}
+
+/**
+ * Installed in the page just before a press. Checks the classified element's identity at the moment
+ * each pointer and click event is delivered, and stops any event whose target is not that element or
+ * whose identity changed. This covers the gap between a check made before the press and the press
+ * itself, including an in-place label or control-type change. Runs inside the page.
+ */
+function installPressGuard(args, identity) {
+  const previous = window[args.key];
+  if (previous && previous.remove) previous.remove();
+  const guard = { refused: false, remove: null };
+  const stillClassified = (node) => {
+    if (!node || !node.isConnected || node.getAttribute(args.attr) !== args.id) return false;
+    const now = identity(node);
+    return args.keys.every((key) => String(now[key] ?? '') === String(args.expected[key] ?? ''));
+  };
+  const onEvent = (event) => {
+    // composedPath crosses open shadow roots, so a classified control inside one is still found.
+    const classified = event.composedPath().find((node) => node instanceof Element && node.getAttribute(args.attr) === args.id) || null;
+    if (!classified || !stillClassified(classified)) {
+      guard.refused = true;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  const types = ['pointerdown', 'mousedown', 'mouseup', 'click'];
+  for (const type of types) window.addEventListener(type, onEvent, true);
+  guard.remove = () => { for (const type of types) window.removeEventListener(type, onEvent, true); };
+  window[args.key] = guard;
+}
+
+/** Tags one element for a press and returns its identity, with the tag id. Removes older tags first. */
+async function tagForPress(locator) {
+  const pressId = await locator.evaluate((el, attr) => {
+    document.querySelectorAll(`[${attr}]`).forEach((node) => node.removeAttribute(attr));
+    const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    el.setAttribute(attr, id);
+    return id;
+  }, PRESS_ATTR);
+  const identity = identityOf(await locator.evaluate(controlIdentity));
+  return { ...identity, pressId };
 }
 
 /**
  * Describe the first visible element whose text matches, for controls our inspect list did not rank
  * (for example a heading or card name on a visual builder). Returns null when nothing visible matches.
- * The element is tagged with a fresh id, so the later press uses this exact element and never
- * re-resolves the text.
  */
 export async function describeTextMatch(page, query) {
   const locator = page.getByText(query, { exact: false }).filter({ visible: true }).first();
   if ((await locator.count()) === 0) return null;
-  const found = await locator.evaluate((el, attr) => {
-    // Remove stale tags from earlier descriptions so only this element carries the id.
-    document.querySelectorAll(`[${attr}]`).forEach((node) => node.removeAttribute(attr));
-    const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    el.setAttribute(attr, id);
-    return { id };
-  }, TEXT_TARGET_ATTR);
-  const described = await locator.evaluate(describeTextNode);
-  return { ...withPathHash(described), textTargetId: found.id };
+  return tagForPress(locator);
 }
 
 /**
- * Press the element that describeTextMatch classified. The press is refused if that element is gone,
- * or if its identity (path, tag, label, href, type) changed since classification. It never falls
- * back to a text search, so an approval for one element cannot press another.
+ * Tags the element the inspection list numbered `index`, and confirms it is still the control that was
+ * inspected. Use the result as the press target; never press by index.
  */
-export async function clickTextMatch(page, target) {
-  const id = typeof target?.textTargetId === 'string' ? target.textTargetId : '';
-  if (!id) throw new Error(TEXT_CHANGED);
-  const locator = page.locator(`[${TEXT_TARGET_ATTR}="${id}"]`);
+export async function tagInspectedControl(page, index, inspected) {
+  const locator = page.locator(`[data-sprint-id="${index}"]`).first();
+  if ((await locator.count()) === 0) throw new Error(PRESS_CHANGED);
+  const tagged = await tagForPress(locator);
+  if (!sameIdentity(tagged, inspected)) {
+    // Refused: remove the tag so a refused control is left as it was found.
+    await locator.evaluate((el, attr) => el.removeAttribute(attr), PRESS_ATTR).catch(() => {});
+    throw new Error(PRESS_CHANGED);
+  }
+  return tagged;
+}
+
+/**
+ * Press the element that was classified (by describeTextMatch or tagInspectedControl). Refused if the
+ * element is gone or its identity changed since classification, and refused if any pointer or click
+ * event would land on another element. Never falls back to a text or index search.
+ */
+export async function pressClassified(page, target) {
+  const id = typeof target?.pressId === 'string' ? target.pressId : '';
+  if (!id) throw new Error(PRESS_CHANGED);
+  const locator = page.locator(`[${PRESS_ATTR}="${id}"]`);
   try {
-    if ((await locator.count()) !== 1) throw new Error(TEXT_CHANGED);
+    if ((await locator.count()) !== 1) throw new Error(PRESS_CHANGED);
     await locator.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
-    // The scroll may have replaced the element, so check again. The read is bounded, so it does not wait long for one that is gone.
-    if ((await locator.count()) !== 1) throw new Error(TEXT_CHANGED);
-    const described = await locator.evaluate(describeTextNode, undefined, { timeout: 4000 }).catch(() => null);
-    if (!described) throw new Error(TEXT_CHANGED);
-    const live = withPathHash(described);
-    const same = live.pathHash === target.pathHash && live.tag === target.tag && live.label === target.label
-      && live.href === target.href && live.type === target.type;
-    if (!same) throw new Error(TEXT_CHANGED);
-    await page.evaluate(installPressGuard, { key: PRESS_GUARD_KEY, attr: TEXT_TARGET_ATTR, id, tag: target.tag, label: target.label, href: target.href });
+    // The scroll may have replaced or changed the element, so check again. The read is bounded.
+    if ((await locator.count()) !== 1) throw new Error(PRESS_CHANGED);
+    const described = await locator.evaluate(controlIdentity, undefined, { timeout: 4000 }).catch(() => null);
+    if (!described || !sameIdentity(identityOf(described), target)) throw new Error(PRESS_CHANGED);
+    await page.evaluate(pageCall(installPressGuard, { key: PRESS_GUARD_KEY, attr: PRESS_ATTR, id, keys: GUARD_KEYS, expected: target }, [controlIdentity]));
     await locator.click({ timeout: 8000 });
     const refused = await page.evaluate((key) => Boolean(window[key]?.refused), PRESS_GUARD_KEY).catch(() => false);
-    if (refused) throw new Error(TEXT_CHANGED);
+    if (refused) throw new Error(PRESS_CHANGED);
   } catch (error) {
     const message = String(error?.message ?? error);
-    if (message === TEXT_CHANGED) throw error;
+    if (message === PRESS_CHANGED) throw error;
     if (/intercepts pointer events/i.test(message)) {
       const cover = await describeCover(locator);
       throw new Error(`Click blocked — covered by ${cover}. Close that popup or dialog first, then inspect the page again.`);
@@ -368,10 +409,13 @@ export async function clickTextMatch(page, target) {
   } finally {
     // Page-level query: the element may already be gone, so this must not wait for it.
     await page.evaluate(([attr, value, key]) => {
-      document.querySelector(`[${attr}="${value}"]`)?.removeAttribute(attr);
+      // Walk open shadow roots too, so the tag is removed wherever the element sits.
+      const roots = [document];
+      for (let i = 0; i < roots.length; i++) for (const host of roots[i].querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+      for (const root of roots) for (const node of root.querySelectorAll(`[${attr}]`)) node.removeAttribute(attr);
       const guard = window[key];
       if (guard) { guard.remove(); delete window[key]; }
-    }, [TEXT_TARGET_ATTR, id, PRESS_GUARD_KEY]).catch(() => {});
+    }, [PRESS_ATTR, id, PRESS_GUARD_KEY]).catch(() => {});
   }
 }
 

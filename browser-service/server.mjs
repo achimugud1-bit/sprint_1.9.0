@@ -7,7 +7,7 @@ import { gateAction } from './approval-gate.mjs';
 import { createApprovalStore, hashValue } from './approval-tokens.mjs';
 import { formatPlaywrightError } from './errors.mjs';
 import {
-  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
+  ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, describeTextMatch, pressClassified, tagInspectedControl, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
   matchControlText, scrollPage, selectControlOption, typeIntoControl, inspectPageDetailed,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
@@ -339,8 +339,11 @@ export async function runAction(state, input, approvals = browserApprovals) {
       const target = current.targets[id];
       if (!target || target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
       const held = hold('click', target); if (held) return held;
+      // Tag the inspected element and confirm it is still that control. The press uses this tag, never the index.
+      let pressed;
+      try { pressed = await tagInspectedControl(page, id, target); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       if (target.tag === 'a' && target.href) browserUrl(target.href);
-      try { await clickControl(page, id); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      try { await pressClassified(page, pressed); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       await rememberClickFocus(page, id, target.label);
       return finish();
     }
@@ -352,8 +355,10 @@ export async function runAction(state, input, approvals = browserApprovals) {
       if (target) {
         if (target.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
         const held = hold('click_text', target, query); if (held) return held;
+        let pressed;
+        try { pressed = await tagInspectedControl(page, target.index, target); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
         if (target.tag === 'a' && target.href) browserUrl(target.href);
-        try { await clickControl(page, target.index); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+        try { await pressClassified(page, pressed); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
         await rememberClickFocus(page, target.index, target.label);
         return finish(450);
       }
@@ -363,8 +368,8 @@ export async function runAction(state, input, approvals = browserApprovals) {
       if (textTarget.disabled) throw new Error('That browser control is unavailable. Inspect the page again.');
       const held = hold('click_text', textTarget, query); if (held) return held;
       if (textTarget.href) browserUrl(textTarget.href);
-      // Press the element classified above, by the id tagged at classification. The text is not searched again.
-      try { await clickTextMatch(page, textTarget); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
+      // Press the element classified above, by the tag set at classification. The text is not searched again.
+      try { await pressClassified(page, textTarget); } catch (error) { throw new Error(formatPlaywrightError('click', error)); }
       await rememberClickFocus(page, null, query);
       return finish(450);
     }
