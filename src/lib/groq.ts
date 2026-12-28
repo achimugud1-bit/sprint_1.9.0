@@ -5,10 +5,11 @@
  * Routing: text-only chats → GPT-OSS 120B; messages that carry images → Qwen 3.8
  * (multimodal, same Groq key).
  */
+import { GROQ_VISION_MODEL_ID, fitImageBudget, imageLimitFor } from './imageBudget.ts';
 
 const LS_KEY = 'sc.groq.key';
 export const GROQ_MODEL = 'openai/gpt-oss-120b';       // replies & chats
-export const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';   // image understanding
+export const GROQ_VISION_MODEL = GROQ_VISION_MODEL_ID;   // image understanding (limit: imageBudget.ts)
 export const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const GROQ_CONSOLE = 'https://console.groq.com/keys';
 
@@ -547,6 +548,8 @@ export async function groqChat(
   const key = getGroqKey();
   if (!key) throw new GroqError('No Groq key yet — add it in Settings → Groq AI.', { kind: 'auth', transient: false });
   const model = modelForGroq(messages);
+  // Every image source shares the model's limit: the newest images are sent, older ones become a note.
+  messages = fitImageBudget(messages, imageLimitFor(model)).messages;
   const netDelayMs = opts.retryDelayMs ?? DEFAULT_NET_RETRY_MS;
   const transientDelayMs = opts.retryDelayMs ?? DEFAULT_TRANSIENT_RETRY_MS;
   const maxAutoWaitSec = opts.maxAutoWaitSec ?? DEFAULT_MAX_AUTO_WAIT_SEC;
@@ -644,10 +647,17 @@ export function parseSseData(line: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Why a requested web search did not run in this request. `model_images`: the reply carries an image, and the
+ * image model does not accept web search. `error`: the search failed and the reply continued without it.
+ */
+export type WebSearchSkipReason = 'model_images' | 'error';
+
 export interface StreamResult {
   text: string;
   toolCalls: ToolCall[];
   webSearchSkipped?: boolean;
+  webSearchSkipReason?: WebSearchSkipReason;
 }
 
 type StreamChoice = {
@@ -712,6 +722,7 @@ export async function groqStream(
   const key = getGroqKey();
   if (!key) throw new GroqError('No Groq key yet — add it in Settings → Groq AI.', { kind: 'auth', transient: false });
   const model = modelForGroq(messages);
+  messages = fitImageBudget(messages, imageLimitFor(model)).messages;
   const requestedTools = opts.tools ?? [];
   const netDelayMs = opts.retryDelayMs ?? DEFAULT_NET_RETRY_MS;
   const transientDelayMs = opts.retryDelayMs ?? DEFAULT_TRANSIENT_RETRY_MS;
@@ -722,6 +733,10 @@ export async function groqStream(
   let currentTools = requestedTools;
   let hasBrowserSearch = toolsForGroq(currentMessages, currentTools).some((tool) => tool.type === 'browser_search');
   let webSearchSkipped = false;
+  // A search requested here but dropped because the reply carries an image (the image model does not take it).
+  let skipReason: WebSearchSkipReason | undefined;
+  const skipped = (): { webSearchSkipped?: true; webSearchSkipReason?: WebSearchSkipReason } =>
+    (skipReason ? { webSearchSkipped: true, webSearchSkipReason: skipReason } : {});
   let recoveredOnce = false;
 
   while (true) {
@@ -736,6 +751,11 @@ export async function groqStream(
     };
     const tools = toolsForGroq(currentMessages, currentTools);
     hasBrowserSearch = tools.some((tool) => tool.type === 'browser_search');
+    // A search still offered to this round but dropped for the image model (an image was added since the first round).
+    if (!hasBrowserSearch && currentTools.some((tool) => tool.type === 'browser_search')) {
+      webSearchSkipped = true;
+      skipReason = skipReason ?? 'model_images';
+    }
     if (tools.length) body.tools = tools;
 
     let res: Response;
@@ -926,7 +946,7 @@ export async function groqStream(
       }
       if (finishReason === 'tool_calls') {
         const toolCalls = completeToolCalls(toolAcc);
-        return webSearchSkipped ? { text, toolCalls, webSearchSkipped: true } : { text, toolCalls };
+        return { text, toolCalls, ...skipped() };
       }
       if (finishReason !== 'stop' || hasToolDeltas()) {
         throw new GroqError('Groq did not complete the reply in a supported way. No unfinished tools were run.', {
@@ -942,7 +962,7 @@ export async function groqStream(
           usedBrowserSearch: hasBrowserSearch,
         });
       }
-      return webSearchSkipped ? { text, toolCalls: [], webSearchSkipped: true } : { text, toolCalls: [] };
+      return { text, toolCalls: [], ...skipped() };
     } catch (err) {
       const decision = nextSafeRecovery(err, {
         recoveredOnce,
@@ -959,6 +979,7 @@ export async function groqStream(
         currentMessages = disableWebSearchInMessages(currentMessages);
         hasBrowserSearch = false;
         webSearchSkipped = true;
+        skipReason = 'error';
       }
       await abortableDelay(decision.delayMs, opts.signal);
     }

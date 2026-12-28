@@ -4,6 +4,7 @@
  */
 
 import type { ChatMsg, ContentPart } from './groq';
+import { GROQ_VISION_MODEL_ID, imageLimitFor } from './imageBudget.ts';
 
 export interface AiToolChip {
   label: string;
@@ -252,7 +253,8 @@ export function isBrowserFollowUpIntent(text: string, state: {
     && trimmed.length > 0 && trimmed.length <= 160 && BROWSER_FOLLOW_UP.test(trimmed);
 }
 
-export const MAX_CHAT_IMAGES = 3;
+/** Images a chat context may carry: the limit of the image model, shared with the request guard. */
+export const MAX_CHAT_IMAGES = imageLimitFor(GROQ_VISION_MODEL_ID);
 const MAX_IMAGE_URL_CHARS = 4_000_000;
 const MAX_CONTEXT_MESSAGES = 24;
 const MAX_HISTORY_TEXT = 32_000;

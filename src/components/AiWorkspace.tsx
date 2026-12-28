@@ -264,7 +264,7 @@ export default function AiWorkspace({
   return (
     <section className="ai-workspace" aria-label="AI workspace">
       <header className="ai-workspace-head">
-        <div className="min-w-0"><h2>Workspace</h2><p>Files stay in this browser on this device.</p></div>
+        <div className="min-w-0"><h2>Workspace</h2><p>Files are kept in this browser on this device. A file goes to Groq when you attach it to a chat, and to the hosted browser when you upload it to a page.</p></div>
         <button className="ai-icon" onClick={onClose} aria-label="Close workspace"><X size={18} /></button>
       </header>
       <div className="ai-workspace-body" data-files-collapsed={filesCollapsed ? '' : undefined}

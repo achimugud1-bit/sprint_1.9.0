@@ -102,16 +102,17 @@ test('browser actions stay off when AI control is disabled', async () => {
 // ── background runner, with model, tools, and persistence doubles ───────
 const runnerMocks = {
   '../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
-  './groq': `export const GROQ_VISION_MODEL = 'vision';
+  './groq': `export const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
     export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
     export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
     export const isGroqAuthError = () => false;
-    export const modelForGroq = () => 'text';
-    export const toolsForGroq = (_messages, tools) => tools;
+    export const hasImage = (messages) => messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'));
+    export const modelForGroq = (messages) => (hasImage(messages) ? GROQ_VISION_MODEL : 'text');
+    export const toolsForGroq = (messages, tools) => (modelForGroq(messages) === GROQ_VISION_MODEL ? tools.filter((tool) => tool.type === 'function' || tool.type === 'mcp') : tools);
     export const groqChat = (...args) => globalThis.mockGroq.chat(...args);
     export const groqStream = (...args) => globalThis.mockGroq.stream(...args);`,
   './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
-    export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
+    export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }, { type: 'function', function: { name: 'browser_screenshot' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
     export const BROWSER_PLAN_TOOLS = [];
     export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }, { type: 'function', function: { name: 'delete_guide' } }];
@@ -756,5 +757,72 @@ test('a confirmed single tab is stated as confirmed, and unlisted content is mar
   await runOnce(user);
   assert.match(systemText(seen), /Tabs: 1 open \(confirmed by the session snapshot\)/);
   assert.match(systemText(seen), /Not confirmed: whether the page has hidden, off-screen, or unlisted content/);
+});
+
+// ── Phase 1: one image budget, and search that is never silently dropped ──
+const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+const chipsOf = (chatId = 'c1') => savedMessages(chatId).filter((m) => m.role === 'assistant').at(-1)?.chips ?? [];
+const imageUrls = (messages) => messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').map((p) => p.image_url.url) : []));
+
+test('a reply that asked for web search but carries an image says the search was not used', async () => {
+  const photo = { ...userMsg('u1', 'What is in this photo?'), images: [JPEG] };
+  seedChats([['c1', 'Chat', [photo]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('It looks like a desk.'));
+  await runOnce(photo);
+  assert.equal(lastPrompt().webSearchAvailable, false, 'the prompt says search is unavailable');
+  assert.deepEqual(offeredNames(seen[0].options).filter((n) => n === 'browser_search'), []);
+  const chip = chipsOf().find((c) => c.label === 'Web search not used');
+  assert.ok(chip, 'the skipped search is visible on the reply');
+  assert.equal(chip.ok, false);
+  assert.match(chip.detail, /not available when a reply includes an image, so this reply did not check current sources/);
+});
+
+test('a search that fails partway through is reported on the reply, not hidden', async () => {
+  const user = userMsg('u1', 'What changed in the news today?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  streamRounds({ text: 'Here is what I know.', toolCalls: [], webSearchSkipped: true, webSearchSkipReason: 'error' });
+  await runOnce(user);
+  const chip = chipsOf().find((c) => c.label === 'Web search not used');
+  assert.ok(chip);
+  assert.match(chip.detail, /failed partway through, so this reply continued without it and does not include a fresh web check/);
+});
+
+test('a plain text reply with search available shows no search notice', async () => {
+  const user = userMsg('u1', 'How much did I earn?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  streamRounds(say('Nothing to report.'));
+  await runOnce(user);
+  assert.equal(chipsOf().some((c) => c.label === 'Web search not used'), false);
+  assert.equal(chipsOf().some((c) => c.label === 'Image limit reached'), false);
+});
+
+test('an image over the model limit is reduced to the limit, the newest is kept, and the user is told', async () => {
+  const older = [1, 2, 3].map((n) => ({ ...userMsg(`h${n}`, `photo ${n}`), images: [`data:image/jpeg;base64,${Buffer.from(`old${n}`).toString('base64')}`] }));
+  const latest = userMsg('u-latest', 'Compare these with the page I have open.');
+  seedChats([['c1', 'Chat', [...older, latest]]]);
+  classifierReply('{"mode":"answer"}');
+  globalThis.browserSession = 'session-1';
+  const SHOT = 'data:image/jpeg;base64,c2NyZWVu';
+  globalThis.mockGroq.tool = async (name) => (name === 'browser_screenshot'
+    ? { label: 'Took a screenshot of the hosted browser', ok: true, detail: '', image: SHOT }
+    : { label: 'ok', ok: true, detail: '' });
+  const seen = streamRounds(call('browser_screenshot', {}, 's1'), say('Done.'));
+  // The whole conversation is the history here, so older photos reach the model as they would in the app.
+  await runner.startAiRun({ chatId: 'c1', chatTitle: 'Chat', history: [...older, latest] });
+  for (const [i, round] of seen.entries()) {
+    assert.ok(imageUrls(round.messages).length <= 3, `round ${i} sends at most 3 images`);
+  }
+  const second = imageUrls(seen[1].messages);
+  assert.equal(second.length, 3);
+  assert.equal(second.at(-1), SHOT, 'the newest screenshot is kept');
+  assert.equal(second.includes(older[0].images[0]), false, 'the oldest attached image is left out');
+  const chip = chipsOf().find((c) => c.label === 'Image limit reached');
+  assert.ok(chip, 'the user sees that an image was left out');
+  assert.match(chip.detail, /1 earlier image left out: the image model takes up to 3 images in one reply/);
+  globalThis.browserSession = null;
+  globalThis.mockGroq.tool = async (name, args, ctx) => { globalThis.toolCalls.push({ name, args, ctx }); return { label: 'ok', ok: true, detail: '' }; };
 });
 

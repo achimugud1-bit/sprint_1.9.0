@@ -9,8 +9,9 @@ import { Capacitor } from '@capacitor/core';
 import { useStore } from '../store/useStore';
 import { buildSystemPrompt, CLASSIFIER_PROMPT, type WriteBlock } from './aiPrompt';
 import {
-  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq, type ChatMsg,
+  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq, type ChatMsg, type WebSearchSkipReason,
 } from './groq';
+import { fitImageBudget, imageLimitFor } from './imageBudget';
 import { parseMode, type ChatMode } from './artifacts';
 import { addPlan, takePlan } from './plans';
 import { speak } from './speech';
@@ -28,6 +29,25 @@ import { browserContextBlock } from './browserContext';
 import { browserOrigin, isBrowserSiteTrusted } from './browserPreferences';
 
 const SCREENSHOT_NOTE = 'Screenshot of the hosted browser page.';
+
+/** What the user sees when a requested web search did not run. Stated plainly, so a reply cannot hide it. */
+function webSearchSkipChip(reason: WebSearchSkipReason): AiToolChip {
+  return {
+    label: 'Web search not used',
+    ok: false,
+    detail: reason === 'model_images'
+      ? 'Web search is not available when a reply includes an image, so this reply did not check current sources.'
+      : 'The web search failed partway through, so this reply continued without it and does not include a fresh web check.',
+  };
+}
+
+function imageLimitChip(omitted: number): AiToolChip {
+  return {
+    label: 'Image limit reached',
+    ok: false,
+    detail: `${omitted} earlier image${omitted === 1 ? '' : 's'} left out: the image model takes up to ${imageLimitFor(GROQ_VISION_MODEL)} images in one reply. The newest images were kept.`,
+  };
+}
 
 export type RunStatus = 'running' | 'stopping';
 
@@ -265,6 +285,10 @@ async function execute(
   let aborted = false;
   let failed = false;
   let webSearchSkipped = false;
+  // Why web search did not run for this reply, if it was asked for. Shown to the user as a chip.
+  let webSearchSkipReason: WebSearchSkipReason | undefined;
+  // The most images left out of any one request in this reply, to report to the user.
+  let imagesLeftOut = 0;
   let needsYou = false;
   let cause: string | undefined;
   const matchesTurn = () => sameTranscript(loadAiStore().chats.find((c) => c.id === chatId)?.messages, expected);
@@ -375,6 +399,11 @@ async function execute(
       // One web search, offered only in the first round, so Thiã learns the site before it acts.
       ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
     ]);
+    // Search asked for in this reply but not offered: the image model in use does not accept it.
+    if ((turnPrefs.researchMode || browserSearch) && mode !== 'chat' && !tools.some((tool) => tool.type === 'browser_search')) {
+      webSearchSkipReason = webSearchSkipReason ?? 'model_images';
+      webSearchSkipped = true;
+    }
     const allowedCalls = new Set(tools.flatMap((tool) => (tool.function ? [tool.function.name] : [])));
     const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
     const basePrompt = buildSystemPrompt({
@@ -407,7 +436,10 @@ async function execute(
       apiMsgs[0] = { role: 'system', content: progress.hasLedger ? `${systemPrompt}\n\n${progress.render()}` : systemPrompt };
       // Browser tasks think harder; the user accepts slower replies for a better result.
       const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
-      const { text: response, toolCalls, webSearchSkipped: skippedSearch } = await groqStream(apiMsgs, {
+      // Every image in this request (attachments and screenshots) shares the model's limit.
+      const budget = fitImageBudget(apiMsgs, imageLimitFor(modelForGroq(apiMsgs)));
+      imagesLeftOut = Math.max(imagesLeftOut, budget.omitted);
+      const { text: response, toolCalls, webSearchSkipped: skippedSearch, webSearchSkipReason: roundSkip } = await groqStream(budget.messages, {
         signal: ac.signal,
         tools: roundTools,
         deepThinking: turnPrefs.deepThinking,
@@ -418,6 +450,7 @@ async function execute(
         },
       });
       if (skippedSearch) webSearchSkipped = true;
+      if (roundSkip) webSearchSkipReason = webSearchSkipReason ?? roundSkip;
       ac.signal.throwIfAborted();
       if (!toolCalls.length) {
         const asksUser = /\?\s*$/.test(response.trim());
@@ -585,6 +618,9 @@ async function execute(
       return { status: 'failed', cause: reason };
     }
 
+    // A retried reply keeps its earlier chips, so each notice is added once.
+    if (webSearchSkipReason && !chips.some((c) => c.label === 'Web search not used')) chips.push(webSearchSkipChip(webSearchSkipReason));
+    if (imagesLeftOut > 0 && !chips.some((c) => c.label === 'Image limit reached')) chips.push(imageLimitChip(imagesLeftOut));
     let messageId: string | undefined;
     if (finalText || chips.length) {
       const assistant: AiMsg = {
