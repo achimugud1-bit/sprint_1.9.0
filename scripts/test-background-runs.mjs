@@ -113,8 +113,8 @@ const runnerMocks = {
   './aiTools': `export const READ_TOOLS = [{ type: 'function', function: { name: 'read_app' } }];
     export const BROWSER_READ_TOOLS = [{ type: 'function', function: { name: 'browser_inspect' } }];
     export const BROWSER_ACTION_TOOLS = [{ type: 'function', function: { name: 'browser_click_text' } }, { type: 'function', function: { name: 'browser_wait' } }];
-    export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }];
-    export const requiresApproval = (name, args) => name === 'save_guide' && !args?.taskId;
+    export const APP_TOOLS = [{ type: 'function', function: { name: 'update_touch' } }, { type: 'function', function: { name: 'save_guide' } }, { type: 'function', function: { name: 'delete_guide' } }];
+    export const requiresApproval = (name, args) => name === 'delete_guide' || (name === 'save_guide' && !args?.taskId);
     export const prepareApproval = (name, args, chatId) => { globalThis.prepareCalls.push(name); return { id: 'plan-1', chatId, summary: 'Save guide', steps: [], createdAt: 1, operation: { name, args } }; };
     export const executeTool = (...args) => globalThis.mockGroq.tool(...args);`,
   './aiPrompt': `export const CLASSIFIER_PROMPT = 'classify';
@@ -450,7 +450,7 @@ test('each browser tool runs its own action: clicks do not fall into screenshots
 });
 
 // ── write-tool gating: classifier, kill switch, retries, and explanations ─
-const WRITE_TOOLS = ['update_touch', 'save_guide'];
+const WRITE_TOOLS = ['update_touch', 'save_guide', 'delete_guide'];
 const offeredNames = (opts) => (opts?.tools ?? []).map((t) => t.function?.name ?? t.type);
 const offersWrites = (opts) => WRITE_TOOLS.some((name) => offeredNames(opts).includes(name));
 const setControl = (on) => localStorage.setItem('sc.ai.prefs', JSON.stringify({ controlEnabled: on }));
@@ -655,4 +655,49 @@ test('a refused write tells the model why: the request type could not be checked
   await runOnce(user);
   assert.deepEqual(toolResults(seen[1].messages), ['App changes are not available for this reply. Nothing was changed.']);
   assert.deepEqual(toolCalls, []);
+});
+
+test('a read-only retry cannot delete a guide, even when the request is clear', async () => {
+  const user = userMsg('u1', 'Delete the guide for Day 5');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(call('delete_guide', { dayN: 5 }), say('ok'));
+  await runner.startAiRun({ chatId: 'c1', chatTitle: 'Chat', history: [user], retry: { history: [user], readOnly: true } });
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.deepEqual(toolResults(seen[1].messages), ['App changes are not available for this reply. Nothing was changed.']);
+  assert.deepEqual(prepareCalls, []);
+  assert.deepEqual(toolCalls, []);
+});
+
+test('a guide deletion with AI control on is proposed for approval and never run directly', async () => {
+  const user = userMsg('u1', 'Delete the guide for Day 5');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  streamRounds(call('delete_guide', { dayN: 5 }), say('unused'));
+  await runOnce(user);
+  assert.deepEqual(prepareCalls, ['delete_guide']);
+  assert.deepEqual(toolCalls, []);
+  assert.match(savedMessages('c1').at(-1).text, /Review this change before approving it/);
+});
+
+test('a guide deletion is refused while AI control is off', async () => {
+  setControl(false);
+  const user = userMsg('u1', 'Delete the guide for Day 5');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action"}');
+  const seen = streamRounds(call('delete_guide', { dayN: 5 }), say('ok'));
+  await runOnce(user);
+  assert.deepEqual(toolResults(seen[1].messages), ['AI control is off in Settings. Nothing was changed.']);
+  assert.deepEqual(prepareCalls, []);
+  assert.deepEqual(toolCalls, []);
+});
+
+test('a guide deletion is not offered when the classifier could not confirm the request', async () => {
+  const user = userMsg('u1', 'Delete the guide for Day 5');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply(new Error('boom'));
+  const seen = streamRounds(call('delete_guide', { dayN: 5 }), say('ok'));
+  await runOnce(user);
+  assert.equal(offersWrites(seen[0].options), false);
+  assert.deepEqual(prepareCalls, []);
 });

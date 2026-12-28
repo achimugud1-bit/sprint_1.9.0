@@ -19,6 +19,10 @@ const mocks = {
   './browserService': `export const runActiveBrowserAction = async (action) => {
     globalThis.browserActions.push(action); return globalThis.browserResult;
   };`,
+  './supabase': `export async function getCloudSyncContext() {
+    if (globalThis.testCloudError) throw new Error('session unavailable');
+    return globalThis.testCloud ?? null;
+  }`,
 };
 const { outputFiles } = await build({
   absWorkingDir: root,
@@ -27,7 +31,7 @@ const { outputFiles } = await build({
     export * from './src/lib/aiPrompt';`, resolveDir: root, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'node', write: false,
   plugins: [{ name: 'mock-app', setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|browserService|supabase))$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: mocks[path] }));
   } }],
 });
@@ -50,7 +54,11 @@ beforeEach(() => {
   globalThis.testQueue = [];
   globalThis.browserActions = [];
   globalThis.browserResult = { page: { url: 'https://example.test', title: 'Example', text: 'Public page', elements: [] } };
+  globalThis.testCloud = null;
+  globalThis.testCloudError = false;
+  globalThis.silentDelete = false;
   globalThis.testApp = {
+    authEmail: null,
     selectedDay: 1,
     settings: { scenario: 'A', clearance: false },
     completion: {}, evidence: [], rituals: [],
@@ -60,6 +68,13 @@ beforeEach(() => {
     deleteTouch: async (id) => { testWrites.push(['delete touch', id]); },
     deleteMoney: async (id) => { testWrites.push(['delete money', id]); },
     saveTaskGuide: async (day, task, raw) => { testWrites.push(['task guide', day, task, raw]); },
+    deleteGuide: async (day, task) => {
+      testWrites.push(['delete guide', day, task ?? null]);
+      if (globalThis.silentDelete) return; // simulates a delete that storage does not confirm
+      const guide = testApp.guides[day];
+      if (task === undefined) { delete testApp.guides[day]; return; }
+      testApp.guides[day] = { ...guide, sections: guide.sections.filter((s) => s.taskId !== task) };
+    },
     saveGuide: async () => { throw new Error('Must never invoke the Groq-capable guide saver'); },
   };
 });
@@ -335,6 +350,7 @@ test('a blocked write tells the reply why, and only when writes are off', () => 
 
 // ── Settings copy must name every write tool the assistant has ─────────
 const CAPABILITY_COPY = {
+  delete_guide: /delete a Guide/,
   mark_task_done: /reopen/,
   log_touch: /log outreach/,
   log_money: /Money jobs/,
@@ -343,6 +359,7 @@ const CAPABILITY_COPY = {
   delete_entry: /edit or delete/,
   file_evidence: /Evidence/,
   save_guide: /save Guides/,
+  delete_guide: /delete a Guide/,
   save_ritual: /rituals/,
   open_day: /open another day/,
   change_settings: /scenario/,
@@ -368,4 +385,139 @@ test('every APP_TOOLS entry has a Settings description, and no description is le
   const names = APP_TOOLS.map((tool) => tool.function.name).sort();
   assert.deepEqual(names, Object.keys(CAPABILITY_COPY).sort(), 'add or remove the matching Settings copy when a write tool changes');
   for (const name of names) assert.match(copy, CAPABILITY_COPY[name], name);
+});
+
+// ── saved-guide deletion: confirmation, identifiers, verification ──────
+const guideFive = () => ({ dayN: 5, title: 'DAY 5', raw: '## DAY 5', updatedAt: 50, sections: [
+  { id: 'intro', title: 'Intro', body: 'Overview' },
+  { id: 't-d05-t1', title: 'TASK 1 · Find leads', body: 'Lead steps', taskId: 'd05-t1' },
+  { id: 't-d05-t2', title: 'TASK 2 · Send', body: 'Send steps', taskId: 'd05-t2' },
+] });
+const guideOne = () => ({ dayN: 1, title: 'DAY 1', raw: '## DAY 1', updatedAt: 0, sections: [
+  { id: 't-d01-t2', title: 'TASK 2 · Check', body: 'Check', taskId: 'd01-t2' },
+] });
+const seedGuides = () => { testApp.guides = { 5: guideFive(), 1: guideOne() }; };
+const sectionIds = (day) => (testApp.guides[day]?.sections ?? []).map((s) => s.id);
+
+test('a guide deletion is refused without an approved plan, and nothing is deleted', async () => {
+  seedGuides();
+  const result = await executeTool('delete_guide', { dayN: 5 }, { controlEnabled: true });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /approval/i);
+  assert.deepEqual(testWrites, []);
+  assert.ok(testApp.guides[5]);
+});
+
+test('an approved whole-day guide deletion removes the guide and reports it as verified gone', async () => {
+  seedGuides();
+  const plan = confirmed('delete_guide', { dayN: 5 });
+  assert.match(plan.summary, /Delete the whole guide for Day 5/);
+  const result = await execute(plan);
+  assert.equal(result.ok, true);
+  assert.equal(result.label, 'Guide deleted · Day 5');
+  assert.equal(testApp.guides[5], undefined);
+  assert.deepEqual(testWrites, [['delete guide', 5, null]]);
+});
+
+test('an approved task deletion removes only that task section', async () => {
+  seedGuides();
+  const plan = confirmed('delete_guide', { dayN: 5, taskId: 'd05-t1' });
+  const result = await execute(plan);
+  assert.equal(result.ok, true);
+  assert.deepEqual(sectionIds(5), ['intro', 't-d05-t2']);
+  assert.deepEqual(testWrites, [['delete guide', 5, 'd05-t1']]);
+});
+
+test('missing or invalid guide identifiers are refused before any approval is prepared', () => {
+  seedGuides();
+  for (const args of [{}, { dayN: 0 }, { dayN: 85 }, { dayN: '5' }, { dayN: 5, taskId: '' }, { dayN: 5, taskId: 7 }, { dayN: 5, extra: true }, { dayN: 9 }]) {
+    assert.equal(prepareApproval('delete_guide', args, 'chat-1'), null, JSON.stringify(args));
+  }
+  assert.deepEqual(testWrites, []);
+});
+
+test('a task must belong to the guide day it is deleted from, and have a section there', () => {
+  seedGuides();
+  // A misfiled section: a Day 5 task stored inside the Day 1 guide must still be refused for Day 1.
+  testApp.guides[1] = { ...guideOne(), sections: [...guideOne().sections, { id: 't-d05-t1', title: 'TASK 1', body: 'x', taskId: 'd05-t1' }] };
+  assert.equal(prepareApproval('delete_guide', { dayN: 1, taskId: 'd05-t1' }, 'chat-1'), null, 'task on another day');
+  seedGuides();
+  assert.equal(prepareApproval('delete_guide', { dayN: 5, taskId: 'd05-t9' }, 'chat-1'), null, 'no such section');
+  assert.equal(prepareApproval('delete_guide', { dayN: 5, taskId: 'task-two' }, 'chat-1'), null, 'not a task id');
+});
+
+test('Day 1 cannot be deleted whole, but its task sections can', () => {
+  seedGuides();
+  assert.equal(prepareApproval('delete_guide', { dayN: 1 }, 'chat-1'), null);
+  assert.ok(prepareApproval('delete_guide', { dayN: 1, taskId: 'd01-t2' }, 'chat-1'));
+});
+
+test('unrelated records are never changed by a guide deletion', async () => {
+  seedGuides();
+  const before = JSON.stringify({ touches: testApp.touches, money: testApp.money, settings: testApp.settings, completion: testApp.completion });
+  assert.equal((await execute(confirmed('delete_guide', { dayN: 5, taskId: 'd05-t2' }))).ok, true);
+  assert.equal((await execute(confirmed('delete_guide', { dayN: 1, taskId: 'd01-t2' }))).ok, true);
+  assert.deepEqual(sectionIds(5), ['intro', 't-d05-t1']);
+  assert.equal(JSON.stringify({ touches: testApp.touches, money: testApp.money, settings: testApp.settings, completion: testApp.completion }), before);
+  assert.ok(testWrites.every(([kind]) => kind === 'delete guide'));
+});
+
+test('an approval cannot be reused for a different guide or task', async () => {
+  seedGuides();
+  const plan = confirmed('delete_guide', { dayN: 5, taskId: 'd05-t1' });
+  const result = await execute(plan, 'delete_guide', { dayN: 5, taskId: 'd05-t2' });
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /does not match an active approval/);
+  assert.deepEqual(sectionIds(5), ['intro', 't-d05-t1', 't-d05-t2']);
+  assert.deepEqual(testWrites, []);
+});
+
+test('a guide changed after approval is not deleted', async () => {
+  seedGuides();
+  const plan = confirmed('delete_guide', { dayN: 5 });
+  testApp.guides[5] = { ...guideFive(), updatedAt: 99 };
+  const result = await execute(plan);
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /changed or was removed/);
+  assert.ok(testApp.guides[5]);
+  assert.deepEqual(testWrites, []);
+});
+
+test('verification: a delete that storage does not confirm is reported as a failure', async () => {
+  seedGuides();
+  globalThis.silentDelete = true;
+  const result = await execute(confirmed('delete_guide', { dayN: 5, taskId: 'd05-t1' }));
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /still saved/);
+});
+
+test('guide deletion is refused while AI control is off', async () => {
+  seedGuides();
+  const result = await executeTool('delete_guide', { dayN: 5 }, { controlEnabled: false });
+  assert.equal(result.ok, false);
+  assert.match(`${result.label} ${result.detail}`, /control is off/i);
+  assert.ok(testApp.guides[5]);
+});
+
+test('guide deletion is refused while the account syncs to the cloud, both when proposed and when approved', async () => {
+  seedGuides();
+  testApp.authEmail = 'owner@example.test';
+  assert.equal(prepareApproval('delete_guide', { dayN: 5 }, 'chat-1'), null, 'not proposed while signed in');
+  testApp.authEmail = null;
+  globalThis.testCloud = { uid: 'u1' };
+  const plan = confirmed('delete_guide', { dayN: 5 });
+  const result = await execute(plan);
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /not available while this account syncs/);
+  assert.ok(testApp.guides[5]);
+  assert.deepEqual(testWrites, []);
+});
+
+test('if the cloud check fails, guide deletion fails closed', async () => {
+  seedGuides();
+  globalThis.testCloudError = true;
+  const result = await execute(confirmed('delete_guide', { dayN: 5 }));
+  assert.equal(result.ok, false);
+  assert.ok(testApp.guides[5]);
+  assert.deepEqual(testWrites, []);
 });

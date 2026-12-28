@@ -1,5 +1,5 @@
 // An approval is one app-generated operation, not a model-authored instruction.
-export const APPROVAL_TOOLS = ['delete_entry', 'update_money', 'update_touch', 'save_guide'] as const;
+export const APPROVAL_TOOLS = ['delete_entry', 'update_money', 'update_touch', 'save_guide', 'delete_guide'] as const;
 export type ApprovalTool = (typeof APPROVAL_TOOLS)[number];
 export type JsonScalar = string | number | boolean | null;
 

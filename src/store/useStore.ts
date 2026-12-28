@@ -50,6 +50,8 @@ interface State {
   bumpSb: () => void;
   saveGuide: (dayN: number, raw: string) => Promise<number>;
   saveTaskGuide: (dayN: number, taskId: string, body: string) => Promise<void>;
+  /** Permanently removes a whole day guide, or one task section. Verified in storage before it returns. */
+  deleteGuide: (dayN: number, taskId?: string) => Promise<void>;
   selectDay: (n: number) => void;
   patchSettings: (patch: Partial<Settings>) => Promise<void>;
   toggleTask: (taskId: string, done: boolean) => Promise<void>;
@@ -163,6 +165,34 @@ export const useStore = create<State>((set, get) => ({
     const row: GuideRow = { dayN, title, raw: composeRaw(title, sections), sections, updatedAt: Date.now() };
     await saveRow(db.guides, 'guides', dayN, row);
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
+  },
+
+  deleteGuide: async (dayN, taskId) => {
+    const old = get().guides[dayN];
+    if (!old) throw new Error(`Day ${dayN} has no saved guide`);
+    if (taskId === undefined) {
+      // Day 1's starter guide is re-seeded on start-up when missing, so it cannot be removed whole.
+      if (dayN === 1) throw new Error('Day 1 keeps its starter guide; delete its task sections instead');
+      // Also drop queued guide uploads, so a pending save cannot bring the deleted guide back.
+      await db.transaction('rw', db.guides, db.outbox, async () => {
+        await db.guides.delete(dayN);
+        await db.outbox.filter((item) => item.tbl === 'guides' && item.rowId === String(dayN)).delete();
+      });
+    } else {
+      if (!old.sections.some((s) => s.taskId === taskId)) throw new Error(`Task ${taskId} has no saved guide on Day ${dayN}`);
+      const sections = old.sections.filter((s) => s.taskId !== taskId);
+      await saveRow(db.guides, 'guides', dayN, { ...old, sections, raw: composeRaw(old.title, sections), updatedAt: Date.now() });
+    }
+    // Verify in storage, not just in memory: the guide (or the task section) must be gone.
+    const stored = await db.guides.get(dayN);
+    const removed = taskId === undefined ? !stored : Boolean(stored && !stored.sections.some((s) => s.taskId === taskId));
+    if (!removed) throw new Error('The guide is still in storage after the delete');
+    set((s) => {
+      const guides = { ...s.guides };
+      if (stored) guides[dayN] = stored;
+      else delete guides[dayN];
+      return { guides };
+    });
   },
 
   hydrate: async () => {

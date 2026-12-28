@@ -18,6 +18,7 @@ import { consumePlanApproval, isApprovalTool, isJsonScalar, newPlanId, type Appr
 import type { ToolDef } from './groq';
 import { runActiveBrowserAction } from './browserService';
 import { formatBrowserToolFailure, sanitizeToolError } from './browserErrors';
+import { getCloudSyncContext } from './supabase';
 
 export interface ToolResult {
   label: string;
@@ -218,6 +219,21 @@ export const APP_TOOLS: ToolDef[] = [
   {
     type: 'function',
     function: {
+      name: 'delete_guide',
+      description: 'Permanently delete a saved guide. Give dayN for the whole day guide, or dayN with taskId to remove only that task’s section (the task must be on dayN). Needs the user to approve the exact deletion first. Day 1’s whole guide cannot be deleted; its task sections can. Not available while this account syncs to the cloud.',
+      parameters: {
+        type: 'object',
+        properties: {
+          dayN: { type: 'number', description: 'Day number of the guide (1-84)' },
+          taskId: { type: 'string', description: 'Only this task section, e.g. "d05-t1"' },
+        },
+        required: ['dayN'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'set_clearance',
       description: 'Turn the Client Work Clearance toggle ON or OFF (Settings → unlocks gated tasks).',
       parameters: {
@@ -245,6 +261,10 @@ const nullableDate: Rule = (v) => {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === v;
 };
 
+/** Day 1's bundled starter guide returns on start-up when missing, so its whole guide cannot be deleted. */
+const STARTER_DAY = 1;
+const dayNumber: Rule = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 84;
+
 const rules: Record<ApprovalTool, { required: string[]; fields: Record<string, Rule> }> = {
   delete_entry: { required: ['id', 'kind'], fields: { id: nonblank, kind: enumOf(['outreach', 'money']) } },
   update_money: { required: ['id'], fields: {
@@ -258,8 +278,9 @@ const rules: Record<ApprovalTool, { required: string[]; fields: Record<string, R
     target: nonblank, observation: text, notes: text, amount: (v) => v === null || number(v),
   } },
   save_guide: { required: ['raw'], fields: {
-    raw: nonblank, taskId: nonblank, dayN: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 84,
+    raw: nonblank, taskId: nonblank, dayN: dayNumber,
   } },
+  delete_guide: { required: ['dayN'], fields: { dayN: dayNumber, taskId: nonblank } },
 };
 
 function validateArgs(name: ApprovalTool, args: Record<string, unknown>): ScalarArgs | null {
@@ -286,6 +307,7 @@ export function taskDayFromId(taskId: string): number | null {
 
 /** Classify conservatively, even if the target is missing or the call is malformed. */
 export function requiresApproval(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'delete_guide') return true;
   if (name === 'save_guide') return !nonblank(args && Object.getOwnPropertyDescriptor(args, 'taskId')?.value);
   return name === 'delete_entry' ||
     (name === 'update_money' && !!args && (has(args, 'gross') || has(args, 'platform'))) ||
@@ -299,6 +321,28 @@ function displayValue(key: string, value: JsonScalar | undefined): string {
 }
 
 function targetFor(name: ApprovalTool, args: ScalarArgs, st: AppState) {
+  if (name === 'delete_guide') {
+    const dayN = Number(args.dayN);
+    const old = st.guides[dayN];
+    if (!old) return null;
+    if (typeof args.taskId === 'string') {
+      // The task must belong to this day and have a section in this guide.
+      if (taskDayFromId(args.taskId) !== dayN || !old.sections.some((s) => s.taskId === args.taskId)) return null;
+      return {
+        updatedAt: old.updatedAt,
+        snapshot: JSON.stringify(old),
+        summary: `Delete the guide for task ${args.taskId} on Day ${dayN}`,
+        steps: [`Section to remove:\n${guideText(old.sections, args.taskId, Infinity)}`],
+      };
+    }
+    if (dayN === STARTER_DAY) return null;
+    return {
+      updatedAt: old.updatedAt,
+      snapshot: JSON.stringify(old),
+      summary: `Delete the whole guide for Day ${dayN}`,
+      steps: [`Current guide:\n${guideText(old.sections, undefined, Infinity) || old.raw}`],
+    };
+  }
   if (name === 'save_guide') {
     const dayN = Number(args.dayN);
     const old = st.guides[dayN];
@@ -342,6 +386,7 @@ function targetFor(name: ApprovalTool, args: ScalarArgs, st: AppState) {
 export function prepareApproval(name: string, args: Record<string, unknown>, chatId: string): PendingPlan | null {
   if (typeof chatId !== 'string' || !chatId.trim() || !loadAiPrefs().controlEnabled ||
       !isApprovalTool(name) || !requiresApproval(name, args)) return null;
+  if (name === 'delete_guide' && useStore.getState().authEmail) return null;
   const checked = validateArgs(name, args);
   if (!checked) return null;
   const st = useStore.getState();
@@ -478,6 +523,15 @@ function browserActionFor(name: string, args: Record<string, unknown>, pointAllo
       return { ok: true, value: { action: 'wait', ms }, label: 'Waited for the page to settle' };
     }
     default: return { ok: false, message: `Unknown browser tool "${name}".` };
+  }
+}
+
+/** Guide deletes cannot reach the cloud yet, so they are refused while an account is connected. Fails closed. */
+async function cloudSyncActive(): Promise<boolean> {
+  try {
+    return (await getCloudSyncContext()) !== null;
+  } catch {
+    return true;
   }
 }
 
@@ -803,6 +857,25 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
         if (!approval || typeof args.dayN !== 'number') return fail('The approval needs a specific guide day.');
         const sections = await saveApprovedGuide(st, dayN, raw);
         return { label: `Guide saved · Day ${dayN} (${sections} sections)`, ok: true, detail: `Day ${dayN}` };
+      }
+
+      case 'delete_guide': {
+        const dayN = Number(args.dayN);
+        const taskId = typeof args.taskId === 'string' ? args.taskId : undefined;
+        if (await cloudSyncActive()) return fail('Guide deletion is not available while this account syncs to the cloud. Nothing was deleted.');
+        const before = st.guides[dayN];
+        if (!before) return fail(`Day ${dayN} has no saved guide. Nothing was deleted.`);
+        if (taskId !== undefined && !before.sections.some((s) => s.taskId === taskId)) {
+          return fail(`Day ${dayN} has no saved guide for ${taskId}. Nothing was deleted.`);
+        }
+        await st.deleteGuide(dayN, taskId);
+        // Verify against the store after the write, not the state we started from.
+        const after = useStore.getState().guides[dayN];
+        const gone = taskId === undefined ? !after : !after?.sections.some((s) => s.taskId === taskId);
+        if (!gone) return fail('The guide is still saved after the delete. Nothing was confirmed as deleted.');
+        return taskId === undefined
+          ? { label: `Guide deleted · Day ${dayN}`, ok: true, detail: `Day ${dayN}` }
+          : { label: `Guide deleted · ${taskId}`, ok: true, detail: `Day ${dayN}, task ${taskId}` };
       }
 
       case 'set_clearance': {
