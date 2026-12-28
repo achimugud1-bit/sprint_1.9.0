@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { fetchBrowserArchive } from './archive.mjs';
 import { browserUrl } from './policy.mjs';
 import { gateAction } from './approval-gate.mjs';
 import { createApprovalStore, hashValue } from './approval-tokens.mjs';
@@ -9,7 +10,7 @@ import {
   ALLOWED_KEYS, MAX_ELEMENTS, VIEWPORT_FALLBACK, activeControl, checkKeyPress, focusMatchesLastClick, hasLineBreak, indexIsLastClick, lastClickInfo, rememberClickFocus, clampPoint, clampScroll, clampWait, clickButtonFor, clickControl, clickTextMatch, describeTextMatch, drawCursor, elementAtPoint, goBackSafely, inspectPage, pointClickDecision, removeCursor,
   matchControlText, scrollPage, selectControlOption, typeIntoControl, inspectPageDetailed,
 } from './controls.mjs';
-import { decodeWorkspaceUpload, MAX_BROWSER_TRANSFER_BYTES, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
+import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 
 const sessions = new Map();
 // Pending approval tokens for consequential actions. Process-local, like sessions. Revoked when a session ends.
@@ -210,10 +211,8 @@ async function getDownload(sessionId, downloadId) {
   if (!status.ok) throw new Error('Could not retrieve the downloaded archive.');
   const result = await status.json();
   if (result.status !== 'completed' || typeof result.downloadsUrl !== 'string') throw new Error('The download archive is not ready yet. Try again shortly.');
-  const archive = await fetch(result.downloadsUrl, { signal: AbortSignal.timeout(30_000) });
-  if (!archive.ok) throw new Error('Could not download the browser archive.');
-  const bytes = Buffer.from(await archive.arrayBuffer());
-  if (bytes.length > MAX_BROWSER_TRANSFER_BYTES) throw new Error('The download archive exceeds the 25 MB workspace limit.');
+  // Streams with a hard 25 MB cap; throws (and returns no bytes) on refusal, interruption, or timeout.
+  const bytes = await fetchBrowserArchive(result.downloadsUrl);
   return { filename: 'hyperbrowser-downloads.zip', mimeType: 'application/zip', base64: bytes.toString('base64') };
 }
 
