@@ -33,7 +33,7 @@ export const WRITE_BLOCK_NOTE: Record<WriteBlock, string> = {
  * not be read. Defaults to `readable` when browserAvailable is set, and `none` otherwise.
  */
 export type BrowserSessionState = 'none' | 'readable' | 'unreadable';
-export type PromptOpts = { mode?: ChatMode; webSearchAvailable?: boolean; readToolsAvailable?: boolean; writeToolsAvailable?: boolean; writeBlock?: WriteBlock | null; browserAvailable?: boolean; browserActionsAvailable?: boolean; browserSession?: BrowserSessionState };
+export type PromptOpts = { mode?: ChatMode; webSearchAvailable?: boolean; researchTools?: boolean; researchUnavailable?: string | null; readToolsAvailable?: boolean; writeToolsAvailable?: boolean; writeBlock?: WriteBlock | null; browserAvailable?: boolean; browserActionsAvailable?: boolean; browserSession?: BrowserSessionState };
 
 /** The browser sentence. An open session is never described as closed when its page could not be read or it is not usable now. */
 function browserSentence(browserAvailable: boolean, browserActionsAvailable: boolean, browserSession: BrowserSessionState): string {
@@ -48,7 +48,7 @@ function browserSentence(browserAvailable: boolean, browserActionsAvailable: boo
   return 'A visible hosted browser is open. ';
 }
 
-export function buildSystemPrompt({ mode = 'answer', webSearchAvailable = false, readToolsAvailable = false, writeToolsAvailable = false, writeBlock = null, browserAvailable = false, browserActionsAvailable = false, browserSession }: PromptOpts = {}): string {
+export function buildSystemPrompt({ mode = 'answer', webSearchAvailable = false, researchTools = false, researchUnavailable = null, readToolsAvailable = false, writeToolsAvailable = false, writeBlock = null, browserAvailable = false, browserActionsAvailable = false, browserSession }: PromptOpts = {}): string {
   const browserState: BrowserSessionState = browserSession ?? (browserAvailable ? 'readable' : 'none');
   const prefs = loadAiPrefs();
   const s = useStore.getState();
@@ -75,9 +75,13 @@ export function buildSystemPrompt({ mode = 'answer', webSearchAvailable = false,
       : 'This reply is read-only. Never call a write tool or say you applied a change.',
     !writeToolsAvailable && writeBlock ? WRITE_BLOCK_NOTE[writeBlock] : '',
     'For a draft request, draft only; do not send it or change the app.',
-    webSearchAvailable
-      ? 'Use browser_search for current facts, not for timeless questions or app data. Cite sources with Markdown links; do not send app details in search queries.'
-      : 'Web search is unavailable for this reply. Do not claim to have checked current sources.',
+    researchTools
+      ? 'Web research is available through research_search and research_read. For current or unfamiliar topics, search, read the most relevant sources, compare them, then answer. Stop when you can answer; each reply has limits. Cite each sourced claim with its source id, such as [S1]. Structure research answers as: Conclusion; Established (sources agree); Conflicting or uncertain; Sources read and sources not checked. Say when a source was only a search snippet. Never claim a source was read unless it was read in this reply or its record says it was. Never invent a source, title, address, or date. Do not put app details in search queries.'
+      : webSearchAvailable
+        ? 'Use browser_search for current facts, not for timeless questions or app data. Cite sources with Markdown links; do not send app details in search queries.'
+        : researchUnavailable
+          ? `Web research is unavailable for this reply: ${researchUnavailable} Do not claim to have checked current sources.`
+          : 'Web search is unavailable for this reply. Do not claim to have checked current sources.',
     'Format replies in clean Markdown. Keep Markdown tables concise without HTML tags such as <br>; use commas or semicolons inside cells.',
     'For a standalone page, CSV, or long document, put the complete content in one fenced html, csv, or md code block so the app can open it. For guides, use ### headings per task.',
     prefs.customInstructions.trim()

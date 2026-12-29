@@ -12,6 +12,8 @@ export interface AiToolChip {
   detail?: string;
 }
 
+import type { ResearchSource } from './research';
+
 export interface AiMsg {
   id: string;
   role: 'user' | 'assistant';
@@ -23,6 +25,8 @@ export interface AiMsg {
   chips?: AiToolChip[]; // app-control actions executed for this reply
   error?: boolean;
   docs?: { name: string; text: string }[]; // attached files (text-extracted, wave 2)
+  // Research sources known to this chat up to and including this reply (ids are stable). Kept apart from the text.
+  sources?: ResearchSource[];
 }
 
 export interface AiChat {

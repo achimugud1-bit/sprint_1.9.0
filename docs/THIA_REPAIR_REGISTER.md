@@ -1,0 +1,46 @@
+# THIA Repair Register
+
+Cumulative list of minor, manageable, non-blocking issues found during the phased work. Nothing here is repaired in the phase that
+finds it. Each item is reviewed at the start of a later phase that touches its area.
+
+Status key: **Open** = not started. **Deferred** = accepted for now, with a reason. **Partly addressed** = a later phase changed part of it.
+
+Restoration note: the Phase 1 register was kept outside the repository and was lost when the sandbox was reset. RR-01 to RR-15
+were restored from the Phase 1 record. RR-02 was corrected on restoration, because backups do include chat text and attachment bytes.
+
+## Phase 1 (research and privacy foundations, image budget, browser context)
+
+| ID | Area | Issue | Found in | Status |
+|----|------|-------|----------|--------|
+| RR-01 | Privacy | The Groq key sits in `localStorage` (`sc.groq.key`), so any script running in the app's origin can read it. Settings now states where it is stored and sent. A stronger custody model belongs to the credential-gateway phase. | Phase 1 privacy review | Deferred (roadmap: credential custody) |
+| RR-02 | Privacy | Backups include AI chat text and attachment file bytes (base64), per `backupFormat.ts`. Settings does not say so; the only backup statement is that the Groq key is left out. | Phase 1 privacy review | Open |
+| RR-03 | Privacy | Groq's data-retention and training terms were not checked against official documentation. Settings says what is sent, but makes no claim about retention. | Phase 1 privacy review | Open (verify provider terms) |
+| RR-04 | Research | Web search sources (citations) are not captured or shown separately for the built-in search. | Phase 0 code review | Partly addressed in Phase 2 (independent research records its sources; built-in search still does not) |
+| RR-05 | Research | Groq citation markers may reach the user raw. Not verified in a live reply. | Phase 0 hypothesis H2 | Open (verify) |
+| RR-06 | Images | Qwen 3.8 is a Groq preview model. Its image-error response shape is not verified against a live error. | Phase 0 hypothesis H3 | Open (verify) |
+| RR-07 | Images | When a reply exceeds the image limit, the oldest image is left out and the user is told, but the user cannot choose which image to keep. | Phase 1 image budget | Deferred (UX choice) |
+| RR-08 | Browser | The read-only browser session route was tested with mocks and a real browser, but not end to end against a live Hyperbrowser session. | Phase 1 Task 1 | Open (live verification) |
+| RR-09 | Browser | After a reload, the page text is empty until the next inspection; controls appear only if the service still holds the last inspection for the same address. | Phase 1 Task 1 | Deferred (by design) |
+| RR-10 | Browser | Tab listing is read-only. Thiã acts only on the active tab; no tab switching. | Phase 1 Task 1 | Deferred (scope) |
+| RR-11 | Browser | Dialog detection covers standard dialog markup only (`role=dialog`, `alertdialog`, `dialog[open]`, `aria-modal`). Non-ARIA overlays are not reported. | Phase 0 code review | Open |
+| RR-12 | Browser | The browser service has no committed lockfile, so `npm ci` in `browser-service` fails. `npm install` works, and its lockfile is not committed. | Phase 1 setup | Open |
+| RR-13 | Documents | Scanned PDFs have no OCR; their text is empty. | Phase 0 code review | Open |
+| RR-14 | Deployment | The browser service must be redeployed for the read-only session route to reach users. The web app needs a Vercel production build. Neither was deployed in Phase 1. | Phase 1 Task 1 | Open (deployment owner decision) |
+| RR-15 | Prompt | The model is still told "The hosted browser is not open" in the no-session case. This is correct, but the wording was not reviewed against live replies. | Phase 1 follow-up | Open (review) |
+
+## Phase 2 (independent research, deep research, sources, citations, continuity)
+
+| ID | Area | Issue | Found in | Status |
+|----|------|-------|----------|--------|
+| RR-16 | Research | The built-in search fallback (used by text models when independent research is off or unavailable) returns no source list, so its citations are neither recorded nor checked. | Phase 2 | Open |
+| RR-17 | Research | Research provider calls are bounded by timeouts (25 s search, 40 s read), but a call in flight is not cancelled when the user stops the reply. | Phase 2 | Open |
+| RR-18 | Research | Code checks that each citation id exists and was recorded. It does not check that the cited source supports the sentence. Claim support depends on the model. | Phase 2 | Open |
+| RR-19 | Research | Source reliability is handled by prompt guidance only. There is no domain or quality scoring. | Phase 2 | Deferred (no quality model yet) |
+| RR-20 | Research | Tavily plan limits, pricing, and quota were not verified against official pricing pages. Only the API reference was fetched. | Phase 2 | Open (verify before enabling for users) |
+| RR-21 | Privacy | Tavily's data retention and training terms were not verified. Settings now says search queries and page addresses go to Tavily. | Phase 2 | Open (verify provider terms) |
+| RR-22 | Research | The read route accepts any valid https address from a signed-in caller. The app only asks for listed sources, but the service does not enforce that. | Phase 2 | Open |
+| RR-23 | Research | The research chips, the Sources list under replies, and the "not used" notice have been tested as logic and source text, not checked in a live browser UI. | Phase 2 | Open (UI check) |
+| RR-24 | Research | Research status costs one request per reply (cached for 60 s). A signed-out text-model user silently gets built-in search, with no source list. | Phase 2 | Deferred (by design, documented) |
+| RR-25 | Deployment | The browser service needs `TAVILY_API_KEY` set and must be redeployed before research works for users. Until then research reports "not set up". | Phase 2 | Open (deployment owner) |
+| RR-26 | Research | Sources saved on each reply can grow (up to 30 per chat) and sync with chats. Excerpts are capped at 400 characters. | Phase 2 | Deferred (size is bounded) |
+| RR-27 | Security | `RenderMd` turned any `[text](url)` in a reply into a link with no scheme check. Phase 2 restricted clickable links to http(s). Recorded here because the change touches reply rendering. | Phase 2 | Partly addressed (only http(s) links are clickable; the renderer is not otherwise reviewed) |

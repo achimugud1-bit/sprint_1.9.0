@@ -27,10 +27,21 @@ import { pushChat } from './aiSync';
 import { activeBrowserSessionId, browserContextSnapshot, lastBrowserPageUrl, type BrowserContextSnapshot } from './browserService';
 import { browserContextBlock } from './browserContext';
 import { browserOrigin, isBrowserSiteTrusted } from './browserPreferences';
+import { RESEARCH_TOOLS, RESEARCH_TOOL_NAMES, ResearchLedger, researchPromptBlock, researchUnavailableText, resolveCitations, runResearchTool, seedFromMessages, type ResearchSource, type ResearchStatus } from './research';
+import { defaultResearchApi as researchApi } from './researchService';
 
 const SCREENSHOT_NOTE = 'Screenshot of the hosted browser page.';
 
 /** What the user sees when a requested web search did not run. Stated plainly, so a reply cannot hide it. */
+/** Research that could not run for this reply, with the reason the service gave. */
+function researchUnavailableChip(reason: Extract<ResearchStatus, { available: false }>['reason']): AiToolChip {
+  return {
+    label: 'Web research not used',
+    ok: false,
+    detail: `${researchUnavailableText(reason)} This reply answered without checking current sources.`,
+  };
+}
+
 function webSearchSkipChip(reason: WebSearchSkipReason): AiToolChip {
   return {
     label: 'Web search not used',
@@ -287,6 +298,10 @@ async function execute(
   let webSearchSkipped = false;
   // Why web search did not run for this reply, if it was asked for. Shown to the user as a chip.
   let webSearchSkipReason: WebSearchSkipReason | undefined;
+  // Why research could not run for this reply (the service said so). Shown to the user as a chip.
+  let researchSkipReason: Extract<ResearchStatus, { available: false }>['reason'] | undefined;
+  // The sources this reply can cite: the chat's earlier sources plus any found here. Null when research is off.
+  let ledger: ResearchLedger | null = null;
   // The most images left out of any one request in this reply, to report to the user.
   let imagesLeftOut = 0;
   let needsYou = false;
@@ -390,8 +405,13 @@ async function execute(
     patch(chatId, { maxSteps: maxRounds });
     // Browser tasks get one web search, in the first round only. Research mode keeps its own search.
     const browserSearch = browserActions && !turnPrefs.researchMode;
+    // Research runs through the independent service when it is available, for every model. If it is not,
+    // a text model keeps its built-in search, and the reply says when research could not run.
+    const research: ResearchStatus = turnPrefs.researchMode && mode !== 'chat' ? await researchApi.status() : { available: false, reason: 'not_configured' };
+    const researchOn = research.available;
     const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
-      ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
+      ...(researchOn ? RESEARCH_TOOLS : []),
+      ...(!researchOn && turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
       ...READ_TOOLS,
       ...(browserEnabled ? BROWSER_READ_TOOLS : []),
       ...(canWrite ? APP_TOOLS : []),
@@ -399,19 +419,27 @@ async function execute(
       // One web search, offered only in the first round, so Thiã learns the site before it acts.
       ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
     ]);
-    // Search asked for in this reply but not offered: the image model in use does not accept it.
-    if ((turnPrefs.researchMode || browserSearch) && mode !== 'chat' && !tools.some((tool) => tool.type === 'browser_search')) {
+    const nativeSearchOffered = tools.some((tool) => tool.type === 'browser_search');
+    // Built-in search asked for by a browser task, but not offered: the image model in use does not accept it.
+    if (browserSearch && mode !== 'chat' && !nativeSearchOffered) {
       webSearchSkipReason = webSearchSkipReason ?? 'model_images';
       webSearchSkipped = true;
     }
+    // Research asked for, but neither the service nor the built-in search could run for this reply.
+    if (turnPrefs.researchMode && mode !== 'chat' && !research.available && !nativeSearchOffered) {
+      researchSkipReason = research.reason;
+    }
+    patch(chatId, { researchPaused: !researchOn && !nativeSearchOffered && turnPrefs.researchMode && mode !== 'chat' });
     const allowedCalls = new Set(tools.flatMap((tool) => (tool.function ? [tool.function.name] : [])));
-    const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
+    const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : []), ...RESEARCH_TOOLS].map((tool) => tool.function?.name));
     const basePrompt = buildSystemPrompt({
       mode: !canWrite && mode === 'action' ? 'answer' : mode,
       writeToolsAvailable: canWrite,
       writeBlock,
       readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
-      webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
+      webSearchAvailable: nativeSearchOffered,
+      researchTools: researchOn,
+      researchUnavailable: researchSkipReason && !research.available ? researchUnavailableText(research.reason) : null,
       browserAvailable: browserEnabled,
       browserActionsAvailable: browserActions,
       // From the live check: a saved session that cannot be read is not described as a closed browser.
@@ -422,6 +450,8 @@ async function execute(
       ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.filter((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX)).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
       : basePrompt;
     const apiMsgs: ChatMsg[] = [{ role: 'system', content: systemPrompt }, ...conversation];
+    // The sources this chat already knows (from earlier replies, marked as not re-checked) plus any found in this reply.
+    ledger = research.available ? new ResearchLedger(seedFromMessages(history)) : null;
     const failures = new Map<string, number>();
     let pendingImage: string | null = null;
     let completed = false;
@@ -433,7 +463,8 @@ async function execute(
     rounds: for (let round = 0; round < maxRounds; round++) {
       ac.signal.throwIfAborted();
       // Every round sees the task's verified progress, so it continues from the last verified step.
-      apiMsgs[0] = { role: 'system', content: progress.hasLedger ? `${systemPrompt}\n\n${progress.render()}` : systemPrompt };
+      const researchSection = ledger ? researchPromptBlock(ledger) : '';
+      apiMsgs[0] = { role: 'system', content: [systemPrompt, progress.hasLedger ? progress.render() : '', researchSection].filter(Boolean).join('\n\n') };
       // Browser tasks think harder; the user accepts slower replies for a better result.
       const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
       // Every image in this request (attachments and screenshots) shares the model's limit.
@@ -482,6 +513,15 @@ async function execute(
             ? (writeBlock === 'control_off' ? 'AI control is off in Settings. Nothing was changed.' : 'App changes are not available for this reply. Nothing was changed.')
             : 'This tool or its arguments are not allowed for this reply.';
           apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: refusal }) });
+          continue;
+        }
+        if (ledger && RESEARCH_TOOL_NAMES.has(name)) {
+          // Research: reads only. It is recorded as a chip, not as an app change, and never needs approval.
+          const out = await runResearchTool(name, args, ledger, researchApi);
+          ac.signal.throwIfAborted();
+          chips.push(out.chip);
+          patch(chatId, { step: out.step });
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: out.chip.ok, result: out.modelText }) });
           continue;
         }
         if (requiresApproval(name, args)) {
@@ -620,12 +660,24 @@ async function execute(
 
     // A retried reply keeps its earlier chips, so each notice is added once.
     if (webSearchSkipReason && !chips.some((c) => c.label === 'Web search not used')) chips.push(webSearchSkipChip(webSearchSkipReason));
+    if (researchSkipReason && !chips.some((c) => c.label === 'Web research not used')) chips.push(researchUnavailableChip(researchSkipReason));
+    // Citations: [S1]-style markers become links to the recorded source. A marker with no recorded source is reported.
+    let replySources: ResearchSource[] | undefined;
+    if (ledger && ledger.size > 0) {
+      const all = ledger.list();
+      const resolved = resolveCitations(finalText, all);
+      finalText = resolved.text;
+      replySources = all;
+      if (resolved.unknown.length && !chips.some((c) => c.label === 'Unlisted source cited')) {
+        chips.push({ label: 'Unlisted source cited', ok: false, detail: `The reply cited ${resolved.unknown.join(', ')}, which is not in this chat's source list. Treat that claim as unchecked.` });
+      }
+    }
     if (imagesLeftOut > 0 && !chips.some((c) => c.label === 'Image limit reached')) chips.push(imageLimitChip(imagesLeftOut));
     let messageId: string | undefined;
     if (finalText || chips.length) {
       const assistant: AiMsg = {
         ...draft, text: finalText, ts: Date.now(), chips: chips.length ? [...chips] : undefined,
-        planId: proposed, error: failed || aborted,
+        planId: proposed, error: failed || aborted, ...(replySources ? { sources: replySources } : {}),
       };
       messageId = assistant.id;
       const commitResult = saveReply(assistant);

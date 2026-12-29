@@ -30,6 +30,7 @@ import UserChatMessage from '../components/UserChatMessage';
 import AiWorkspace from '../components/AiWorkspace';
 import type { BrowserSession } from '../lib/browserService';
 import { formatToolChip } from '../lib/browserErrors';
+import { sourceNotes, type ResearchSource } from '../lib/research';
 
 const MAX_ATTS = MAX_CHAT_IMAGES;
 
@@ -70,6 +71,28 @@ function hhmm(ts: number): string {
 }
 
 /** Ask AI — streaming chat page with app-control tools, multi-chat, voice. */
+
+/** The sources a reply cites, listed under it. Only https addresses become links; each line says how it was checked. */
+function ReplySources({ text, sources }: { text: string; sources: ResearchSource[] }) {
+  const cited = sources.filter((source) => text.includes(`[${source.id}](`));
+  if (cited.length === 0) return null;
+  return (
+    <div className="ai-sources mt-3 border-t border-line pt-2 text-xs text-muted">
+      <p className="font-semibold text-cream">Sources</p>
+      <ol className="list-decimal space-y-1 pl-5">
+        {cited.map((source) => (
+          <li key={source.id}>
+            {source.url.startsWith('https://')
+              ? <a href={source.url} target="_blank" rel="noreferrer" className="text-green underline break-all">{source.id} · {source.title}</a>
+              : <span>{source.id} · {source.title}</span>}
+            <span className="block">{sourceNotes(source)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export default function AiChat() {
   const toast = useStore((s) => s.toast);
   const pendingImages = useStore((s) => s.pendingImages);
@@ -802,7 +825,8 @@ export default function AiChat() {
     return modelForGroq(buildChatContext(history));
   }, [atts, chat.messages, editingMessageId, hasDraft]);
   const outgoingModel = currentReply?.model ?? draftModel;
-  const researchPaused = currentReply?.researchPaused ?? (prefs.researchMode && outgoingModel === GROQ_VISION_MODEL);
+  // Research is paused only when it cannot run for this reply (a reason is recorded on the reply), never for image replies alone.
+  const researchPaused = currentReply?.researchPaused ?? false;
   const messages = currentReply && !chat.messages.some((m) => m.id === currentReply.message.id)
     ? currentReply.replaceId
       ? chat.messages.map((m) => m.id === currentReply.replaceId ? currentReply.message : m)
@@ -966,7 +990,7 @@ export default function AiChat() {
       <Link to="/settings" onClick={closeSidebar} className="ai-sidebar-toggle rounded-lg">AI control <span className="text-xs text-muted">{prefs.controlEnabled ? 'On' : 'Off'}</span></Link>
       <button className="ai-sidebar-toggle rounded-lg" onClick={() => setPrefs({ ...prefs, deepThinking: !prefs.deepThinking })} aria-pressed={prefs.deepThinking}><span>Deep thinking</span><span className="text-xs text-muted">{prefs.deepThinking ? 'On' : 'Off'}</span></button>
       {outgoingModel === GROQ_VISION_MODEL && prefs.deepThinking && <p className="px-2 py-1 text-xs text-muted">Image replies use balanced thinking.</p>}
-      {researchPaused && <p className="px-2 py-1 text-xs text-muted">Web research is paused for replies that use images. Use a text-only chat to search.</p>}
+      {researchPaused && <p className="px-2 py-1 text-xs text-muted">Web research is unavailable for this reply, so it will not check current sources.</p>}
       <p className="px-2 py-2 text-xs text-muted break-words">Day {selectedDay} of 84 · {outgoingModel}</p>
     </details>
   </ChatSidebar>;
@@ -1059,6 +1083,7 @@ export default function AiChat() {
                 {!isStreaming && !m.error && searchSkippedIds.has(m.id) && (
                   <p className="ai-search-notice">Web search failed on Groq, so this reply continued without searching the web.</p>
                 )}
+                {!isStreaming && m.role === 'assistant' && m.sources?.length ? <ReplySources text={m.text} sources={m.sources} /> : null}
                 {showRetryNotice && retryError && (
                   <div className="ai-retry-notice" role="alert">
                     <p>Could not retry: {retryError.text} Your previous reply was kept.</p>

@@ -9,6 +9,7 @@ Deploy `browser-service/` as a single long-running Node 22+ service. Install its
 Set these service environment variables:
 
 - `HYPERBROWSER_API_KEY`: secret API key from Hyperbrowser. Never put this in the web build or GitHub variables.
+- `TAVILY_API_KEY`: secret API key for the web research provider (Tavily). Optional: without it, research reports as not set up and the browser keeps working. Never put this in the web build or GitHub variables.
 - `BROWSER_WORKSPACE_ORIGINS`: comma-separated exact HTTPS origins allowed to call the service, for example `https://sprint.example.com`.
 - `PORT`: optional; defaults to `8787`.
 
@@ -29,3 +30,5 @@ Starting a hosted browser is a deliberate user action. The live view can be watc
 File transfers are explicit: choose a file already in the local workspace, choose the visible file-input target, and confirm before sending it to the site. Browser downloads are archived by Hyperbrowser and may be saved back into the local workspace after the archive is ready. Transfers are limited to 25 MB. This moves file bytes through the app service and Hyperbrowser, so review the destination and Hyperbrowser usage before confirming. The activity panel records action type, site origin, and outcome only; it does not store typed text or file contents. Local files and site trust settings are not synced or backed up.
 
 Hyperbrowser usage may incur charges under its current plan. Review its current pricing and session limits before configuring the service. Keep the service URL on HTTPS and restrict `BROWSER_WORKSPACE_ORIGINS` to the exact deployed web origin.
+
+Web research routes (`/api/research/status`, `/api/research/search`, `/api/research/read`) need the same signed-in session and allowed origin as the browser routes. Search queries and the https page addresses the app reads are sent to Tavily. Review Tavily's current terms and plan limits before relying on it.

@@ -20,12 +20,13 @@ test('the Settings key copy no longer says "never shared" and states where the k
   assert.doesNotMatch(settings, /never shared/);
   assert.match(settings, /The key is stored only\s+in this browser on this device and is left out of backups\./);
   assert.match(settings, /It is sent to Groq with each AI request/);
-  assert.match(settings, /Groq receives the\s+chat text, attached files and images, hosted-browser screenshots, and any web searches Thiã makes\./);
+  assert.match(settings, /Groq receives the\s+chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes\./);
 });
 
 test('the Settings footer names every external service the app uses', () => {
   assert.match(settings, /Data: AI requests go to Groq\./);
   assert.match(settings, /Hosted browser sessions run on Hyperbrowser through the browser service\./);
+  assert.match(settings, /sends search queries and the addresses of pages it reads\s+to Tavily, a search provider, through the browser service\./);
   assert.match(settings, /sync to the app’s Supabase backend\./);
   // The sync table list is the source for what is said about cloud sync.
   const tables = read('src/lib/syncRecords.ts');
@@ -46,3 +47,9 @@ test('the Workspace no longer says files stay on the device, and says where a fi
   assert.match(workspace, /Files are kept in this browser on this device\./);
   assert.match(workspace, /A file goes to Groq when you attach it to a chat, and to the hosted browser when you upload it to a page\./);
 });
+
+test('the reply renderer only makes web links clickable, so a javascript: link written into a reply stays plain text', () => {
+  const md = read('src/components/RenderMd.tsx');
+  assert.match(md, /if \(mm && \/\^https\?:\\\/\\\/\/i\.test\(mm\[2\]\)\)/);
+});
+

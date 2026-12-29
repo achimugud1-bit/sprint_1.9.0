@@ -102,6 +102,11 @@ test('browser actions stay off when AI control is disabled', async () => {
 // ── background runner, with model, tools, and persistence doubles ───────
 const runnerMocks = {
   '../store/useStore': 'export const useStore = { getState: () => globalThis.testStore };',
+  './researchService': `export const defaultResearchApi = {
+    status: async () => (globalThis.mockResearch?.status ? globalThis.mockResearch.status() : { available: false, reason: 'not_signed_in' }),
+    search: async (query) => (globalThis.mockResearch?.search ? globalThis.mockResearch.search(query) : []),
+    read: async (urls) => (globalThis.mockResearch?.read ? globalThis.mockResearch.read(urls) : []),
+  };`,
   './groq': `export const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
     export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
     export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
@@ -133,7 +138,7 @@ const runnerMocks = {
 const runnerPlugin = {
   name: 'runner-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|speech|plans|aiSync)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|researchService|speech|plans|aiSync)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
   },
 };
@@ -764,18 +769,37 @@ const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 const chipsOf = (chatId = 'c1') => savedMessages(chatId).filter((m) => m.role === 'assistant').at(-1)?.chips ?? [];
 const imageUrls = (messages) => messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').map((p) => p.image_url.url) : []));
 
-test('a reply that asked for web search but carries an image says the search was not used', async () => {
+test('a reply with an image and no research service says research did not run, and offers no built-in search', async () => {
   const photo = { ...userMsg('u1', 'What is in this photo?'), images: [JPEG] };
   seedChats([['c1', 'Chat', [photo]]]);
   classifierReply('{"mode":"answer"}');
+  globalThis.mockResearch = { status: async () => ({ available: false, reason: 'not_signed_in' }) };
   const seen = streamRounds(say('It looks like a desk.'));
   await runOnce(photo);
-  assert.equal(lastPrompt().webSearchAvailable, false, 'the prompt says search is unavailable');
-  assert.deepEqual(offeredNames(seen[0].options).filter((n) => n === 'browser_search'), []);
-  const chip = chipsOf().find((c) => c.label === 'Web search not used');
-  assert.ok(chip, 'the skipped search is visible on the reply');
+  assert.equal(lastPrompt().webSearchAvailable, false, 'the prompt says built-in search is unavailable');
+  assert.deepEqual(offeredNames(seen[0].options).filter((n) => n === 'browser_search' || n.startsWith('research_')), []);
+  assert.equal(lastPrompt().researchTools, false);
+  assert.equal(lastPrompt().researchUnavailable, 'Sign in to cloud sync to use web research.', 'the prompt is told why research cannot run');
+  const chip = chipsOf().find((c) => c.label === 'Web research not used');
+  assert.ok(chip, 'the research that did not run is visible on the reply');
   assert.equal(chip.ok, false);
-  assert.match(chip.detail, /not available when a reply includes an image, so this reply did not check current sources/);
+  assert.match(chip.detail, /Sign in to cloud sync to use web research\. This reply answered without checking current sources\./);
+  globalThis.mockResearch = null;
+});
+
+test('an image reply still gets research when the service is available', async () => {
+  const photo = { ...userMsg('u1', 'What is in this photo, and is the brand still sold?'), images: [JPEG] };
+  seedChats([['c1', 'Chat', [photo]]]);
+  classifierReply('{"mode":"answer"}');
+  globalThis.mockResearch = { status: async () => ({ available: true }) };
+  const seen = streamRounds(say('It looks like a desk.'));
+  await runOnce(photo);
+  const offered = offeredNames(seen[0].options);
+  assert.ok(offered.includes('research_search') && offered.includes('research_read'), 'the image model is offered research');
+  assert.equal(lastPrompt().researchTools, true);
+  assert.equal(offered.includes('browser_search'), false, 'built-in search is not used when research is available');
+  assert.equal(chipsOf().some((c) => c.label === 'Web research not used'), false);
+  globalThis.mockResearch = null;
 });
 
 test('a search that fails partway through is reported on the reply, not hidden', async () => {
@@ -826,3 +850,74 @@ test('an image over the model limit is reduced to the limit, the newest is kept,
   globalThis.mockGroq.tool = async (name, args, ctx) => { globalThis.toolCalls.push({ name, args, ctx }); return { label: 'ok', ok: true, detail: '' }; };
 });
 
+
+// ── Phase 2: research through the real runner, with a fake research service ──
+const HIT = { title: 'Acme recall notice', url: 'https://news.example.org/acme-recall', snippet: 'Acme recalled the X1 in March.', publishedAt: '2026-03-14' };
+const researchService = (over = {}) => {
+  globalThis.mockResearch = {
+    status: async () => ({ available: true }),
+    search: async () => [HIT],
+    read: async (urls) => urls.map((url) => ({ url, status: 'read', content: 'Acme recalled the X1 model on 14 March 2026 because of a battery fault.' })),
+    ...over,
+  };
+};
+
+test('a research reply cites recorded sources, saves them with the reply, and reports each step', async () => {
+  const user = userMsg('u1', 'Was the Acme X1 recalled?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  researchService();
+  const seen = streamRounds(
+    call('research_search', { query: 'Acme X1 recall 2026' }, 'r1'),
+    call('research_read', { source: 'S1' }, 'r2'),
+    say('Yes, it was recalled in March 2026 [S1]. The affected units are not stated [S9].'),
+  );
+  await runOnce(user);
+  const reply = savedMessages('c1').filter((m) => m.role === 'assistant').at(-1);
+  assert.equal(reply.sources.length, 1);
+  assert.deepEqual(
+    { id: reply.sources[0].id, url: reply.sources[0].url, publishedAt: reply.sources[0].publishedAt, checkedBy: reply.sources[0].checkedBy },
+    { id: 'S1', url: HIT.url, publishedAt: '2026-03-14', checkedBy: 'read' },
+  );
+  assert.match(reply.text, /\[S1\]\(https:\/\/news\.example\.org\/acme-recall\)/, 'the citation links to the recorded address');
+  assert.match(reply.text, /\[S9\]/, 'an unknown citation is left visible, not turned into a link');
+  const labels = reply.chips.map((c) => c.label);
+  assert.ok(labels.includes('Searched the web') && labels.includes('Read source') && labels.includes('Unlisted source cited'));
+  assert.equal(reply.chips.find((c) => c.label === 'Unlisted source cited').ok, false);
+  // The page text reached the model as a tool result, with its id.
+  const toolText = seen[2].messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+  assert.match(toolText, /\[S1\] Acme recall notice/);
+  assert.match(toolText, /battery fault/);
+  globalThis.mockResearch = null;
+});
+
+test('a later reply sees earlier sources as records, marked as not re-checked, without any new search', async () => {
+  const earlier = { id: 'S1', url: HIT.url, title: HIT.title, publishedAt: HIT.publishedAt, checkedAt: '2026-12-01T10:00:00.000Z', checkedBy: 'read', excerpt: 'Acme recalled the X1.' };
+  const first = userMsg('u1', 'Was the Acme X1 recalled?');
+  const answer = { id: 'a1', role: 'assistant', text: 'Yes [S1](https://news.example.org/acme-recall).', ts: 200, sources: [earlier] };
+  const next = userMsg('u2', 'And what did they say about the battery?');
+  seedChats([['c1', 'Chat', [first, answer, next]]]);
+  classifierReply('{"mode":"answer"}');
+  researchService();
+  const seen = streamRounds(say('The notice blames a battery fault [S1].'));
+  await runner.startAiRun({ chatId: 'c1', chatTitle: 'Chat', history: [first, answer, next] });
+  const system = seen[0].messages[0].content;
+  assert.match(system, /\[S1\] Acme recall notice — https:\/\/news\.example\.org\/acme-recall — published 2026-03-14 — from an earlier reply, last checked 2026-12-01, not re-checked in this reply/);
+  assert.match(system, /excerpt: Acme recalled the X1\./);
+  assert.equal(seen[0].options.tools.some((t) => t.function?.name === 'research_search'), true, 'research is still offered for a follow-up');
+  globalThis.mockResearch = null;
+});
+
+test('with research off, no research tool is offered and no research section is written', async () => {
+  const user = userMsg('u1', 'What is the latest news on Acme?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  localStorage.setItem('sc.ai.prefs', JSON.stringify({ controlEnabled: true, researchMode: false }));
+  researchService({ status: async () => { throw new Error('the service must not be asked when research is off'); } });
+  const seen = streamRounds(say('No search was run.'));
+  await runOnce(user);
+  assert.equal(offeredNames(seen[0].options).some((n) => n.startsWith('research_')), false);
+  assert.equal(seen[0].messages[0].content.includes('Research sources for this chat'), false);
+  localStorage.removeItem('sc.ai.prefs');
+  globalThis.mockResearch = null;
+});

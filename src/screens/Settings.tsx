@@ -220,7 +220,7 @@ export default function SettingsScreen() {
         <div className="text-xs text-muted leading-relaxed">
           Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. The key is stored only
           in this browser on this device and is left out of backups. It is sent to Groq with each AI request, and Groq receives the
-          chat text, attached files and images, hosted-browser screenshots, and any web searches Thiã makes. Free key: console.groq.com/keys
+          chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes. Free key: console.groq.com/keys
           (use a GROQ key, never a Supabase secret).
         </div>
         <div className="flex gap-2 mt-2.5 flex-wrap">
@@ -298,7 +298,8 @@ export default function SettingsScreen() {
       <div className="card text-xs text-muted font-mono leading-relaxed">
         Sprint Command {__APP_VERSION__} · 84 days · 2026-12-21 → 2027-03-14<br />
         offline-first · single-user · last-write-wins sync<br />
-        Data: AI requests go to Groq. Hosted browser sessions run on Hyperbrowser through the browser service. When you are signed in,
+        Data: AI requests go to Groq. Web research, when you are signed in, sends search queries and the addresses of pages it reads
+        to Tavily, a search provider, through the browser service. Hosted browser sessions run on Hyperbrowser through the browser service. When you are signed in,
         tasks, money, outreach, guides, settings, evidence files, and AI chat messages (including extracted text from attached documents;
         images are removed) sync to the app’s Supabase backend.
       </div>

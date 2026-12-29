@@ -12,6 +12,7 @@ import {
   resolveTaggedOption, selectTagged, tagFocusedControl,
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
+import { createResearchProvider, ResearchError } from './research.mjs';
 
 const sessions = new Map();
 // Pending approval tokens for consequential actions. Process-local, like sessions. Revoked when a session ends.
@@ -599,13 +600,41 @@ async function liveViewUrl(id) {
   return live.liveUrl;
 }
 
-export function createBrowserService() {
+async function researchRoute(req, res, corsOrigin, research) {
+  try {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    // Every research route needs the same signed-in session as the browser routes, so search cannot be used anonymously.
+    if (req.method === 'GET' && path === '/api/research/status') {
+      await authenticate(req);
+      return send(res, 200, { available: research.available, provider: research.provider }, corsOrigin);
+    }
+    if (req.method === 'POST' && path === '/api/research/search') {
+      await authenticate(req);
+      const body = await bodyJson(req);
+      return send(res, 200, { results: await research.search(body?.query) }, corsOrigin);
+    }
+    if (req.method === 'POST' && path === '/api/research/read') {
+      await authenticate(req);
+      const body = await bodyJson(req);
+      return send(res, 200, { sources: await research.read(body?.urls) }, corsOrigin);
+    }
+    return send(res, 404, { error: 'Not found.' }, corsOrigin);
+  } catch (error) {
+    const status = error instanceof ResearchError ? error.status : Number(error?.status) || 400;
+    const code = error instanceof ResearchError ? error.code : 'request_failed';
+    return send(res, status, { error: error instanceof Error ? error.message : 'Research request failed.', code }, corsOrigin);
+  }
+}
+
+export function createBrowserService({ research = createResearchProvider({ apiKey: process.env.TAVILY_API_KEY }) } = {}) {
   return createServer(async (req, res) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
     const corsOrigin = allowedOrigin(origin);
     if (req.method === 'OPTIONS') return send(res, corsOrigin ? 204 : 403, {}, corsOrigin);
     if (req.url === '/health' && req.method === 'GET') return send(res, 200, { ok: true });
     if (!corsOrigin) return send(res, 403, { error: 'Origin not allowed.' }, corsOrigin);
+    // Research has its own provider key, so it is served even when the hosted browser is not configured.
+    if (req.url?.split('?')[0].startsWith('/api/research/')) return researchRoute(req, res, corsOrigin, research);
     if (!process.env.HYPERBROWSER_API_KEY) return send(res, 503, { error: 'Browser service is not configured.' }, corsOrigin);
     try {
       const url = new URL(req.url, 'http://localhost');

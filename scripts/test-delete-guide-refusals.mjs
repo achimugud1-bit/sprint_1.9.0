@@ -64,6 +64,11 @@ const doubles = {
   './browserService': 'export const browserContextSnapshot = async () => ({ status: "ok", url: "", title: "", activeDialog: null, tabs: [], tabCount: 1 }); export const activeBrowserSessionId = async () => null; export const lastBrowserPageUrl = () => null; export const runActiveBrowserAction = async () => ({});',
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
   './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
+  './researchService': `export const defaultResearchApi = {
+    status: async () => (globalThis.mockResearch?.status ? globalThis.mockResearch.status() : { available: false, reason: 'not_signed_in' }),
+    search: async (query) => (globalThis.mockResearch?.search ? globalThis.mockResearch.search(query) : []),
+    read: async (urls) => (globalThis.mockResearch?.read ? globalThis.mockResearch.read(urls) : []),
+  };`,
   './groq': `export const GROQ_VISION_MODEL = 'vision';
     export const BROWSER_SEARCH_TOOL = { type: 'browser_search' };
     export class GroqError extends Error { constructor(m, o = {}) { super(m); this.kind = o.kind; this.retryAfterSec = o.retryAfterSec; } }
@@ -78,7 +83,7 @@ const doubles = {
 const doublesPlugin = {
   name: 'doubles',
   setup(b) {
-    b.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|nativeFile|supabase|browserService|speech|aiSync|groq|aiPrompt)|@capacitor\/(core|filesystem))$/ }, ({ path }) => ({ path, namespace: 'double' }));
+    b.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(db|fileQueue|nativeFile|supabase|browserService|researchService|speech|aiSync|groq|aiPrompt)|@capacitor\/(core|filesystem))$/ }, ({ path }) => ({ path, namespace: 'double' }));
     b.onLoad({ filter: /.*/, namespace: 'double' }, ({ path }) => ({ contents: doubles[path] }));
   },
 };

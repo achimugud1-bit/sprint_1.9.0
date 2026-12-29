@@ -66,7 +66,8 @@ export function renderInlineMarkdown(text: string, base: string): ReactNode[] {
       );
     } else {
       const mm = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok);
-      if (mm) {
+      // Only web links are made clickable. A javascript: or other link written into a reply stays as plain text.
+      if (mm && /^https?:\/\//i.test(mm[2])) {
         out.push(
           <a key={`${base}-${i}`} href={mm[2]} target="_blank" rel="noreferrer" className="text-green underline break-all">
             {decodeSafeEntities(mm[1])}
