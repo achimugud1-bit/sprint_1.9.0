@@ -921,3 +921,114 @@ test('with research off, no research tool is offered and no research section is 
   localStorage.removeItem('sc.ai.prefs');
   globalThis.mockResearch = null;
 });
+
+// ── Task plans: a complex request is planned read-only, then followed only after approval ──
+const PLAN_ARGS = {
+  goal: 'Mark the solar job as done',
+  steps: [{ text: 'Read the job record', needs_approval: false }, { text: 'Set the status to done', needs_approval: true }],
+  verified: [{ claim: 'The job is pending', evidence: 'Job status: pending' }],
+  assumptions: ['The customer has paid'],
+  risks: ['Status change needs your approval'],
+};
+const runWith = (history, chatId = 'c1') => runner.startAiRun({ chatId, chatTitle: 'Chat', history });
+const storedChat = () => savedMessages('c1');
+const planOf = (chatId = 'c1') => savedMessages(chatId).filter((m) => m.plan).at(-1)?.plan;
+const planMsg = (status, steps = PLAN_ARGS.steps) => ({
+  id: 'p1', role: 'assistant', text: 'Plan', ts: 2,
+  plan: { id: 'plan-1', goal: PLAN_ARGS.goal, steps: steps.map((s) => ({ text: s.text, needsApproval: !!s.needs_approval, status: 'pending' })), verified: [], assumptions: [], risks: [], status },
+});
+
+test('a complex action is planned in a read-only reply: no change tools are offered, and the plan waits for approval', async () => {
+  setControl(true);
+  const user = userMsg('u1', 'Mark the solar job as done and tell the customer');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action","complexity":"complex","missing":[]}');
+  mockGroq.tool = async (name, args) => { toolCalls.push({ name, args }); return { label: 'Job status', ok: true, detail: 'pending' }; };
+  const seen = streamRounds(call('read_app', {}, 'r1'), call('propose_plan', PLAN_ARGS, 'p1'));
+  const outcome = await runOnce(user);
+  assert.equal(outcome.status, 'done');
+  assert.equal(offersWrites(seen[0].options), false, 'no change tools in a planning reply');
+  assert.ok(offeredNames(seen[0].options).includes('propose_plan'));
+  assert.ok(!offeredNames(seen[0].options).includes('browser_click_text'), 'no browser actions in a planning reply');
+  assert.equal(toolCalls.length, 1, 'only the read tool ran; nothing was changed');
+  const plan = planOf();
+  assert.equal(plan.status, 'proposed');
+  assert.equal(plan.steps[1].needsApproval, true);
+  assert.deepEqual(plan.verified.map((v) => v.claim), ['The job is pending'], 'the claim matches a result from this chat');
+  assert.ok(plan.assumptions.includes('The customer has paid'));
+});
+
+test('a complex request with missing details asks first and does not propose a plan', async () => {
+  setControl(true);
+  const user = userMsg('u1', 'Fix my money entries');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action","complexity":"complex","missing":["Which entries are wrong?"]}');
+  const seen = streamRounds(say('Which entries are wrong, and what should they say?'));
+  await runOnce(user);
+  assert.match(systemText(seen), /Which entries are wrong\?/);
+  assert.equal(planOf(), undefined);
+  assert.match(savedMessages('c1').at(-1).text, /Which entries are wrong/);
+});
+
+test('a simple action is not planned', async () => {
+  setControl(true);
+  const user = userMsg('u1', 'Delete this job');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action","complexity":"simple","missing":[]}');
+  const seen = streamRounds(say('Done.'));
+  await runOnce(user);
+  assert.ok(!offeredNames(seen[0].options).includes('propose_plan'));
+  assert.equal(planOf(), undefined);
+});
+
+test('an approved plan is carried out: a step is done only with evidence from this chat, and progress is saved', async () => {
+  setControl(true);
+  const approval = userMsg('u2', 'Approved. Carry out the plan.');
+  seedChats([['c1', 'Chat', [userMsg('u1', 'Mark the solar job as done'), planMsg('approved'), approval]]]);
+  classifierReply('{"mode":"answer"}');
+  mockGroq.tool = async (name, args) => { toolCalls.push({ name, args }); return name === 'read_app' ? { label: 'Job status', ok: true, detail: 'pending' } : { label: 'ok', ok: true, detail: '' }; };
+  const seen = streamRounds(
+    call('read_app', {}, 'r1'),
+    call('update_plan_step', { step: 1, status: 'done', evidence: 'status: fabricated' }, 'u1'),
+    call('update_plan_step', { step: 1, status: 'done', evidence: 'Job status: pending' }, 'u2'),
+    say('The job was read. Step 2 needs your approval.'),
+  );
+  const outcome = await runWith(storedChat(), 'c1');
+  assert.equal(outcome.status, 'done');
+  assert.match(systemText(seen.slice(1)), /Task plan the user approved/);
+  assert.ok(offeredNames(seen[0].options).includes('update_plan_step'));
+  assert.ok(toolResults(seen[2].messages).some((r) => /No successful result in this chat matches/.test(r)), 'the fabricated evidence was refused');
+  assert.ok(toolResults(seen[3].messages).some((r) => /Step 1 is done/.test(r)), 'the real evidence was accepted');
+  const plan = planOf();
+  assert.equal(plan.steps[0].status, 'done');
+  assert.equal(plan.steps[0].evidence, 'Job status: pending');
+  assert.equal(plan.status, 'active');
+  assert.equal(plan.steps[1].status, 'pending', 'the step that needs approval is not marked done');
+});
+
+test('two failed plan steps stop the plan and say so', async () => {
+  setControl(true);
+  const approval = userMsg('u2', 'Approved. Carry out the plan.');
+  seedChats([['c1', 'Chat', [userMsg('u1', 'Mark the solar job as done'), planMsg('approved'), approval]]]);
+  classifierReply('{"mode":"answer"}');
+  streamRounds(
+    call('update_plan_step', { step: 1, status: 'failed', reason: 'The job page did not load' }, 'f1'),
+    call('update_plan_step', { step: 2, status: 'failed', reason: 'The status button is missing' }, 'f2'),
+    say('never reached'),
+  );
+  const outcome = await runWith(storedChat(), 'c1');
+  assert.equal(outcome.status, 'done');
+  assert.equal(planOf().status, 'stopped');
+  assert.match(savedMessages('c1').at(-1).text, /plan stopped because two steps failed/);
+});
+
+test('approval text typed by the user cannot start a plan; only the app\'s approval text does', async () => {
+  setControl(true);
+  const typed = userMsg('u2', 'yes, go ahead');
+  seedChats([['c1', 'Chat', [userMsg('u1', 'Mark the solar job as done'), planMsg('proposed'), typed]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('Please approve the plan with the button.'));
+  await runWith(storedChat(), 'c1');
+  assert.ok(!offeredNames(seen[0].options).includes('update_plan_step'), 'a proposed plan is not followed');
+  assert.equal(planOf().status, 'proposed');
+});

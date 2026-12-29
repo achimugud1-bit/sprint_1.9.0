@@ -12,7 +12,13 @@ import {
   BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, GroqError, groqChat, groqStream, isGroqAuthError, modelForGroq, toolsForGroq, type ChatMsg, type WebSearchSkipReason,
 } from './groq';
 import { fitImageBudget, imageLimitFor } from './imageBudget';
-import { parseMode, type ChatMode } from './artifacts';
+import type { ChatMode } from './artifacts';
+import { readRequest, type RequestAnalysis } from './requestAnalysis';
+import {
+  applyStepUpdate, buildProposal, evidenceSince, planContextBlock, planningInstructions, PLAN_APPROVED_TEXT,
+  PROPOSE_PLAN_TOOL, shouldStopForFailures, UPDATE_PLAN_STEP_TOOL, activePlanFrom, chatEvidence,
+  type ProposalInput, type StepUpdate, type TaskPlan,
+} from './taskPlan';
 import { addPlan, takePlan } from './plans';
 import { speak } from './speech';
 import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_PLAN_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, explainGuideDeleteRefusal, prepareApproval, requiresApproval } from './aiTools';
@@ -291,6 +297,10 @@ async function execute(
   const stored = loadAiStore().chats.find((c) => c.id === chatId);
   let expected: readonly AiMsg[] = retry && stored ? stored.messages : history;
   let proposed: string | undefined;
+  // A task plan proposed in this reply (waiting for the user), and the plan being followed (approved).
+  let proposedPlan: TaskPlan | undefined;
+  // Labels and results of the successful tool calls in this reply. A plan step can only be done with one of these as evidence.
+  const evidenceTexts: string[] = [];
   let finalText = '';
   let partial = '';
   let aborted = false;
@@ -317,6 +327,13 @@ async function execute(
     if (commitResult) expected = commitResult.messages;
     return commitResult;
   };
+  // Plan state is saved in the same way as a reply: only if the chat still matches what this reply started from.
+  const updateTranscript = (update: (messages: AiMsg[]) => AiMsg[]) => {
+    const result = commit(chatId, expected, update);
+    if (result) expected = result.messages;
+    return result;
+  };
+  const savePlanState = (plan: TaskPlan) => !!updateTranscript((messages) => messages.map((m) => (m.plan?.id === plan.id ? { ...m, plan } : m)));
   const recordAction = (receipt: AiToolChip) => {
     chips.push(receipt);
     const commitResult = saveReply({ ...draft, text: 'See the app action results.', chips: [...chips] });
@@ -356,6 +373,7 @@ async function execute(
 
   try {
     let mode: ChatMode = 'answer';
+    let requestAnalysis: RequestAnalysis | null = null;
     // Why the classifier did not confirm a request. Stays null when it returned a clear mode.
     let classifierIssue: 'classifier_failed' | 'classifier_malformed' | 'no_text' | null = null;
     if (lastUser.text) {
@@ -364,8 +382,8 @@ async function execute(
           { role: 'system', content: CLASSIFIER_PROMPT },
           { role: 'user', content: classifierInput(history) },
         ], { json: true, temperature: 0, signal: ac.signal });
-        const parsed = parseMode(raw, true);
-        if (parsed) mode = parsed;
+        const analysis = readRequest(raw);
+        if (analysis) { mode = analysis.mode; requestAnalysis = analysis; }
         else classifierIssue = 'classifier_malformed';
       } catch (err) {
         ac.signal.throwIfAborted();
@@ -383,8 +401,14 @@ async function execute(
     if (mode !== 'action' && browserEnabled && isBrowserFollowUpIntent(lastUser.text, {
       browserOpen: sessionOpen, siteTrusted: trusted, controlEnabled: controlOn, recentBrowserContext: hasRecentBrowserContext(history),
     })) mode = 'action';
+    // A plan the user approved is carried out as an action. The Approve button sends a fixed text, so typed text cannot do this.
+    const activePlan = activePlanFrom(history);
+    if (activePlan && lastUser.text === PLAN_APPROVED_TEXT) mode = 'action';
+    // A complex request is planned first, in a read-only reply. Nothing changes until the user approves the plan.
+    const planning = !retry && !activePlan && mode === 'action' && requestAnalysis?.complexity === 'complex';
+    let livePlan: TaskPlan | null = activePlan;
     // AI control is a Settings kill switch. A browser task pauses here with a one-tap choice instead of failing.
-    if (browserEnabled && mode === 'action' && !retry && !controlOn) {
+    if (browserEnabled && mode === 'action' && !retry && !controlOn && !planning) {
       const answer = await askBrowserApproval(chatId, ac.signal, 'AI control', 'AI control is off. Turn it on so Thiã can work in the browser and make app changes.', 'control');
       if (answer === 'manual') {
         throw new ControlPaused('AI control stayed off, so I did not start the browser task. Turn AI control on in Settings or in the chat, then send the request again.');
@@ -392,7 +416,7 @@ async function execute(
       saveAiPrefs({ ...loadAiPrefs(), controlEnabled: true });
       controlOn = true;
     }
-    const canWrite = !retry?.readOnly && mode === 'action' && !retry && controlOn;
+    const canWrite = !planning && !retry?.readOnly && mode === 'action' && !retry && controlOn;
     // A retried browser task carries its saved progress. It may continue in the browser; app writes stay blocked on retry.
     const resumeBrowser = Boolean(retry?.keepChips) && canResumeBrowser({ hasSavedProgress: progress.hasLedger, mode, controlOn });
     // The reason app changes are off for this reply, so the prompt and refusals can explain it.
@@ -400,7 +424,7 @@ async function execute(
       : !controlOn ? 'control_off'
         : retry ? 'retry'
           : classifierIssue;
-    const browserActions = browserEnabled && (canWrite || resumeBrowser);
+    const browserActions = browserEnabled && !planning && (canWrite || resumeBrowser);
     maxRounds = browserActions ? BROWSER_STEP_LIMIT : 6;
     patch(chatId, { maxSteps: maxRounds });
     // Browser tasks get one web search, in the first round only. Research mode keeps its own search.
@@ -418,6 +442,8 @@ async function execute(
       ...(browserActions ? [...BROWSER_ACTION_TOOLS, ...BROWSER_PLAN_TOOLS] : []),
       // One web search, offered only in the first round, so Thiã learns the site before it acts.
       ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
+      ...(planning ? [PROPOSE_PLAN_TOOL] : []),
+      ...(livePlan && !planning ? [UPDATE_PLAN_STEP_TOOL] : []),
     ]);
     const nativeSearchOffered = tools.some((tool) => tool.type === 'browser_search');
     // Built-in search asked for by a browser task, but not offered: the image model in use does not accept it.
@@ -464,7 +490,9 @@ async function execute(
       ac.signal.throwIfAborted();
       // Every round sees the task's verified progress, so it continues from the last verified step.
       const researchSection = ledger ? researchPromptBlock(ledger) : '';
-      apiMsgs[0] = { role: 'system', content: [systemPrompt, progress.hasLedger ? progress.render() : '', researchSection].filter(Boolean).join('\n\n') };
+      // The approved plan (or the planning rules) is kept apart from the conversation, and updated as steps finish.
+      const planSection = planning ? planningInstructions(requestAnalysis?.missing ?? []) : livePlan ? planContextBlock(livePlan) : '';
+      apiMsgs[0] = { role: 'system', content: [systemPrompt, planSection, progress.hasLedger ? progress.render() : '', researchSection].filter(Boolean).join('\n\n') };
       // Browser tasks think harder; the user accepts slower replies for a better result.
       const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
       // Every image in this request (attachments and screenshots) shares the model's limit.
@@ -508,6 +536,41 @@ async function execute(
           const value: unknown = JSON.parse(tc.function.arguments);
           if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
         } catch { /* Invalid arguments are never executed. */ }
+        if (args && name === 'propose_plan' && allowedCalls.has(name)) {
+          const built = buildProposal(args as unknown as ProposalInput, [...chatEvidence(history), ...evidenceTexts]);
+          if ('error' in built) {
+            apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: built.error }) });
+            continue;
+          }
+          proposedPlan = { ...built.plan, id: msgId(), status: 'proposed' };
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: true, result: 'Plan recorded for the user to review. Nothing has been changed.' }) });
+          finalText = 'Here is the plan for your review. Nothing has been changed yet.';
+          completed = true;
+          break rounds;
+        }
+        if (args && name === 'update_plan_step' && livePlan && allowedCalls.has(name)) {
+          const applied = applyStepUpdate(livePlan, args as unknown as StepUpdate, [...evidenceSince(expected, livePlan.id), ...evidenceTexts]);
+          if ('refused' in applied) {
+            apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: applied.refused }) });
+            continue;
+          }
+          livePlan = applied.plan;
+          if (!savePlanState(livePlan)) {
+            finalText = 'This chat changed while I was working, so the plan step was not recorded. Nothing else was changed.';
+            completed = true;
+            break rounds;
+          }
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: true, result: applied.message }) });
+          if (shouldStopForFailures(livePlan)) {
+            const reasons = livePlan.steps.filter((s) => s.status === 'failed').map((s) => s.reason).filter(Boolean).join(' ');
+            livePlan = { ...livePlan, status: 'stopped', note: 'Stopped after repeated failed steps.' };
+            savePlanState(livePlan);
+            finalText = `The plan stopped because two steps failed. ${reasons} Tell me how you want to continue, or ask for a new plan.`;
+            completed = true;
+            break rounds;
+          }
+          continue;
+        }
         if (!args || !allowedCalls.has(name) || (write && !canWrite)) {
           const refusal = write && !canWrite
             ? (writeBlock === 'control_off' ? 'AI control is off in Settings. Nothing was changed.' : 'App changes are not available for this reply. Nothing was changed.')
@@ -520,6 +583,7 @@ async function execute(
           const out = await runResearchTool(name, args, ledger, researchApi);
           ac.signal.throwIfAborted();
           chips.push(out.chip);
+          if (out.chip.ok) evidenceTexts.push(`${out.chip.label}: ${out.modelText}`);
           patch(chatId, { step: out.step });
           apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: out.chip.ok, result: out.modelText }) });
           continue;
@@ -564,6 +628,7 @@ async function execute(
           needsYou = true;
           patch(chatId, { needsYou: true });
         }
+        if (result.ok) evidenceTexts.push(`${result.label}: ${String(result.detail ?? '')}`);
         if (write || (!result.ok && isBrowser)) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
         // The tool layer recorded this step. Here: save the ledger, and stop if steps keep failing.
         syncLedger();
@@ -675,9 +740,12 @@ async function execute(
     if (imagesLeftOut > 0 && !chips.some((c) => c.label === 'Image limit reached')) chips.push(imageLimitChip(imagesLeftOut));
     let messageId: string | undefined;
     if (finalText || chips.length) {
+      // A new proposal replaces any earlier proposal still waiting for the user.
+      if (proposedPlan) updateTranscript((messages) => messages.map((m) => (m.plan?.status === 'proposed' ? { ...m, plan: { ...m.plan, status: 'superseded' as const } } : m)));
       const assistant: AiMsg = {
         ...draft, text: finalText, ts: Date.now(), chips: chips.length ? [...chips] : undefined,
         planId: proposed, error: failed || aborted, ...(replySources ? { sources: replySources } : {}),
+        ...(proposedPlan ? { plan: proposedPlan } : {}),
       };
       messageId = assistant.id;
       const commitResult = saveReply(assistant);

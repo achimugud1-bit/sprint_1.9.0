@@ -7,6 +7,8 @@ import { parseApproval } from '../lib/artifacts';
 import { loadPlans, takePlan } from '../lib/plans';
 import { stopSpeaking } from '../lib/speech';
 import { executeTool } from '../lib/aiTools';
+import { PLAN_APPROVED_TEXT, type TaskPlan } from '../lib/taskPlan';
+import TaskPlanCard from '../components/TaskPlanCard';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import { startAiRun, stopRun, useAiRuns, isChatRunning, setViewingChat, answerBrowserApproval } from '../lib/aiRunner';
 import {
@@ -405,6 +407,52 @@ export default function AiChat() {
       executingApproval.current = false;
       if (mountedRef.current) setApplying(false);
     }
+  };
+
+  // Task plans: Approve saves the plan as approved and sends the app's fixed approval text. Approval lets the plan run;
+  // each app change and consequential browser action still asks for its own approval.
+  const taskPlanStillCurrent = (active: { id: string; messages: AiMsg[] }, messageId: string, planId: string, status: TaskPlan['status']) => active.id === chat.id
+    && sameTranscript(active.messages, chat.messages)
+    && active.messages.some((m) => m.id === messageId && m.plan?.id === planId && m.plan.status === status);
+
+  const approveTaskPlan = async (messageId: string, planId: string) => {
+    if (isChatRunning(chat.id) || executingApproval.current) return;
+    const active = activeChat(storeRef.current);
+    if (!taskPlanStillCurrent(active, messageId, planId, 'proposed')) {
+      toast('This plan changed. Nothing was started.');
+      return;
+    }
+    const approval: AiMsg = { id: msgId(), role: 'user', text: PLAN_APPROVED_TEXT, ts: Date.now() };
+    const next = [
+      ...active.messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: 'approved' as const } } : m)),
+      approval,
+    ].slice(-MAX_MSGS);
+    const commit = saveTranscript(chat.id, active.messages, () => next);
+    if (!commit?.saved) {
+      toast('Could not save the approval. Nothing was started.');
+      return;
+    }
+    atBottomRef.current = true;
+    setAtBottom(true);
+    setPacedReplyId(null);
+    const outcome = await startAiRun({ chatId: chat.id, chatTitle: chat.title, history: next });
+    if (!mountedRef.current) return;
+    if (outcome.status === 'done' && outcome.messageId) setPacedReplyId(outcome.messageId);
+  };
+
+  const setTaskPlanStatus = (messageId: string, planId: string, from: TaskPlan['status'], to: TaskPlan['status']) => {
+    if (isChatRunning(chat.id)) return;
+    const active = activeChat(storeRef.current);
+    if (!taskPlanStillCurrent(active, messageId, planId, from)) {
+      toast('This plan changed. Nothing was changed.');
+      return;
+    }
+    saveTranscript(chat.id, active.messages, (messages) => messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: to } } : m)));
+  };
+
+  const requestPlanChanges = () => {
+    setInput('Change the plan: ');
+    requestAnimationFrame(() => taRef.current?.focus());
   };
 
   const cancelPlan = (messageId: string, planId: string) => {
@@ -1104,11 +1152,21 @@ export default function AiChat() {
                     </div>
                   </div>
                 ) : m.planId ? <p className="text-sm text-muted mt-2">This approval is no longer available. Ask again to review the exact change.</p> : null}
+                {m.plan && !isStreaming && (
+                  <TaskPlanCard
+                    plan={m.plan}
+                    busy={busy}
+                    onApprove={() => void approveTaskPlan(m.id, m.plan!.id)}
+                    onChanges={requestPlanChanges}
+                    onReject={() => setTaskPlanStatus(m.id, m.plan!.id, 'proposed', 'rejected')}
+                    onStop={() => setTaskPlanStatus(m.id, m.plan!.id, m.plan!.status, 'stopped')}
+                  />
+                )}
                 {!isStreaming && m.text && !m.error && <ArtifactCards text={m.text} onOpen={setArtifact} />}
                 {!isStreaming && <div className="ai-meta">
                   {hhmm(m.ts)}
                   {m.text && <button onClick={() => copyMsg(m)} aria-label="Copy reply" title="Copy reply"><Copy size={13} /></button>}
-                  {!m.planId && !m.error && !m.chips?.length && isLastMessage && chat.messages[i - 1]?.role === 'user' && (
+                  {!m.planId && !m.plan && !m.error && !m.chips?.length && isLastMessage && chat.messages[i - 1]?.role === 'user' && (
                     <button onClick={regenerate} disabled={busy} aria-label="Regenerate reply" title="Regenerate reply"><RefreshCw size={13} /></button>
                   )}
                 </div>}

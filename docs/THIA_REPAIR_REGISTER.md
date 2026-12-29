@@ -44,3 +44,18 @@ were restored from the Phase 1 record. RR-02 was corrected on restoration, becau
 | RR-25 | Deployment | The browser service needs `TAVILY_API_KEY` set and must be redeployed before research works for users. Until then research reports "not set up". | Phase 2 | Open (deployment owner) |
 | RR-26 | Research | Sources saved on each reply can grow (up to 30 per chat) and sync with chats. Excerpts are capped at 400 characters. | Phase 2 | Deferred (size is bounded) |
 | RR-27 | Security | `RenderMd` turned any `[text](url)` in a reply into a link with no scheme check. Phase 2 restricted clickable links to http(s). Recorded here because the change touches reply rendering. | Phase 2 | Partly addressed (only http(s) links are clickable; the renderer is not otherwise reviewed) |
+
+## Phase 3 (request understanding, investigation, planning, plan continuity)
+
+| ID | Area | Issue | Found in | Status |
+|----|------|-------|----------|--------|
+| RR-28 | Planning | A plan is approved only by the Approve button. A typed "yes" does not approve a plan, so the user must press the button. | Phase 3 | Open (by design; confirm with owner) |
+| RR-29 | Planning | While a plan is active, an unrelated new request is still answered under that plan's context. The user must press Stop plan first. | Phase 3 | Open (UX) |
+| RR-30 | Planning | Evidence matching checks that the quoted text appears in a result from this chat. It does not check that the result supports the step. | Phase 3 | Open (same limit as RR-18) |
+| RR-31 | Planning | Complexity and missing details come from the classifier model. A request judged "simple" skips planning. Write and browser approvals still apply to each change. | Phase 3 | Open (model judgement) |
+| RR-32 | Planning | Two plan systems now exist: the browser progress ledger (`browser_set_plan`) and the task plan. Their wording and storage are separate. | Phase 3 | Open (consolidate later) |
+| RR-33 | Planning | Planning runs even when AI control is off. The plan can be read and approved, but app changes stay blocked until control is turned on. | Phase 3 | Open (review wording) |
+| RR-34 | Planning | `awaitingPlanFrom` is used only by tests. | Phase 3 | Open (cleanup) |
+| RR-35 | UI | The plan card (approve, request changes, reject, stop, progress) has been tested as logic and runner behaviour, not checked in a live browser. | Phase 3 | Open (UI check) |
+| RR-36 | Planning | A superseded or rejected plan stays visible in the chat with its status. There is no collapse or clear action. | Phase 3 | Deferred (by design) |
+| RR-37 | Prompt | The classifier prompt now asks for `complexity` and `missing`. Replies with any other key are treated as malformed, so a model that adds keys loses planning and falls back to the old mode-only reading. | Phase 3 | Open (watch in use) |

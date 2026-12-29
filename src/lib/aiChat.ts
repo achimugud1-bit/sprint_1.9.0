@@ -13,6 +13,7 @@ export interface AiToolChip {
 }
 
 import type { ResearchSource } from './research';
+import type { TaskPlan } from './taskPlan';
 
 export interface AiMsg {
   id: string;
@@ -22,6 +23,8 @@ export interface AiMsg {
   hadImages?: boolean; // Retain the fact of attachment so a retry doesn't silently omit it.
   ts: number;
   planId?: string; // a high-risk plan waiting for Approve or Cancel
+  // A task plan for a complex request: proposed, approved, followed, and shown with its progress.
+  plan?: TaskPlan;
   chips?: AiToolChip[]; // app-control actions executed for this reply
   error?: boolean;
   docs?: { name: string; text: string }[]; // attached files (text-extracted, wave 2)
@@ -167,6 +170,7 @@ export function sameTranscript(current: readonly AiMsg[] | undefined, expected: 
     const other = expected[i];
     return m === other || (m.id === other.id && m.role === other.role && m.ts === other.ts && m.text === other.text
       && m.planId === other.planId && !!m.error === !!other.error
+      && JSON.stringify(m.plan ?? null) === JSON.stringify(other.plan ?? null)
       && !!(m.hadImages || m.images?.length) === !!(other.hadImages || other.images?.length)
       && (!m.images?.length || !other.images?.length || sameList(m.images, other.images, (a, b) => a === b))
       && sameList(m.docs, other.docs, (a, b) => a.name === b.name && a.text === b.text)
@@ -218,7 +222,7 @@ export interface RetrySource {
 
 export function retrySource(messages: AiMsg[]): RetrySource | null {
   const last = messages[messages.length - 1];
-  if (!last || last.planId) return null;
+  if (!last || last.planId || last.plan) return null;
   if (last.role === 'assistant' && last.error && last.chips?.length) {
     const history = messages.slice(0, -1);
     return history[history.length - 1]?.role === 'user'
