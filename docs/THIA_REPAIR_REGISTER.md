@@ -59,3 +59,21 @@ were restored from the Phase 1 record. RR-02 was corrected on restoration, becau
 | RR-35 | UI | The plan card (approve, request changes, reject, stop, progress) has been tested as logic and runner behaviour, not checked in a live browser. | Phase 3 | Open (UI check) |
 | RR-36 | Planning | A superseded or rejected plan stays visible in the chat with its status. There is no collapse or clear action. | Phase 3 | Deferred (by design) |
 | RR-37 | Prompt | The classifier prompt now asks for `complexity` and `missing`. Replies with any other key are treated as malformed, so a model that adds keys loses planning and falls back to the old mode-only reading. | Phase 3 | Open (watch in use) |
+
+## Phase 4 (persistent memory)
+
+| ID | Area | Issue | Found in | Status |
+|----|------|-------|----------|--------|
+| RR-38 | Memory | Memory is saved on each device only. It does not sync between devices or to the Supabase account. No memory table or sync function was added. | Phase 4 | Open (decision: sync design and owner approval) |
+| RR-39 | Memory | Memory is not included in backups or restores, and the backup format was not changed. | Phase 4 | Open |
+| RR-40 | Memory | Each reply checks the signed-in session before reading memory, which adds one authentication request. If the check fails, memory is reported as unavailable for that reply. | Phase 4 | Open (performance and offline behaviour) |
+| RR-41 | Memory | Two open tabs can overwrite each other's memory changes, because each change reads, changes and writes the whole store with no lock. | Phase 4 | Open |
+| RR-42 | Memory | Corrections phrased without “that's wrong”, “correct the memory” or “forget” are not offered as a correction. A new “remember” with the same label updates the entry instead. | Phase 4 | Open (wording) |
+| RR-43 | Memory | Explicit-intent checks use fixed phrases. Wording outside them does not save anything (a safe failure), and some phrases may match a message that was not a request. | Phase 4 | Open (review with real use) |
+| RR-44 | Privacy | The sensitive-data filter refuses credential-like text and numbers with nine or more digits. Health, identity, address and other personal details are not filtered. | Phase 4 | Open (owner decision on sensitive categories) |
+| RR-45 | Memory | Sources cited in each research reply are saved to memory automatically, not only when the user asks. Storage is capped at 300 entries. | Phase 4 | Deferred (owner to confirm the default) |
+| RR-46 | Privacy | Memory that matches a request is sent to Groq in the system prompt. Groq's retention terms are still unverified (RR-03). | Phase 4 | Open |
+| RR-47 | Memory | The Settings memory panel (edit, delete, add, clear, toggle) was tested as logic, not checked in a live browser. | Phase 4 | Open (UI check) |
+| RR-48 | Security | Memory is stored in browser storage without encryption, like other app data. Separation between accounts and the device depends on the signed-in session. | Phase 4 | Open (same as RR-01) |
+| RR-49 | Memory | Projects exist only when the user names them. The app has no project list, so a project name typed differently creates a separate project. | Phase 4 | Open |
+| RR-50 | Memory | Task memory is updated from the chat that holds the plan. Progress made in another chat or device is not reflected. | Phase 4 | Open |

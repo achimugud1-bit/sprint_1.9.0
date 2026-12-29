@@ -1,3 +1,4 @@
+import MemoryPanel from '../components/MemoryPanel';
 import { ASSISTANT_NAME } from '../lib/assistant';
 import { stopSpeaking } from '../lib/speech';
 import { useEffect, useState, useSyncExternalStore } from 'react';
@@ -295,10 +296,16 @@ export default function SettingsScreen() {
         </div>
       </div>
 
+      <MemoryPanel
+        enabled={aiPrefs.memoryEnabled}
+        onToggle={() => { updateAiPrefs({ memoryEnabled: !aiPrefs.memoryEnabled }); toast(aiPrefs.memoryEnabled ? 'Memory off' : 'Memory on'); }}
+        toast={(text) => toast(text)}
+      />
+
       <div className="card text-xs text-muted font-mono leading-relaxed">
         Sprint Command {__APP_VERSION__} · 84 days · 2026-12-21 → 2027-03-14<br />
         offline-first · single-user · last-write-wins sync<br />
-        Data: AI requests go to Groq. Web research, when you are signed in, sends search queries and the addresses of pages it reads
+        Data: AI requests go to Groq. Saved memory is kept on this device, separately for each signed-in account, and only the memory relevant to a request is sent to Groq with it. Web research, when you are signed in, sends search queries and the addresses of pages it reads
         to Tavily, a search provider, through the browser service. Hosted browser sessions run on Hyperbrowser through the browser service. When you are signed in,
         tasks, money, outreach, guides, settings, evidence files, and AI chat messages (including extracted text from attached documents;
         images are removed) sync to the app’s Supabase backend.

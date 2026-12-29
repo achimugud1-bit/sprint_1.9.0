@@ -131,6 +131,11 @@ const runnerMocks = {
     export const lastBrowserPageUrl = () => null;
     export const runActiveBrowserAction = async () => ({});`,
   './speech': 'export async function speak() { return true; } export async function stopSpeaking() {}',
+  './memoryService': `export async function resolveMemoryScope() {
+    if (globalThis.mockMemoryUnavailable) throw new Error('Memory is unavailable right now because your sign-in could not be checked.');
+    return globalThis.mockMemoryScope ?? 'device';
+  }
+  export async function updateTaskMemory() { return 'skipped'; }`,
   './plans': 'export const addPlan = () => true; export const takePlan = () => null;',
   './aiSync': 'export async function pushChat() {} export async function pushChatDelete() {}',
   '@capacitor/core': 'export const Capacitor = { isNativePlatform: () => false };',
@@ -138,7 +143,7 @@ const runnerMocks = {
 const runnerPlugin = {
   name: 'runner-mocks',
   setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|researchService|speech|plans|aiSync)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
+    builder.onResolve({ filter: /^(\.\.\/store\/useStore|\.\/(groq|aiTools|aiPrompt|browserService|researchService|speech|plans|aiSync|memoryService)|@capacitor\/core)$/ }, ({ path }) => ({ path, namespace: 'mock' }));
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => ({ contents: runnerMocks[path] }));
   },
 };
@@ -1031,4 +1036,141 @@ test('approval text typed by the user cannot start a plan; only the app\'s appro
   await runWith(storedChat(), 'c1');
   assert.ok(!offeredNames(seen[0].options).includes('update_plan_step'), 'a proposed plan is not followed');
   assert.equal(planOf().status, 'proposed');
+});
+
+// ── Persistent memory: explicit saves, recall across chats, privacy, honesty about storage ──
+const MEMORY_KEY = 'sc.ai.memory.v1:device';
+const storedMemory = () => JSON.parse(localStorage.getItem(MEMORY_KEY) ?? 'null')?.items ?? [];
+const resetMemory = () => { localStorage.removeItem(MEMORY_KEY); globalThis.mockMemoryUnavailable = false; };
+const memoryChip = (chatId = 'c1') => savedMessages(chatId).filter((m) => m.role === 'assistant').at(-1)?.chips ?? [];
+
+test('an explicit request to remember is saved, shown as saved, and recalled in a new chat', async () => {
+  resetMemory();
+  const user = userMsg('u1', 'Please remember that I prefer short replies in bullet points');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  streamRounds(call('remember_memory', { kind: 'preference', text: 'Prefers short replies in bullet points' }, 'm1'), say('Saved.'));
+  await runOnce(user);
+  assert.ok(memoryChip('c1').some((c) => c.label === 'Saved to memory' && c.ok === true));
+  assert.equal(storedMemory().length, 1);
+
+  const later = userMsg('u2', 'How should you format your answers?');
+  seedChats([['c2', 'New chat', [later]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('Short bullets.'));
+  await runOnce(later, 'c2');
+  assert.match(systemText(seen), /Prefers short replies in bullet points/);
+  assert.equal(offeredNames(seen[0].options).includes('remember_memory'), false, 'no memory write without a request');
+});
+
+test('a memory write is refused when the model asks for one without the user asking to remember', async () => {
+  resetMemory();
+  const user = userMsg('u1', 'What is the weather like?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(call('remember_memory', { kind: 'preference', text: 'Likes rain' }, 'm1'), say('It is sunny.'));
+  await runOnce(user);
+  assert.equal(offeredNames(seen[0].options).includes('remember_memory'), false);
+  assert.equal(storedMemory().length, 0);
+});
+
+test('a request not to remember blocks writes for that reply, and the reply does not claim a save', async () => {
+  resetMemory();
+  const user = userMsg('u1', "Don't remember that I was late with the rent today");
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('Understood, I will not keep that.'));
+  await runOnce(user);
+  assert.equal(offeredNames(seen[0].options).includes('remember_memory'), false);
+  assert.equal(storedMemory().length, 0);
+  assert.equal(memoryChip('c1').some((c) => /Saved to memory/.test(c.label)), false);
+});
+
+test('when memory cannot be checked, the reply says so and offers no memory tools', async () => {
+  resetMemory();
+  globalThis.mockMemoryUnavailable = true;
+  const user = userMsg('u1', 'Remember that I like tea');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('I cannot save that right now.'));
+  await runOnce(user);
+  assert.match(systemText(seen), /Memory is unavailable for this reply/);
+  assert.equal(offeredNames(seen[0].options).includes('remember_memory'), false);
+  globalThis.mockMemoryUnavailable = false;
+});
+
+test('forgetting a named memory removes it and reports the deletion', async () => {
+  resetMemory();
+  localStorage.setItem(MEMORY_KEY, JSON.stringify({ version: 1, items: [{ id: 'mtea', kind: 'preference', key: 'tea', text: 'Likes tea', durable: true, createdAt: 1, updatedAt: 1, verifiedAt: 1 }] }));
+  const user = userMsg('u1', 'Forget that I like tea');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(call('update_memory', { id: 'mtea', action: 'forget' }, 'f1'), say('Deleted.'));
+  await runOnce(user);
+  assert.match(systemText(seen), /\[mtea\] Likes tea/, 'the entry is listed with its id');
+  assert.ok(memoryChip('c1').some((c) => c.label === 'Memory deleted' && c.ok === true));
+  assert.equal(storedMemory().length, 0);
+});
+
+test('a memory write that fails to store is reported as not saved, and the chat says so', async () => {
+  resetMemory();
+  const user = userMsg('u1', 'Remember that I like tea');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const original = globalThis.localStorage;
+  const failing = { getItem: (k) => original.getItem(k), removeItem: (k) => original.removeItem(k), setItem: (k, v) => { if (k === MEMORY_KEY) throw new Error('quota'); original.setItem(k, v); } };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: failing });
+  try {
+    streamRounds(call('remember_memory', { kind: 'preference', text: 'Likes tea' }, 'm1'), say('I could not save that.'));
+    await runOnce(user);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original });
+  }
+  assert.ok(memoryChip('c1').some((c) => c.label === 'Not saved to memory' && c.ok === false));
+  assert.equal(storedMemory().length, 0);
+});
+
+test('checked research sources are kept in memory with their address and only the date the source gave', async () => {
+  resetMemory();
+  const user = userMsg('u1', 'Was the Acme X1 recalled?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  researchService();
+  streamRounds(
+    call('research_search', { query: 'Acme X1 recall 2026' }, 'r1'),
+    call('research_read', { source: 'S1' }, 'r2'),
+    say('It was recalled in March 2026 [S1].'),
+  );
+  await runOnce(user);
+  const saved = storedMemory().find((i) => i.kind === 'research');
+  assert.ok(saved, 'research was saved');
+  assert.equal(saved.sources[0].url, HIT.url);
+  assert.equal(saved.sources[0].publishedAt, '2026-03-14');
+  mockResearch = null;
+});
+
+test('a proposed plan is kept in memory as pending, so it can be picked up in a later chat', async () => {
+  resetMemory();
+  setControl(true);
+  const user = userMsg('u1', 'Mark the solar job as done and tell the customer');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"action","complexity":"complex","missing":[]}');
+  streamRounds(call('propose_plan', PLAN_ARGS, 'p1'));
+  await runOnce(user);
+  const task = storedMemory().find((i) => i.kind === 'task');
+  assert.ok(task, 'the task was saved');
+  assert.equal(task.state, 'pending');
+  assert.equal(task.planId, planOf().id, 'the memory record is linked to the saved plan');
+  assert.match(task.text, /Mark the solar job as done/);
+});
+
+test('an unrelated later request does not pull in an unfinished task', async () => {
+  resetMemory();
+  localStorage.setItem(MEMORY_KEY, JSON.stringify({ version: 1, items: [{ id: 't1', kind: 'task', key: 'p9', text: 'Draft the grant letter. Remaining: send it', state: 'pending', planId: 'p9', durable: true, createdAt: 1, updatedAt: 1, verifiedAt: 1 }] }));
+  const user = userMsg('u1', 'What is a good name for a bakery?');
+  seedChats([['c1', 'Chat', [user]]]);
+  classifierReply('{"mode":"answer"}');
+  const seen = streamRounds(say('Try Sweet Crumb.'));
+  await runOnce(user);
+  assert.equal(systemText(seen).includes('Draft the grant letter'), false);
 });

@@ -8,6 +8,8 @@ import { loadPlans, takePlan } from '../lib/plans';
 import { stopSpeaking } from '../lib/speech';
 import { executeTool } from '../lib/aiTools';
 import { PLAN_APPROVED_TEXT, type TaskPlan } from '../lib/taskPlan';
+import { TASK_STATE_FROM_PLAN } from '../lib/memory';
+import { updateTaskMemory } from '../lib/memoryService';
 import TaskPlanCard from '../components/TaskPlanCard';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
 import { startAiRun, stopRun, useAiRuns, isChatRunning, setViewingChat, answerBrowserApproval } from '../lib/aiRunner';
@@ -447,7 +449,13 @@ export default function AiChat() {
       toast('This plan changed. Nothing was changed.');
       return;
     }
-    saveTranscript(chat.id, active.messages, (messages) => messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: to } } : m)));
+    const commit = saveTranscript(chat.id, active.messages, (messages) => messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: to } } : m)));
+    const plan = active.messages.find((m) => m.id === messageId)?.plan;
+    // Memory follows the plan only after the chat change is saved. It never creates a record here.
+    if (commit?.saved && plan) {
+      void updateTaskMemory(planId, chat.id, plan.goal, TASK_STATE_FROM_PLAN[to] ?? 'pending', plan.steps.filter((st) => st.status !== 'done').map((st) => st.text))
+        .catch(() => toast('The plan status could not be saved to memory. The chat still shows it.'));
+    }
   };
 
   const requestPlanChanges = () => {

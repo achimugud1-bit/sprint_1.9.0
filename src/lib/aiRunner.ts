@@ -15,6 +15,11 @@ import { fitImageBudget, imageLimitFor } from './imageBudget';
 import type { ChatMode } from './artifacts';
 import { readRequest, type RequestAnalysis } from './requestAnalysis';
 import {
+  hasForgetIntent, hasRememberIntent, isPrivacyRequest, MEMORY_TOOLS, MEMORY_TOOL_NAMES, MemoryError, memoryPromptBlock,
+  readStore, recall, recordResearch, recordTaskState, runMemoryTool, TASK_STATE_FROM_PLAN, writeStore, type MemoryStore,
+} from './memory';
+import { resolveMemoryScope } from './memoryService';
+import {
   applyStepUpdate, buildProposal, evidenceSince, planContextBlock, planningInstructions, PLAN_APPROVED_TEXT,
   PROPOSE_PLAN_TOOL, shouldStopForFailures, UPDATE_PLAN_STEP_TOOL, activePlanFrom, chatEvidence,
   type ProposalInput, type StepUpdate, type TaskPlan,
@@ -279,6 +284,22 @@ export function startAiRun(input: StartRunInput): Promise<RunOutcome> {
   });
 }
 
+/** Memory for one reply: off, unavailable (with the reason), or ready. Writes are off when the user asked for privacy. */
+type MemoryTurn =
+  | { state: 'off' }
+  | { state: 'unavailable'; reason: string }
+  | { state: 'ready'; scope: string; store: MemoryStore; writable: boolean };
+
+async function memoryForReply(enabled: boolean, latestText: string): Promise<MemoryTurn> {
+  if (!enabled) return { state: 'off' };
+  try {
+    const scope = await resolveMemoryScope();
+    return { state: 'ready', scope, store: readStore(scope), writable: !isPrivacyRequest(latestText) };
+  } catch (err) {
+    return { state: 'unavailable', reason: err instanceof MemoryError ? err.message : 'Memory is unavailable right now.' };
+  }
+}
+
 async function execute(
   input: StartRunInput,
   ac: AbortController,
@@ -290,6 +311,11 @@ async function execute(
   const lastUser = history[history.length - 1];
   const turnPrefs = loadAiPrefs();
   const chatTitle = input.chatTitle;
+  // Persistent memory for this reply. Read before the reply starts; writes are checked again at each change.
+  const memory = await memoryForReply(turnPrefs.memoryEnabled, lastUser.text ?? '');
+  const memoryWrites = memory.state === 'ready' && memory.writable;
+  // The memory tools are offered only when the user's latest message asks for that kind of change.
+  const memoryTools = memoryWrites ? MEMORY_TOOLS.filter((t) => (t.function.name === 'remember_memory' ? hasRememberIntent(lastUser.text ?? '') : hasForgetIntent(lastUser.text ?? ''))) : [];
   const chips: AiToolChip[] = retry?.keepChips ? [...retry.keepChips] : [];
   // The task's plan and verified steps. A retry rebuilds them from the saved progress chip.
   const progress = BrowserProgress.fromChips(retry?.keepChips ?? []);
@@ -333,7 +359,25 @@ async function execute(
     if (result) expected = result.messages;
     return result;
   };
-  const savePlanState = (plan: TaskPlan) => !!updateTranscript((messages) => messages.map((m) => (m.plan?.id === plan.id ? { ...m, plan } : m)));
+  const savePlanState = (plan: TaskPlan) => {
+    const saved = !!updateTranscript((messages) => messages.map((m) => (m.plan?.id === plan.id ? { ...m, plan } : m)));
+    if (saved) rememberTask(plan, false);
+    return saved;
+  };
+  // Task memory follows the plan. A plan is only created in memory when it was proposed in a non-private reply.
+  const rememberTask = (plan: TaskPlan, create: boolean) => {
+    if (memory.state !== 'ready' || !memory.writable) return;
+    try {
+      const state = TASK_STATE_FROM_PLAN[plan.status] ?? 'pending';
+      const remaining = plan.steps.filter((st) => st.status !== 'done').map((st) => st.text);
+      const current = readStore(memory.scope);
+      const exists = current.items.some((i) => i.kind === 'task' && i.planId === plan.id);
+      if (!exists && !create) return;
+      writeStore(memory.scope, recordTaskState(current, { planId: plan.id, chatId, goal: plan.goal, state, remaining }, Date.now()));
+    } catch {
+      useStore.getState().toast('This plan could not be saved to memory. The chat still has it.');
+    }
+  };
   const recordAction = (receipt: AiToolChip) => {
     chips.push(receipt);
     const commitResult = saveReply({ ...draft, text: 'See the app action results.', chips: [...chips] });
@@ -433,7 +477,7 @@ async function execute(
     // a text model keeps its built-in search, and the reply says when research could not run.
     const research: ResearchStatus = turnPrefs.researchMode && mode !== 'chat' ? await researchApi.status() : { available: false, reason: 'not_configured' };
     const researchOn = research.available;
-    const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
+    const tools = mode === 'chat' ? memoryTools : toolsForGroq(conversation, [
       ...(researchOn ? RESEARCH_TOOLS : []),
       ...(!researchOn && turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
       ...READ_TOOLS,
@@ -444,6 +488,7 @@ async function execute(
       ...(browserSearch ? [BROWSER_SEARCH_TOOL] : []),
       ...(planning ? [PROPOSE_PLAN_TOOL] : []),
       ...(livePlan && !planning ? [UPDATE_PLAN_STEP_TOOL] : []),
+      ...memoryTools,
     ]);
     const nativeSearchOffered = tools.some((tool) => tool.type === 'browser_search');
     // Built-in search asked for by a browser task, but not offered: the image model in use does not accept it.
@@ -472,6 +517,12 @@ async function execute(
       browserSession: browserSnapshot === null ? 'none' : browserSnapshot.status === 'ok' ? 'readable' : 'unreadable',
     }) + (browserBusyElsewhere ? `\n${BROWSER_BUSY_TEXT}` : '')
       + `\n\n${browserContextBlock({ snapshot: browserSnapshot, origin: snapshotOrigin, trusted: contextTrusted, checkpoint: progress.checkpoint })}`;
+    // Saved memory for this request, kept apart from the conversation. Unavailable memory is said so, not implied.
+    const memorySection = mode === 'chat' ? '' : memory.state === 'ready'
+      ? memoryPromptBlock(recall(memory.store, lastUser.text ?? '', Date.now()))
+      : memory.state === 'unavailable'
+        ? `Memory is unavailable for this reply (${memory.reason}). Do not claim to remember anything from earlier conversations.`
+        : '';
     const systemPrompt = retry?.keepChips?.some((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX))
       ? `${basePrompt}\nRecorded app actions already completed in this turn: ${retry.keepChips.filter((c) => !c.detail?.startsWith(LEDGER_DETAIL_PREFIX)).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ')}. Do not repeat them; finish answering the user in plain language.`
       : basePrompt;
@@ -492,7 +543,7 @@ async function execute(
       const researchSection = ledger ? researchPromptBlock(ledger) : '';
       // The approved plan (or the planning rules) is kept apart from the conversation, and updated as steps finish.
       const planSection = planning ? planningInstructions(requestAnalysis?.missing ?? []) : livePlan ? planContextBlock(livePlan) : '';
-      apiMsgs[0] = { role: 'system', content: [systemPrompt, planSection, progress.hasLedger ? progress.render() : '', researchSection].filter(Boolean).join('\n\n') };
+      apiMsgs[0] = { role: 'system', content: [systemPrompt, memorySection, planSection, progress.hasLedger ? progress.render() : '', researchSection].filter(Boolean).join('\n\n') };
       // Browser tasks think harder; the user accepts slower replies for a better result.
       const roundTools = browserSearch && round > 0 ? tools.filter((tool) => tool !== BROWSER_SEARCH_TOOL) : tools;
       // Every image in this request (attachments and screenshots) shares the model's limit.
@@ -536,6 +587,13 @@ async function execute(
           const value: unknown = JSON.parse(tc.function.arguments);
           if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
         } catch { /* Invalid arguments are never executed. */ }
+        if (args && MEMORY_TOOL_NAMES.has(name) && allowedCalls.has(name) && memoryWrites) {
+          // Memory writes are verified in storage before they are reported. The chip says only what was verified.
+          const out = runMemoryTool(memory.scope, name, args, lastUser.text ?? '');
+          chips.push({ label: out.label, ok: out.ok, detail: out.detail });
+          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: out.ok, result: out.modelText }) });
+          continue;
+        }
         if (args && name === 'propose_plan' && allowedCalls.has(name)) {
           const built = buildProposal(args as unknown as ProposalInput, [...chatEvidence(history), ...evidenceTexts]);
           if ('error' in built) {
@@ -733,6 +791,15 @@ async function execute(
       const resolved = resolveCitations(finalText, all);
       finalText = resolved.text;
       replySources = all;
+      // Research memory: only sources checked in this reply. Earlier sources were saved when they were checked.
+      const fresh = all.filter((src) => src.checkedBy !== 'earlier');
+      if (memoryWrites && fresh.length) {
+        try {
+          writeStore(memory.scope, recordResearch(readStore(memory.scope), fresh.map((src) => ({ title: src.title, url: src.url, snippet: src.excerpt, publishedAt: src.publishedAt })), chatId, Date.now()));
+        } catch {
+          useStore.getState().toast('Sources from this reply could not be saved to memory.');
+        }
+      }
       if (resolved.unknown.length && !chips.some((c) => c.label === 'Unlisted source cited')) {
         chips.push({ label: 'Unlisted source cited', ok: false, detail: `The reply cited ${resolved.unknown.join(', ')}, which is not in this chat's source list. Treat that claim as unchecked.` });
       }
@@ -741,7 +808,12 @@ async function execute(
     let messageId: string | undefined;
     if (finalText || chips.length) {
       // A new proposal replaces any earlier proposal still waiting for the user.
-      if (proposedPlan) updateTranscript((messages) => messages.map((m) => (m.plan?.status === 'proposed' ? { ...m, plan: { ...m.plan, status: 'superseded' as const } } : m)));
+      if (proposedPlan) {
+        const replaced = expected.flatMap((m) => (m.plan?.status === 'proposed' ? [m.plan] : []));
+        updateTranscript((messages) => messages.map((m) => (m.plan?.status === 'proposed' ? { ...m, plan: { ...m.plan, status: 'superseded' as const } } : m)));
+        for (const plan of replaced) rememberTask({ ...plan, status: 'superseded' }, false);
+        rememberTask(proposedPlan, true);
+      }
       const assistant: AiMsg = {
         ...draft, text: finalText, ts: Date.now(), chips: chips.length ? [...chips] : undefined,
         planId: proposed, error: failed || aborted, ...(replySources ? { sources: replySources } : {}),

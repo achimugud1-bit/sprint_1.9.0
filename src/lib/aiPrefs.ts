@@ -4,6 +4,7 @@
 // researchMode: allow web search on supported models
 // deepThinking: opt in to high reasoning effort on the text model
 // customInstructions: user's own always-on instruction appended to the prompt
+// memoryEnabled: THIA may use and save persistent memory on this device (see Settings → Memory)
 
 export type AiPrefs = {
   controlEnabled: boolean;
@@ -11,6 +12,7 @@ export type AiPrefs = {
   researchMode: boolean;
   deepThinking: boolean;
   customInstructions: string;
+  memoryEnabled: boolean;
 };
 
 const KEY = 'sc.ai.prefs';
@@ -21,6 +23,7 @@ export const DEFAULT_AI_PREFS: AiPrefs = {
   researchMode: true,
   deepThinking: false,
   customInstructions: '',
+  memoryEnabled: true,
 };
 
 export function loadAiPrefs(): AiPrefs {
