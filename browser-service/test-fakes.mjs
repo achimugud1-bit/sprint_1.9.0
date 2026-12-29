@@ -10,6 +10,11 @@ export function createSupabaseFake() {
   const state = {
     tables: { ai_provider_slots: new Map(), ai_usage_events: [], ai_usage_limits: new Map() },
     failStorage: false,
+    // Failure modes shaped like real PostgREST responses (code + message, HTTP status).
+    dropped: new Set(),        // table not in the schema: 404 PGRST205
+    denyAll: false,            // RLS or grants refuse every table call: 403 42501
+    expiredJwt: false,         // PostgREST rejects the user's JWT: 401 PGRST301
+    silentWrites: false,       // writes succeed but return no row: 200/201 with []
     requests: [],
   };
 
@@ -51,7 +56,11 @@ export function createSupabaseFake() {
 
   async function rest(url, init, caller) {
     const name = url.pathname.replace('/rest/v1/', '');
-    if (!(name in state.tables)) return json({ message: 'unknown table' }, 404);
+    if (!(name in state.tables) || state.dropped.has(name)) {
+      return json({ code: 'PGRST205', details: null, hint: null, message: `Could not find the table 'public.${name}' in the schema cache` }, 404);
+    }
+    if (state.expiredJwt) return json({ code: 'PGRST301', details: null, hint: null, message: 'JWT expired' }, 401);
+    if (state.denyAll) return json({ code: '42501', details: null, hint: null, message: 'permission denied for table ' + name }, 403);
     if (state.failStorage) return json({ message: 'boom' }, 500);
     const method = init.method ?? 'GET';
     const filters = filtersFrom(url).concat([{ column: 'user_id', op: 'eq', value: caller }]);
@@ -67,8 +76,11 @@ export function createSupabaseFake() {
       const body = JSON.parse(init.body);
       const incoming = Array.isArray(body) ? body : [body];
       const saved = [];
+      if (state.silentWrites) return json(String(init.headers?.prefer ?? '').includes('representation') ? [] : null, 201);
       for (const row of incoming) {
-        if (row.user_id !== caller) return json({ message: 'row-level security' }, 403);
+        if (row.user_id !== caller) {
+          return json({ code: '42501', details: null, hint: null, message: `new row violates row-level security policy for table "${name}"` }, 403);
+        }
         if (store instanceof Map) store.set(keyOf(name, row), { ...row });
         else store.push({ ...row });
         saved.push(row);
@@ -78,6 +90,7 @@ export function createSupabaseFake() {
     if (method === 'PATCH') {
       const patch = JSON.parse(init.body);
       const rows = listFor(name).filter((row) => owned(row) && matches(row, filters));
+      if (state.silentWrites) return json([], 200);
       rows.forEach((row) => Object.assign(row, patch));
       return json(rows.map((row) => ({ ...row })));
     }

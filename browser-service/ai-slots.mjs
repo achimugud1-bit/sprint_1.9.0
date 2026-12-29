@@ -32,10 +32,14 @@ export class AiError extends Error {
   }
 }
 
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export function loadCredentialKey(env = process.env) {
   const raw = (env.AI_CREDENTIAL_KEY ?? '').trim();
-  const key = raw ? Buffer.from(raw, 'base64') : Buffer.alloc(0);
+  const key = raw && BASE64_PATTERN.test(raw) ? Buffer.from(raw, 'base64') : Buffer.alloc(0);
   if (key.length !== 32) {
+    // Logs the variable name and the reason only. The value is never logged.
+    console.warn(`[ai-slots] AI_CREDENTIAL_KEY is ${raw ? 'not valid base64 for 32 bytes' : 'not set'}; saved AI keys stay unavailable until it is fixed.`);
     throw new AiError(503, 'not_configured', 'Saved AI keys are not available on this server yet.');
   }
   return key;
@@ -97,11 +101,32 @@ async function table(identity, name, query, init = {}) {
     cache: 'no-store',
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) {
-    throw new AiError(502, 'storage_failed', 'Saved AI keys could not be read or updated. Try again.');
-  }
+  if (!response.ok) throw await storageFailure(response, name);
   const text = await response.text();
   return text ? JSON.parse(text) : null;
+}
+
+/**
+ * Turns a failed PostgREST call into a specific, safe error. PostgREST's `code` is the only detail used: its message
+ * and the response headers are not logged or returned, because they can echo request values.
+ */
+async function storageFailure(response, name) {
+  let code = null;
+  try {
+    const body = await response.json();
+    if (typeof body?.code === 'string' && body.code.length <= 16) code = body.code;
+  } catch { /* not JSON */ }
+  console.warn(`[ai-slots] ${name} storage call failed: HTTP ${response.status}${code ? ` ${code}` : ''}`);
+  if (code === 'PGRST205' || code === '42P01' || (response.status === 404 && !code)) {
+    return new AiError(503, 'storage_not_ready', 'Saved AI keys are not set up in the database yet. The app owner needs to apply supabase/ai-provider-slots.sql once.');
+  }
+  if (response.status === 401 || code === 'PGRST301' || code === 'PGRST302') {
+    return new AiError(401, 'not_signed_in', 'Your cloud session could not be verified. Sign in again.');
+  }
+  if (response.status === 403 || code === '42501') {
+    return new AiError(403, 'storage_denied', 'The database security rules did not allow this account to use saved AI keys. The app owner needs to check the ai_provider_slots policies.');
+  }
+  return new AiError(502, 'storage_failed', 'Saved AI keys could not be read or updated. Try again.');
 }
 
 async function listRows(identity) {
@@ -165,23 +190,27 @@ async function saveSlot(identity, slot, body, keyBuf) {
       key_last4: apiKey.slice(-4),
       updated_at: new Date().toISOString(),
     };
-    const [saved] = await table(identity, SLOTS_TABLE, '?on_conflict=user_id,slot&select=slot,provider,model,key_last4,updated_at', {
+    const [saved] = (await table(identity, SLOTS_TABLE, '?on_conflict=user_id,slot&select=slot,provider,model,key_last4,updated_at', {
       method: 'POST',
       headers: { prefer: 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify(row),
-    });
-    return saved ?? row;
+    })) ?? [];
+    // Success is claimed only when the database returned the stored row.
+    if (!saved) throw new AiError(502, 'storage_failed', 'The key was not saved. Nothing was changed. Try again.');
+    return saved;
   }
   const existing = await getRow(identity, slot);
   if (!existing || existing.provider !== body.provider) {
     throw new AiError(409, 'no_key', 'Enter the key for this slot before choosing a model.');
   }
-  const [updated] = await table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=slot,provider,model,key_last4,updated_at`, {
+  const [updated] = (await table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=slot,provider,model,key_last4,updated_at`, {
     method: 'PATCH',
     headers: { prefer: 'return=representation' },
     body: JSON.stringify({ model: body.model, updated_at: new Date().toISOString() }),
-  });
-  return updated ?? { ...existing, model: body.model };
+  })) ?? [];
+  // The row was read above, so an empty result means the change was not stored.
+  if (!updated) throw new AiError(502, 'storage_failed', 'The model was not saved. Nothing was changed. Try again.');
+  return updated;
 }
 
 async function readRaw(req, maxBytes) {

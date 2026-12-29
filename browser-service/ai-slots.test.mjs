@@ -309,3 +309,119 @@ test('limit values are validated', async () => {
   assert.equal((await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: 1.5 } })).status, 400);
   assert.equal((await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyCostUsd: -1 } })).status, 400);
 });
+
+// --- Credential storage correction: real PostgREST failure shapes, no false success, no key in logs. ---
+
+// Captures console.warn output for a block, so tests can check the service never logs a key or token.
+async function captureWarnings(fn) {
+  const lines = [];
+  const original = console.warn;
+  console.warn = (...args) => { lines.push(args.join(' ')); };
+  try { await fn(); } finally { console.warn = original; }
+  return lines.join('\n');
+}
+
+test('a missing ai_provider_slots table is reported as a database setup problem, not a generic failure', async () => {
+  supa.state.dropped.add('ai_provider_slots');
+  const read = await call('/api/ai/slots');
+  assert.equal(read.status, 503);
+  assert.equal((await read.json()).code, 'storage_not_ready');
+  const save = await saveSlot1();
+  assert.equal(save.status, 503);
+  const body = await save.text();
+  assert.equal(JSON.parse(body).code, 'storage_not_ready');
+  assert.match(body, /ai-provider-slots\.sql/);
+  assert.doesNotMatch(body, /gsk_AAAA/, 'the key never appears in the response');
+  assert.equal(groq.calls.length, 0);
+});
+
+test('a database refusal (row-level security or grants) is reported as a storage denial', async () => {
+  supa.state.denyAll = true;
+  const save = await saveSlot1();
+  assert.equal(save.status, 403);
+  assert.equal((await save.json()).code, 'storage_denied');
+  assert.equal((await call('/api/ai/slots')).status, 403);
+  assert.equal(supa.state.tables.ai_provider_slots.size, 0);
+});
+
+test('an expired session is reported as sign-in needed, so the browser clears its state', async () => {
+  supa.state.expiredJwt = true;
+  const res = await call('/api/ai/slots');
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).code, 'not_signed_in');
+});
+
+test('a save the database does not confirm is never reported as saved', async () => {
+  supa.state.silentWrites = true;
+  const save = await saveSlot1();
+  assert.equal(save.status, 502);
+  assert.equal((await save.json()).code, 'storage_failed');
+  supa.state.silentWrites = false;
+  const slots = await (await call('/api/ai/slots')).json();
+  assert.equal(slots.slots[0].configured, false, 'nothing was stored, so nothing is shown as saved');
+});
+
+test('a model change the database does not confirm is not reported as saved', async () => {
+  await saveSlot1();
+  supa.state.silentWrites = true;
+  const res = await call('/api/ai/slots/1', { method: 'PUT', body: { provider: 'groq', model: 'openai/gpt-oss-120b' } });
+  assert.equal(res.status, 502);
+  supa.state.silentWrites = false;
+  assert.equal(supa.state.tables.ai_provider_slots.get('user-a:1').key_last4, '1111');
+});
+
+test('a failed save never overwrites or loses the key already saved in that slot', async () => {
+  await saveSlot1();
+  const before = { ...supa.state.tables.ai_provider_slots.get('user-a:1') };
+  supa.state.denyAll = true;
+  const failed = await saveSlot1({ apiKey: KEY_B });
+  assert.equal(failed.status, 403);
+  supa.state.denyAll = false;
+  assert.deepEqual(supa.state.tables.ai_provider_slots.get('user-a:1'), before, 'the stored row is byte-for-byte unchanged');
+  const slots = await (await call('/api/ai/slots')).json();
+  assert.equal(slots.slots[0].keyMasked, '••••1111');
+  groq.setResponder(() => okStream());
+  assert.equal((await chat()).status, 200, 'the earlier key still works for chat');
+  assert.equal(groq.calls.at(-1).auth, `Bearer ${KEY_A}`);
+});
+
+test('no key or access token appears in a storage error log or response', async () => {
+  await saveSlot1();
+  supa.state.denyAll = true;
+  let res;
+  const logged = await captureWarnings(async () => {
+    res = await saveSlot1({ apiKey: KEY_B });
+  });
+  supa.state.denyAll = false;
+  const text = await res.text();
+  for (const secret of [KEY_A, KEY_B, 'gsk_AAAA', 'gsk_BBBB', 'token-a']) {
+    assert.doesNotMatch(logged, new RegExp(secret));
+    assert.doesNotMatch(text, new RegExp(secret));
+  }
+  assert.match(logged, /ai_provider_slots storage call failed: HTTP 403 42501/, 'the log names the failing step and status');
+});
+
+test('an unusable encryption key is refused with a log that names the variable but never shows the value', async () => {
+  // Contains characters outside base64, so it must be refused even though it has the length of a 32-byte key.
+  const bad = `%%${randomBytes(32).toString('base64')}`;
+  process.env.AI_CREDENTIAL_KEY = bad;
+  let thrown;
+  const logged = await captureWarnings(() => {
+    try { loadCredentialKey(); } catch (error) { thrown = error; }
+  });
+  assert.equal(thrown?.status, 503);
+  assert.equal(thrown?.code, 'not_configured');
+  assert.match(logged, /AI_CREDENTIAL_KEY/);
+  assert.equal(logged.includes(bad), false, 'the value is never logged');
+  process.env.AI_CREDENTIAL_KEY = randomBytes(32).toString('base64');
+});
+
+test('the same configured key reloads after the process state is cleared, so saved keys still decrypt', async () => {
+  const configured = process.env.AI_CREDENTIAL_KEY;
+  assert.equal((await saveSlot1()).status, 200);
+  resetAiRuntimeStateForTests();
+  assert.deepEqual(loadCredentialKey(), loadCredentialKey({ AI_CREDENTIAL_KEY: configured }));
+  groq.setResponder(() => okStream());
+  assert.equal((await chat()).status, 200);
+  assert.equal(groq.calls.at(-1).auth, `Bearer ${KEY_A}`);
+});
