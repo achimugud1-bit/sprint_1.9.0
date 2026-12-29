@@ -12,7 +12,7 @@ were restored from the Phase 1 record. RR-02 was corrected on restoration, becau
 
 | ID | Area | Issue | Found in | Status |
 |----|------|-------|----------|--------|
-| RR-01 | Privacy | The Groq key sits in `localStorage` (`sc.groq.key`), so any script running in the app's origin can read it. Settings now states where it is stored and sent. A stronger custody model belongs to the credential-gateway phase. | Phase 1 privacy review | Deferred (roadmap: credential custody) |
+| RR-01 | Privacy | The Groq key sits in `localStorage` (`sc.groq.key`), so any script running in the app's origin can read it. Settings now states where it is stored and sent. A stronger custody model belongs to the credential-gateway phase. | Phase 1 privacy review | Resolved in Phase 5: the key is no longer kept in the browser. It is encrypted on the server per account (RR-51). Evidence: `browser-service/ai-slots.test.mjs`, `scripts/test-privacy-copy.mjs`, `scripts/test-ai-slots.mjs` |
 | RR-02 | Privacy | Backups include AI chat text and attachment file bytes (base64), per `backupFormat.ts`. Settings does not say so; the only backup statement is that the Groq key is left out. | Phase 1 privacy review | Open |
 | RR-03 | Privacy | Groq's data-retention and training terms were not checked against official documentation. Settings says what is sent, but makes no claim about retention. | Phase 1 privacy review | Open (verify provider terms) |
 | RR-04 | Research | Web search sources (citations) are not captured or shown separately for the built-in search. | Phase 0 code review | Partly addressed in Phase 2 (independent research records its sources; built-in search still does not) |
@@ -77,3 +77,20 @@ were restored from the Phase 1 record. RR-02 was corrected on restoration, becau
 | RR-48 | Security | Memory is stored in browser storage without encryption, like other app data. Separation between accounts and the device depends on the signed-in session. | Phase 4 | Open (same as RR-01) |
 | RR-49 | Memory | Projects exist only when the user names them. The app has no project list, so a project name typed differently creates a separate project. | Phase 4 | Open |
 | RR-50 | Memory | Task memory is updated from the chat that holds the plan. Progress made in another chat or device is not reflected. | Phase 4 | Open |
+
+## Phase 5 (AI provider keys and slots)
+
+| ID | Area | Issue | Found in | Status |
+|----|------|-------|----------|--------|
+| RR-51 | Security | Keys are encrypted (AES-256-GCM) on the browser service with one server key (`AI_CREDENTIAL_KEY`). Each ciphertext is bound to its user and slot. The browser keeps only the masked suffix. There is no key versioning or rotation yet, so a leaked server key exposes every saved key. | Phase 5 | Open (rotation design) |
+| RR-52 | Setup | `AI_CREDENTIAL_KEY` is not set in any deployment by this change. Without it, saving and chatting with a key fail closed, by design. | Phase 5 | Open (deploy step) |
+| RR-53 | Setup | `supabase/ai-provider-slots.sql` is not applied to any project by this change. Until it is, slot saves fail with a storage error. | Phase 5 | Open (deploy step) |
+| RR-54 | Scope | Only Groq has a tested adapter. Slots 2 to 4 can hold Groq keys, but the app uses one slot for chat (the lowest-numbered Groq slot). No other provider is offered, and no other provider is claimed as supported. | Phase 5 | Open (later phases) |
+| RR-55 | Access | AI chat and automatic guide arrangement now need a signed-in account, because the key is held per account. A signed-out user with a saved browser key sees the sign-in message until they sign in. | Phase 5 | Open (product decision) |
+| RR-56 | Migration | The old browser key moves to the account only when AI chat or Settings opens while signed in. If there is no free slot or the save fails, the browser copy is kept and the user is told. Nothing is deleted before the server confirms the masked suffix. | Phase 5 | Open (watch in use) |
+| RR-57 | Testing | The Settings slot UI and the live Supabase, browser-service and Groq round trip were not run in a live browser or against real accounts. Tests use fakes for auth, the table (with row-level security emulated) and Groq. | Phase 5 | Open (live check) |
+| RR-58 | Testing | The chat proxy adds no per-user rate limit or usage tracking (Phase 6 scope). Each user is limited only by their own key provider limits. | Phase 5 | Open (Phase 6) |
+| RR-59 | Privacy | Groq retention terms are still unverified (RR-03). The browser service is now a second place that handles the key and request content, so it needs the same review. | Phase 5 | Open (RR-03) |
+| RR-60 | Security | Redaction in upstream error text replaces only the exact key string. Other echoes from the provider are not filtered. | Phase 5 | Open |
+| RR-61 | Code | `setGroqRouteForTesting` is a test seam in `src/lib/aiSlots.ts`. It is exported in the app bundle, but the app never calls it. | Phase 5 | Open (low) |
+| RR-62 | Model | Model IDs come from the existing app constants and Groq documentation. Live calls to the models were not made in this phase. | Phase 5 | Open (live check) |

@@ -32,3 +32,13 @@ File transfers are explicit: choose a file already in the local workspace, choos
 Hyperbrowser usage may incur charges under its current plan. Review its current pricing and session limits before configuring the service. Keep the service URL on HTTPS and restrict `BROWSER_WORKSPACE_ORIGINS` to the exact deployed web origin.
 
 Web research routes (`/api/research/status`, `/api/research/search`, `/api/research/read`) need the same signed-in session and allowed origin as the browser routes. Search queries and the https page addresses the app reads are sent to Tavily. Review Tavily's current terms and plan limits before relying on it.
+
+## AI provider keys (Phase 5)
+
+Saved AI keys are encrypted on this service and kept per signed-in account. Set these before use:
+
+- `AI_CREDENTIAL_KEY`: 32 random bytes, base64. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and keep it secret. Losing it makes saved keys unreadable, so users re-enter them. Saving and chatting fail closed without it.
+- Apply `supabase/ai-provider-slots.sql` to the Supabase project once.
+- `BROWSER_WORKSPACE_ORIGINS` must include the app origin (already required).
+
+Routes: `GET /api/ai/slots` (masked), `PUT /api/ai/slots/:n`, `DELETE /api/ai/slots/:n`, and `POST /api/ai/groq/chat?slot=n`. Keys are never returned after saving. Chat requests are checked against the provider model allowlist before they are sent.

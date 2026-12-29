@@ -13,6 +13,7 @@ import {
 } from './controls.mjs';
 import { decodeWorkspaceUpload, MAX_UPLOAD_BODY_BYTES } from './transfers.mjs';
 import { createResearchProvider, ResearchError } from './research.mjs';
+import { handleAiRoute } from './ai-slots.mjs';
 
 const sessions = new Map();
 // Pending approval tokens for consequential actions. Process-local, like sessions. Revoked when a session ends.
@@ -104,7 +105,7 @@ function send(res, status, value, origin) {
   if (origin) {
     headers['access-control-allow-origin'] = origin;
     headers['access-control-allow-headers'] = 'authorization,content-type,x-supabase-project,x-supabase-anon-key';
-    headers['access-control-allow-methods'] = 'GET,POST,DELETE,OPTIONS';
+    headers['access-control-allow-methods'] = 'GET,POST,PUT,DELETE,OPTIONS';
     headers.vary = 'Origin';
   }
   res.writeHead(status, headers);
@@ -633,6 +634,8 @@ export function createBrowserService({ research = createResearchProvider({ apiKe
     if (req.method === 'OPTIONS') return send(res, corsOrigin ? 204 : 403, {}, corsOrigin);
     if (req.url === '/health' && req.method === 'GET') return send(res, 200, { ok: true });
     if (!corsOrigin) return send(res, 403, { error: 'Origin not allowed.' }, corsOrigin);
+    // Saved AI keys need the signed-in user only, not the hosted browser, so this route is served before the browser check.
+    if (req.url?.split('?')[0].startsWith('/api/ai/')) return handleAiRoute(req, res, corsOrigin, { authenticate, send });
     // Research has its own provider key, so it is served even when the hosted browser is not configured.
     if (req.url?.split('?')[0].startsWith('/api/research/')) return researchRoute(req, res, corsOrigin, research);
     if (!process.env.HYPERBROWSER_API_KEY) return send(res, 503, { error: 'Browser service is not configured.' }, corsOrigin);

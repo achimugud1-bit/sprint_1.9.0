@@ -8,7 +8,7 @@ import {
 import { feePctFor, netOf } from '../lib/fees';
 import { attachTaskIds, splitGuide } from '../lib/guideSplit';
 import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
-import { arrangeGuide, getGroqKey } from '../lib/groq';
+import { arrangeGuide, groqReady } from '../lib/groq';
 import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
@@ -139,7 +139,7 @@ export const useStore = create<State>((set, get) => ({
     const ids = tasks.map((t) => t.id);
     let { title, sections } = splitGuide(raw, titles);
     // messy text + a Groq key → let the model arrange it, then re-split for ids
-    if (sections.length < 2 && getGroqKey()) {
+    if (sections.length < 2 && groqReady()) {
       const ai = await arrangeGuide(raw, titles);
       if (ai) {
         const rebuilt = `## ${ai.title}\n\n${ai.sections.map((s) => `### ${s.title}\n\n${s.body}`).join('\n\n')}`;

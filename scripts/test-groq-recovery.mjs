@@ -1,6 +1,10 @@
 // Offline tests for Groq error extraction, redaction, and safe recovery paths.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { setGroqRouteForTesting } from '../src/lib/aiSlots.ts';
+
+// Offline stand-in for the browser service route; the real route is covered by browser-service/ai-slots.test.mjs.
+setGroqRouteForTesting({ ok: true, url: 'https://service.test/api/ai/groq/chat?slot=1', headers: { authorization: 'Bearer test' }, secret: 'mock-key' });
 import {
   BROWSER_SEARCH_TOOL, GROQ_MODEL, GROQ_VISION_MODEL, GroqError,
   extractGroqErrorDetails, groqChat, groqStream, isGroqAuthError, isGroqRateLimitError,

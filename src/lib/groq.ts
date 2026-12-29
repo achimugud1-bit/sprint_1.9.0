@@ -1,15 +1,18 @@
 /**
  * Groq assistant — optional, online-only. The app stays fully offline without a key.
- * Key lives only in this device's localStorage (never in the bundle).
+ * The key is saved encrypted on the server for the signed-in account (see aiSlots.ts). Chat requests go through
+ * the browser service, which adds the key. The key is never stored in the browser or in the bundle.
  *
  * Routing: text-only chats → GPT-OSS 120B; messages that carry images → Qwen 3.8
  * (multimodal, same Groq key).
  */
 import { GROQ_VISION_MODEL_ID, fitImageBudget, imageLimitFor } from './imageBudget.ts';
+import { type GroqRoute, groqChatRoute, groqReady } from './aiSlots.ts';
 
-const LS_KEY = 'sc.groq.key';
+export { groqReady };
 export const GROQ_MODEL = 'openai/gpt-oss-120b';       // replies & chats
 export const GROQ_VISION_MODEL = GROQ_VISION_MODEL_ID;   // image understanding (limit: imageBudget.ts)
+/** The direct Groq endpoint. The app no longer calls it from the browser; the browser service proxies to it. */
 export const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const GROQ_CONSOLE = 'https://console.groq.com/keys';
 
@@ -23,16 +26,17 @@ const DEFAULT_TRANSIENT_RETRY_MS = 900;
 const DEFAULT_MAX_AUTO_WAIT_SEC = 4;
 const MAX_ERROR_TEXT_CHARS = 280;
 
-export function getGroqKey(): string {
-  try { return localStorage.getItem(LS_KEY) || ''; } catch { return ''; }
-}
-
-export function saveGroqKey(key: string): void {
-  localStorage.setItem(LS_KEY, key.trim());
-}
-
-export function clearGroqKey(): void {
-  localStorage.removeItem(LS_KEY);
+/** Resolves where chat requests go, or throws a GroqError the chat screen already shows. */
+async function groqRouteOrThrow(): Promise<GroqRoute> {
+  const route = await groqChatRoute();
+  if (route.ok) return route;
+  if (route.reason === 'not_signed_in') {
+    throw new GroqError('Sign in to use Groq AI. Your key is kept on the server for your account.', { kind: 'auth', transient: false });
+  }
+  if (route.reason === 'not_configured') {
+    throw new GroqError('Groq AI is not set up on this app yet.', { kind: 'auth', transient: false });
+  }
+  throw new GroqError('No Groq key yet — add it in Settings → Groq AI.', { kind: 'auth', transient: false });
 }
 
 export type ContentPart =
@@ -462,14 +466,15 @@ function disableWebSearchInMessages(messages: readonly ChatMsg[]): ChatMsg[] {
 
 async function fetchWithNetworkRetry(
   body: Record<string, unknown>,
-  key: string,
+  route: GroqRoute,
   signal: AbortSignal | undefined,
   netDelayMs: number,
 ): Promise<{ res: Response; networkRetried: boolean }> {
+  const key = route.secret;
   const doFetch = () =>
-    fetch(GROQ_URL, {
+    fetch(route.url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      headers: route.headers,
       body: JSON.stringify(body),
       signal,
     });
@@ -545,8 +550,8 @@ export async function groqChat(
   messages: ChatMsg[],
   opts: { json?: boolean; temperature?: number; signal?: AbortSignal; retryDelayMs?: number; maxAutoWaitSec?: number } = {},
 ): Promise<string> {
-  const key = getGroqKey();
-  if (!key) throw new GroqError('No Groq key yet — add it in Settings → Groq AI.', { kind: 'auth', transient: false });
+  const route = await groqRouteOrThrow();
+  const key = route.secret;
   const model = modelForGroq(messages);
   // Every image source shares the model's limit: the newest images are sent, older ones become a note.
   messages = fitImageBudget(messages, imageLimitFor(model)).messages;
@@ -569,7 +574,7 @@ export async function groqChat(
 
     let res: Response;
     try {
-      ({ res } = await fetchWithNetworkRetry(body, key, opts.signal, netDelayMs));
+      ({ res } = await fetchWithNetworkRetry(body, route, opts.signal, netDelayMs));
     } catch (err) {
       throw err;
     }
@@ -719,8 +724,8 @@ export async function groqStream(
     maxAutoWaitSec?: number;
   } = {},
 ): Promise<StreamResult> {
-  const key = getGroqKey();
-  if (!key) throw new GroqError('No Groq key yet — add it in Settings → Groq AI.', { kind: 'auth', transient: false });
+  const route = await groqRouteOrThrow();
+  const key = route.secret;
   const model = modelForGroq(messages);
   messages = fitImageBudget(messages, imageLimitFor(model)).messages;
   const requestedTools = opts.tools ?? [];
@@ -760,7 +765,7 @@ export async function groqStream(
 
     let res: Response;
     try {
-      ({ res } = await fetchWithNetworkRetry(body, key, opts.signal, netDelayMs));
+      ({ res } = await fetchWithNetworkRetry(body, route, opts.signal, netDelayMs));
     } catch (err) {
       throw err;
     }
@@ -996,7 +1001,7 @@ export interface ArrangedGuide {
  * Returns null on any failure (caller falls back to the built-in splitter).
  */
 export async function arrangeGuide(raw: string, taskTitles: string[]): Promise<ArrangedGuide | null> {
-  if (!getGroqKey() || raw.trim().length < 20) return null;
+  if (!groqReady() || raw.trim().length < 20) return null;
   try {
     const text = await groqChat(
       [

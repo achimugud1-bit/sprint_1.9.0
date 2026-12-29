@@ -10,7 +10,8 @@ import { localIso } from '../lib/compute';
 import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolderPermission, setAutoFiling, unlinkFolder, type FolderStatus } from '../lib/folder';
 import { resolveFolderMap } from '../lib/folderPaths';
 import { autoFilePendingUploads } from '../lib/fileQueue';
-import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../lib/groq';
+import { AiKeySlots } from '../components/AiKeySlots';
+import { hasGroqSlot, useAiSlots } from '../lib/aiSlots';
 import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
 import { getInstallState, requestInstall, subscribeInstall } from '../lib/pwaInstall';
 
@@ -61,8 +62,8 @@ export default function SettingsScreen() {
       if ((err as { name?: string })?.name !== 'AbortError') setFolderError(err instanceof Error ? err.message : String(err));
     } finally { setFolderBusy(false); }
   };
-  const [groqInput, setGroqInput] = useState('');
-  const [groqSaved, setGroqSaved] = useState(() => Boolean(getGroqKey()));
+  const aiSlots = useAiSlots();
+  const groqSaved = hasGroqSlot(aiSlots);
   const [aiPrefs, setAiPrefsState] = useState(() => loadAiPrefs());
   const [instructions, setInstructions] = useState(() => loadAiPrefs().customInstructions);
   const [theme, setTheme] = useState<string>(() => {
@@ -219,29 +220,12 @@ export default function SettingsScreen() {
           <span className={`pill ml-auto ${groqSaved ? 'green' : ''}`}>{groqSaved ? 'key saved' : 'no key'}</span>
         </div>
         <div className="text-xs text-muted leading-relaxed">
-          Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. The key is stored only
-          in this browser on this device and is left out of backups. It is sent to Groq with each AI request, and Groq receives the
-          chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes. Free key: console.groq.com/keys
-          (use a GROQ key, never a Supabase secret).
+          Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. Keys are saved
+          encrypted on the server for your signed-in account, are never shown again in full, and are used only by the server to
+          call Groq. Each slot holds one key. Extra slots do not raise provider limits. Groq receives the chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes.
+          Free key: console.groq.com/keys (use a GROQ key, never a Supabase secret).
         </div>
-        <div className="flex gap-2 mt-2.5 flex-wrap">
-          <input
-            type="password"
-            className="input flex-1 min-w-[170px]"
-            placeholder="gsk_…"
-            value={groqInput}
-            onChange={(e) => setGroqInput(e.target.value)}
-          />
-          <button
-            className="btn btn-primary"
-            disabled={!groqInput.trim()}
-            onClick={() => { saveGroqKey(groqInput); setGroqInput(''); setGroqSaved(true); toast('Groq key saved on this device'); }}
-          >Save</button>
-          {groqSaved && (
-            <button className="btn" onClick={() => { clearGroqKey(); setGroqSaved(false); toast('Groq key removed'); }}>Clear</button>
-          )}
-          <a className="btn" href={GROQ_CONSOLE} target="_blank" rel="noreferrer">Get a key</a>
-        </div>
+        <AiKeySlots />
       </div>
 
       {/* AI control */}

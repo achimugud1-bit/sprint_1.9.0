@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Copy, FolderOpen, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { GROQ_VISION_MODEL, modelForGroq } from '../lib/groq';
+import { groqReady, hasGroqSlot, migrateLegacyGroqKey, refreshAiSlots, useAiSlots } from '../lib/aiSlots';
 import { parseApproval } from '../lib/artifacts';
 import { loadPlans, takePlan } from '../lib/plans';
 import { stopSpeaking } from '../lib/speech';
@@ -160,7 +161,8 @@ export default function AiChat() {
   const streamText = currentRun?.streamText ?? '';
   const status = currentRun?.step ?? 'Thinking';
   const segment = currentRun?.segment ?? 0;
-  const hasKey = Boolean(localStorage.getItem('sc.groq.key'));
+  const aiSlots = useAiSlots();
+  const hasKey = hasGroqSlot(aiSlots);
   // Async replies read the latest snapshot of this mounted screen, not the send-time closure.
   const storeRef = useRef(store);
 
@@ -212,6 +214,10 @@ export default function AiChat() {
     try { localStorage.setItem('sc.aiWorkspace.open', String(workspaceOpen)); } catch { /* keep the in-memory layout */ }
   }, [workspaceOpen]);
 
+  // Moves an older browser-stored Groq key to the account (if any), then loads the slot status.
+  useEffect(() => {
+    void migrateLegacyGroqKey().catch(() => undefined).then(() => refreshAiSlots()).catch(() => undefined);
+  }, []);
   useEffect(() => { inputRef.current = input; }, [input]);
 
   // dropped files from anywhere in the app arrive here
@@ -323,7 +329,7 @@ export default function AiChat() {
       return;
     }
     if (!retry && !hasChatContent(text, atts.length, docs.length)) return;
-    if (!localStorage.getItem('sc.groq.key')) {
+    if (!groqReady()) {
       toast('Add your Groq key first: Settings → Groq AI');
       return;
     }

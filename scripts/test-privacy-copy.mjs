@@ -10,16 +10,17 @@ const workspace = read('src/components/AiWorkspace.tsx');
 const groq = read('src/lib/groq.ts');
 const backup = read('src/lib/backup.ts') + read('src/lib/backupFormat.ts');
 
-test('the Groq key is stored in this browser only, and the code keeps it out of backups', () => {
-  assert.match(groq, /const LS_KEY = 'sc\.groq\.key';/);
-  assert.match(groq, /localStorage\.setItem\(LS_KEY/);
-  assert.doesNotMatch(backup, /sc\.groq|getGroqKey|LS_KEY|localStorage/, 'the backup code never reads the key');
+test('the Groq key is never kept in the browser, and the code keeps it out of backups', () => {
+  assert.doesNotMatch(groq, /localStorage/, 'groq.ts does not store the key in the browser');
+  assert.match(groq, /groqChatRoute/, 'chat requests use the server route');
+  assert.doesNotMatch(backup, /sc\\.groq|getGroqKey|LS_KEY|localStorage/, 'the backup code never reads the key');
 });
 
 test('the Settings key copy no longer says "never shared" and states where the key and requests go', () => {
   assert.doesNotMatch(settings, /never shared/);
-  assert.match(settings, /The key is stored only\s+in this browser on this device and is left out of backups\./);
-  assert.match(settings, /It is sent to Groq with each AI request/);
+  assert.match(settings, /Keys are saved\s+encrypted on the server for your signed-in account/);
+  assert.match(settings, /used only by the server to\s+call Groq/);
+  assert.doesNotMatch(settings, /stored only\s+in this browser/);
   assert.match(settings, /Groq receives the\s+chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes\./);
 });
 

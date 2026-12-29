@@ -1,6 +1,10 @@
 // MOCKED tests (no network): one image budget for every source, and a web search that is never dropped silently.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { setGroqRouteForTesting } from '../src/lib/aiSlots.ts';
+
+// Offline stand-in for the browser service route; the real route is covered by browser-service/ai-slots.test.mjs.
+setGroqRouteForTesting({ ok: true, url: 'https://service.test/api/ai/groq/chat?slot=1', headers: { authorization: 'Bearer test' }, secret: 'mock-key' });
 import { fitImageBudget, GROQ_VISION_MODEL_ID, imageLimitFor, QWEN_IMAGE_LIMIT } from '../src/lib/imageBudget.ts';
 import { MAX_CHAT_IMAGES, buildChatContext } from '../src/lib/aiChat.ts';
 import { BROWSER_SEARCH_TOOL, GROQ_MODEL, GROQ_VISION_MODEL, groqStream } from '../src/lib/groq.ts';
