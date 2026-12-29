@@ -1,99 +1,35 @@
-// AI provider slots: encrypted server-side storage, ownership isolation, masking, and the Groq chat proxy.
-// Supabase auth, the slot table (with row-level security emulated per token owner) and Groq are faked on
-// globalThis.fetch so the real route code runs end to end without network access.
+// AI provider slots through the real HTTP server. Supabase auth and tables (row-level security emulated) and the
+// Groq endpoint are faked on globalThis.fetch. Covers the Phase 5 rules plus Phase 6 usage records and limits.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { createBrowserService } from './server.mjs';
-import { decryptKey, encryptKey, loadCredentialKey, pickChatModel } from './ai-slots.mjs';
+import { decryptKey, encryptKey, loadCredentialKey, pickChatModel, resetAiRuntimeStateForTests } from './ai-slots.mjs';
+import { ANON, PROJECT, createSupabaseFake, createUpstream, jsonReply, okStream } from './test-fakes.mjs';
 
-const PROJECT = 'https://project.example.test';
 const ORIGIN = 'https://app.example.test';
 const KEY_A = 'gsk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1111';
 const KEY_B = 'gsk_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB2222';
-const TOKENS = { 'token-a': 'user-a', 'token-b': 'user-b' };
-const ANON = 'anon-key-test';
 const originalFetch = globalThis.fetch;
 const originalOrigins = process.env.BROWSER_WORKSPACE_ORIGINS;
 const originalCredKey = process.env.AI_CREDENTIAL_KEY;
 const originalHyper = process.env.HYPERBROWSER_API_KEY;
 
-let db;
-let groqCalls;
-let groqMode;
-let storageFail;
-
-function resetFakes() {
-  db = new Map(); // `${user_id}:${slot}` -> row
-  groqCalls = [];
-  groqMode = 'ok';
-  storageFail = false;
-}
-
-function fakeFetch(input, init = {}) {
-  const url = new URL(typeof input === 'string' ? input : input.url);
-  const headers = new Headers(init.headers ?? {});
-  if (url.origin === PROJECT && url.pathname === '/auth/v1/user') {
-    const token = (headers.get('authorization') ?? '').replace(/^Bearer /, '');
-    const user = TOKENS[token];
-    if (!user || headers.get('apikey') !== ANON) return Promise.resolve(new Response('{}', { status: 401 }));
-    return Promise.resolve(Response.json({ id: user }));
-  }
-  if (url.origin === PROJECT && url.pathname === '/rest/v1/ai_provider_slots') {
-    if (storageFail) return Promise.resolve(new Response('boom', { status: 500 }));
-    const token = (headers.get('authorization') ?? '').replace(/^Bearer /, '');
-    const caller = TOKENS[token];
-    if (!caller) return Promise.resolve(new Response('{}', { status: 401 }));
-    return Promise.resolve(restFake(url, init, caller));
-  }
-  if (url.hostname === 'api.groq.com') {
-    groqCalls.push({ auth: headers.get('authorization'), body: JSON.parse(init.body) });
-    if (groqMode === 'unauthorized') {
-      return Promise.resolve(new Response(`{"error":{"message":"Invalid key ${KEY_A}"}}`, { status: 401, headers: { 'content-type': 'application/json' } }));
-    }
-    const sse = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n';
-    return Promise.resolve(new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
-  }
-  return originalFetch(input, init);
-}
-
-// Emulates the table with row-level security: a caller only ever sees and changes rows owned by their token.
-function restFake(url, init, caller) {
-  const method = init.method ?? 'GET';
-  const slotParam = url.searchParams.get('slot');
-  const userParam = url.searchParams.get('user_id');
-  const inScope = (row) => row.user_id === caller && (!userParam || userParam === `eq.${row.user_id}`)
-    && (!slotParam || slotParam === `eq.${row.slot}`);
-  if (method === 'GET') {
-    return Response.json([...db.values()].filter(inScope));
-  }
-  if (method === 'POST') {
-    const row = JSON.parse(init.body);
-    if (row.user_id !== caller) return new Response('{}', { status: 403 });
-    db.set(`${row.user_id}:${row.slot}`, row);
-    return Response.json([row], { status: 201 });
-  }
-  if (method === 'PATCH') {
-    const patch = JSON.parse(init.body);
-    const rows = [...db.values()].filter(inScope);
-    rows.forEach((row) => Object.assign(row, patch));
-    return Response.json(rows);
-  }
-  if (method === 'DELETE') {
-    for (const row of [...db.values()].filter(inScope)) db.delete(`${row.user_id}:${row.slot}`);
-    return new Response(null, { status: 204 });
-  }
-  return new Response('{}', { status: 405 });
-}
-
+let supa;
+let groq;
 const server = createBrowserService();
 let base;
 
 before(async () => {
   process.env.BROWSER_WORKSPACE_ORIGINS = ORIGIN;
-  process.env.AI_CREDENTIAL_KEY = randomBytes(32).toString('base64');
   delete process.env.HYPERBROWSER_API_KEY;
-  globalThis.fetch = fakeFetch;
+  globalThis.fetch = (input, init) => {
+    const handled = supa.handle(input, init);
+    if (handled) return handled;
+    const upstream = groq.handle(typeof input === 'string' ? input : input.url, init);
+    if (upstream) return upstream;
+    return originalFetch(input, init);
+  };
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -112,8 +48,11 @@ function restoreEnv(name, value) {
 }
 
 beforeEach(() => {
-  resetFakes();
+  supa = createSupabaseFake();
+  groq = createUpstream('api.groq.com');
+  groq.setResponder(() => okStream());
   process.env.AI_CREDENTIAL_KEY = randomBytes(32).toString('base64');
+  resetAiRuntimeStateForTests();
 });
 
 function call(path, { user = 'a', method = 'GET', body, origin = ORIGIN, anon = ANON } = {}) {
@@ -130,6 +69,9 @@ function call(path, { user = 'a', method = 'GET', body, origin = ORIGIN, anon = 
 const saveSlot1 = (overrides = {}, user = 'a') => call('/api/ai/slots/1', {
   method: 'PUT', user, body: { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: KEY_A, ...overrides },
 });
+const chat = (user = 'a', body = { model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: 'hello' }], stream: true }) =>
+  call('/api/ai/groq/chat?slot=1', { method: 'POST', user, body });
+const rows = (table) => [...(supa.state.tables[table] instanceof Map ? supa.state.tables[table].values() : supa.state.tables[table])];
 
 test('AI routes require a verified signed-in user and an allowed origin', async () => {
   assert.equal((await call('/api/ai/slots', { user: null })).status, 401);
@@ -147,7 +89,7 @@ test('saving a key returns only a masked suffix and stores ciphertext, never the
   assert.equal(parsed.keyMasked, '••••1111');
   assert.equal(parsed.configured, true);
 
-  const stored = db.get('user-a:1');
+  const stored = supa.state.tables.ai_provider_slots.get('user-a:1');
   assert.ok(stored.key_ciphertext && stored.key_iv && stored.key_tag);
   assert.doesNotMatch(JSON.stringify(stored), /gsk_AAAA/);
   assert.equal(decryptKey(stored, { userId: 'user-a', slot: 1 }, loadCredentialKey()), KEY_A);
@@ -155,8 +97,7 @@ test('saving a key returns only a masked suffix and stores ciphertext, never the
 
 test('listing shows four slots with masked metadata and no secret material', async () => {
   await saveSlot1();
-  const listed = await call('/api/ai/slots');
-  const text = await listed.text();
+  const text = await (await call('/api/ai/slots')).text();
   const body = JSON.parse(text);
   assert.equal(body.slots.length, 4);
   assert.equal(body.slots[0].configured, true);
@@ -165,48 +106,50 @@ test('listing shows four slots with masked metadata and no secret material', asy
   assert.doesNotMatch(text, /ciphertext|key_iv|key_tag|gsk_/);
 });
 
-test('ownership isolation: another user cannot see or use a slot', async () => {
+test('ownership isolation: another user cannot see, use or read usage of a slot', async () => {
   await saveSlot1();
   const otherList = JSON.parse(await (await call('/api/ai/slots', { user: 'b' })).text());
   assert.equal(otherList.slots[0].configured, false);
 
-  const otherChat = await call('/api/ai/groq/chat?slot=1', { user: 'b', method: 'POST', body: { model: 'openai/gpt-oss-120b', messages: [] } });
+  const otherChat = await chat('b', { model: 'openai/gpt-oss-120b', messages: [] });
   assert.equal(otherChat.status, 409);
-  assert.equal(groqCalls.length, 0);
+  assert.equal(groq.calls.length, 0);
+
+  await chat('a');
+  const otherUsage = JSON.parse(await (await call('/api/ai/usage', { user: 'b' })).text());
+  assert.equal(otherUsage.requests, 0);
+  assert.equal(otherUsage.recent.length, 0);
 });
 
 test('a ciphertext copied to another account fails closed', async () => {
   await saveSlot1();
-  const copied = { ...db.get('user-a:1'), user_id: 'user-b' };
-  db.set('user-b:1', copied);
-  const res = await call('/api/ai/groq/chat?slot=1', { user: 'b', method: 'POST', body: { model: 'openai/gpt-oss-120b', messages: [] } });
+  supa.state.tables.ai_provider_slots.set('user-b:1', { ...supa.state.tables.ai_provider_slots.get('user-a:1'), user_id: 'user-b' });
+  const res = await chat('b', { model: 'openai/gpt-oss-120b', messages: [] });
   assert.equal(res.status, 500);
   assert.equal((await res.json()).code, 'decrypt_failed');
-  assert.equal(groqCalls.length, 0);
+  assert.equal(groq.calls.length, 0);
 });
 
-test('chat proxy adds the decrypted key on the server and streams the reply through', async () => {
+test('chat adds the decrypted key on the server and streams the reply through', async () => {
   await saveSlot1();
-  const res = await call('/api/ai/groq/chat?slot=1', {
-    method: 'POST', body: { model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: 'hello' }], stream: true },
-  });
+  const res = await chat();
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.match(await res.text(), /data: \[DONE\]/);
-  assert.equal(groqCalls.length, 1);
-  assert.equal(groqCalls[0].auth, `Bearer ${KEY_A}`);
-  assert.equal(groqCalls[0].body.model, 'openai/gpt-oss-120b');
+  assert.equal(groq.calls.length, 1);
+  assert.equal(groq.calls[0].auth, `Bearer ${KEY_A}`);
+  assert.equal(groq.calls[0].body.model, 'openai/gpt-oss-120b');
 });
 
 test('the model allowlist is enforced; vision and unknown models are checked before any upstream call', async () => {
   await saveSlot1();
-  const vision = await call('/api/ai/groq/chat?slot=1', { method: 'POST', body: { model: 'qwen/qwen3.8-27b', messages: [] } });
+  const vision = await chat('a', { model: 'qwen/qwen3.8-27b', messages: [] });
   assert.equal(vision.status, 200);
-  assert.equal(groqCalls.at(-1).body.model, 'qwen/qwen3.8-27b');
+  assert.equal(groq.calls.at(-1).body.model, 'qwen/qwen3.8-27b');
 
-  const unknown = await call('/api/ai/groq/chat?slot=1', { method: 'POST', body: { model: 'some/other-model', messages: [] } });
+  const unknown = await chat('a', { model: 'some/other-model', messages: [] });
   assert.equal(unknown.status, 400);
-  assert.equal(groqCalls.length, 1);
+  assert.equal(groq.calls.length, 1);
 });
 
 test('the slot text model is what a text request uses', () => {
@@ -220,9 +163,8 @@ test('fail closed: without a server credential key nothing is saved and the key 
   delete process.env.AI_CREDENTIAL_KEY;
   const res = await saveSlot1();
   assert.equal(res.status, 503);
-  assert.equal(db.size, 0);
-  const listed = await call('/api/ai/slots');
-  assert.equal(listed.status, 200);
+  assert.equal(supa.state.tables.ai_provider_slots.size, 0);
+  assert.equal((await call('/api/ai/slots')).status, 200);
   process.env.AI_CREDENTIAL_KEY = randomBytes(32).toString('base64');
 });
 
@@ -234,8 +176,8 @@ test('a malformed credential key is rejected rather than used', () => {
 
 test('an upstream error that echoes the key is redacted before it reaches the browser', async () => {
   await saveSlot1();
-  groqMode = 'unauthorized';
-  const res = await call('/api/ai/groq/chat?slot=1', { method: 'POST', body: { model: 'openai/gpt-oss-120b', messages: [] } });
+  groq.setResponder(() => jsonReply({ error: { message: `Invalid key ${KEY_A}` } }, 401));
+  const res = await chat();
   assert.equal(res.status, 401);
   const text = await res.text();
   assert.doesNotMatch(text, /gsk_AAAA/);
@@ -247,29 +189,29 @@ test('invalid input is refused: bad key format, unknown provider, bad slot, mode
   assert.equal((await saveSlot1({ provider: 'nope' })).status, 400);
   assert.equal((await call('/api/ai/slots/5', { method: 'PUT', body: { provider: 'groq', model: 'openai/gpt-oss-120b' } })).status, 400);
   assert.equal((await call('/api/ai/slots/1', { method: 'PUT', body: { provider: 'groq', model: 'openai/gpt-oss-120b' } })).status, 409);
-  assert.equal(db.size, 0);
+  assert.equal(supa.state.tables.ai_provider_slots.size, 0);
 });
 
 test('a model change keeps the saved key and does not require re-entry', async () => {
   await saveSlot1();
   const res = await call('/api/ai/slots/1', { method: 'PUT', body: { provider: 'groq', model: 'openai/gpt-oss-120b' } });
   assert.equal(res.status, 200);
-  assert.equal(db.get('user-a:1').key_last4, '1111');
+  assert.equal(supa.state.tables.ai_provider_slots.get('user-a:1').key_last4, '1111');
 });
 
 test('deleting a slot removes it and its chats stop working', async () => {
   await saveSlot1();
   const res = await call('/api/ai/slots/1', { method: 'DELETE' });
   assert.equal(res.status, 200);
-  assert.equal(db.size, 0);
-  assert.equal((await call('/api/ai/groq/chat?slot=1', { method: 'POST', body: { model: 'openai/gpt-oss-120b', messages: [] } })).status, 409);
+  assert.equal(supa.state.tables.ai_provider_slots.size, 0);
+  assert.equal((await chat('a', { model: 'openai/gpt-oss-120b', messages: [] })).status, 409);
 });
 
 test('storage failure is reported honestly and nothing is claimed as saved', async () => {
-  storageFail = true;
+  supa.state.failStorage = true;
   const res = await saveSlot1();
   assert.equal(res.status, 502);
-  assert.equal(db.size, 0);
+  assert.equal(supa.state.tables.ai_provider_slots.size, 0);
 });
 
 test('encryption round trip binds the ciphertext to its user and slot', () => {
@@ -278,4 +220,92 @@ test('encryption round trip binds the ciphertext to its user and slot', () => {
   assert.equal(decryptKey(sealed, { userId: 'u1', slot: 2 }, key), KEY_B);
   assert.throws(() => decryptKey(sealed, { userId: 'u1', slot: 3 }, key), { status: 500 });
   assert.throws(() => decryptKey(sealed, { userId: 'u2', slot: 2 }, key), { status: 500 });
+});
+
+test('a successful reply records one usage row with provider-reported tokens and no prompt or key', async () => {
+  await saveSlot1();
+  await (await chat()).text();
+  const events = rows('ai_usage_events');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].outcome, 'ok');
+  assert.equal(events[0].token_source, 'provider');
+  assert.equal(events[0].prompt_tokens, 120);
+  assert.equal(events[0].completion_tokens, 30);
+  assert.ok(events[0].estimated_cost_usd > 0);
+  const stored = JSON.stringify(events);
+  assert.doesNotMatch(stored, /hello|gsk_|KEY/);
+});
+
+test('usage summary separates provider-reported tokens from replies without a count', async () => {
+  await saveSlot1();
+  groq.setResponder(() => new Response('data: {"choices":[{"delta":{"content":"x"}}]}\n\ndata: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  await (await chat()).text();
+  const summary = JSON.parse(await (await call('/api/ai/usage')).text());
+  assert.equal(summary.requests, 1);
+  assert.equal(summary.tokens.reportedReplies, 0);
+  assert.equal(summary.tokens.unreportedReplies, 1);
+  assert.equal(summary.estimatedCostUsd, null);
+  assert.equal(summary.routing.primary.slot, 1);
+});
+
+test('a daily request limit blocks the next request before it is sent, with a clear message', async () => {
+  await saveSlot1();
+  const limit = await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: 1, dailyCostUsd: null } });
+  assert.equal(limit.status, 200);
+  assert.equal((await (await chat()).text()).includes('[DONE]'), true);
+  const blocked = await chat();
+  assert.equal(blocked.status, 429);
+  const body = await blocked.json();
+  assert.equal(body.code, 'usage_limit');
+  assert.match(body.error, /Daily request limit reached/);
+  assert.equal(groq.calls.length, 1);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+});
+
+test('a limit set while a stream is running does not cut it off; the next request is blocked', async () => {
+  await saveSlot1();
+  const encoder = new TextEncoder();
+  let controller;
+  const upstreamBody = new ReadableStream({ start(c) { controller = c; } });
+  const push = (text) => controller.enqueue(encoder.encode(text));
+  const finish = () => { push('data: [DONE]\n\n'); controller.close(); };
+  groq.setResponder(() => new Response(upstreamBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  // Node sends response headers with the first body bytes, so the first chunk is queued before awaiting the response.
+  push('data: {"choices":[{"delta":{"content":"partial "}}]}\n\n');
+  const running = await chat();
+  assert.equal(running.status, 200);
+  const reading = running.text();
+  const limit = await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: 1, dailyCostUsd: null } });
+  assert.equal(limit.status, 200);
+  push('data: {"choices":[{"delta":{"content":"rest"}}]}\n\n');
+  finish();
+  const text = await reading;
+  assert.match(text, /rest/, 'the running stream delivered its later chunk');
+  assert.match(text, /\[DONE\]/, 'the running stream was not cut off');
+  const blocked = await chat();
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).code, 'usage_limit');
+  assert.equal(groq.calls.length, 1, 'the blocked request was never sent');
+});
+
+test('a cost limit blocks the next request once the estimated cost reaches it', async () => {
+  await saveSlot1();
+  // The fake reports token counts, so an estimated cost exists after one reply.
+  groq.setResponder(() => new Response('data: {"choices":[{"delta":{"content":"x"}}],"x_groq":{"usage":{"prompt_tokens":1000000,"completion_tokens":1000000}}}\n\ndata: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const limit = await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: null, dailyCostUsd: 0.01 } });
+  assert.equal(limit.status, 200);
+  assert.equal((await (await chat()).text()).includes('[DONE]'), true);
+  const summary = JSON.parse(await (await call('/api/ai/usage')).text());
+  assert.ok(summary.estimatedCostUsd > 0.01, 'cost is estimated from list price');
+  assert.equal(summary.tokens.reportedReplies, 1);
+  const blocked = await chat();
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).code, 'usage_limit');
+  assert.equal(groq.calls.length, 1);
+});
+
+test('limit values are validated', async () => {
+  assert.equal((await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: 0 } })).status, 400);
+  assert.equal((await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyRequests: 1.5 } })).status, 400);
+  assert.equal((await call('/api/ai/usage/limits', { method: 'PUT', body: { dailyCostUsd: -1 } })).status, 400);
 });

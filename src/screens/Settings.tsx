@@ -11,6 +11,7 @@ import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolde
 import { resolveFolderMap } from '../lib/folderPaths';
 import { autoFilePendingUploads } from '../lib/fileQueue';
 import { AiKeySlots } from '../components/AiKeySlots';
+import { AiUsagePanel } from '../components/AiUsagePanel';
 import { hasGroqSlot, useAiSlots } from '../lib/aiSlots';
 import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
 import { getInstallState, requestInstall, subscribeInstall } from '../lib/pwaInstall';
@@ -226,6 +227,7 @@ export default function SettingsScreen() {
           Free key: console.groq.com/keys (use a GROQ key, never a Supabase secret).
         </div>
         <AiKeySlots />
+        <AiUsagePanel />
       </div>
 
       {/* AI control */}

@@ -1,25 +1,28 @@
-// Per-user AI provider slots. Keys are encrypted here (AES-256-GCM, server-held key) and stored in
-// the ai_provider_slots table. Every database call uses the caller's own access token, so row-level
-// security enforces ownership, and the query also filters by the verified user id. Keys are never
-// returned to the browser: list responses carry a masked suffix only, and the chat proxy adds the key
-// on the server. Only providers with an implemented, tested adapter are listed (Groq today).
+// Per-user AI provider slots (Phase 5), with routing, failover, rate-limit cooldowns and usage tracking (Phase 6).
+// Keys are encrypted here (AES-256-GCM, server-held key) and stored in ai_provider_slots. Usage rows are stored in
+// ai_usage_events and limits in ai_usage_limits. Every database call uses the caller's own access token, so
+// row-level security enforces ownership. Keys are never returned to the browser.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { PROVIDERS, classifyFailure, describeRejections, modelForRoute, planRoute, requiredCapabilities } from './ai-routing.mjs';
+import {
+  checkDailyLimits,
+  createCooldownStore,
+  createInFlightCounter,
+  createUsageScanner,
+  estimateCostUsd,
+  extractUsage,
+  summarizeDay,
+} from './ai-usage.mjs';
 
+export { PROVIDERS };
 export const SLOT_COUNT = 4;
-const MAX_KEY_CHARS = 200;
 const MAX_CHAT_BODY_BYTES = 4 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 120_000;
-
-export const PROVIDERS = Object.freeze({
-  groq: Object.freeze({
-    label: 'Groq',
-    chatUrl: 'https://api.groq.com/openai/v1/chat/completions',
-    textModels: Object.freeze(['openai/gpt-oss-120b']),
-    visionModels: Object.freeze(['qwen/qwen3.8-27b']),
-    keyPattern: /^gsk_[A-Za-z0-9_-]{20,200}$/,
-  }),
-});
+const USAGE_ROW_LIMIT = 5000;
+const SLOTS_TABLE = 'ai_provider_slots';
+const EVENTS_TABLE = 'ai_usage_events';
+const LIMITS_TABLE = 'ai_usage_limits';
 
 export class AiError extends Error {
   constructor(status, code, message) {
@@ -82,8 +85,8 @@ function emptySlot(slot) {
   return { slot, configured: false, provider: null, model: null, keyMasked: null, updatedAt: null };
 }
 
-async function storage(identity, query, init = {}) {
-  const response = await fetch(`${identity.origin}/rest/v1/ai_provider_slots${query}`, {
+async function table(identity, name, query, init = {}) {
+  const response = await fetch(`${identity.origin}/rest/v1/${name}${query}`, {
     ...init,
     headers: {
       apikey: identity.anonKey,
@@ -97,15 +100,20 @@ async function storage(identity, query, init = {}) {
   if (!response.ok) {
     throw new AiError(502, 'storage_failed', 'Saved AI keys could not be read or updated. Try again.');
   }
-  return response.status === 204 ? null : response.json();
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
 }
 
 async function listRows(identity) {
-  return storage(identity, `?user_id=eq.${identity.userId}&select=slot,provider,model,key_last4,updated_at`);
+  return table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&select=slot,provider,model,key_last4,updated_at`);
+}
+
+async function listFullRows(identity) {
+  return table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&select=*`);
 }
 
 async function getRow(identity, slot) {
-  const rows = await storage(identity, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=*`);
+  const rows = await table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=*`);
   return rows[0] ?? null;
 }
 
@@ -118,11 +126,10 @@ function parseSlot(value) {
 }
 
 function parseProvider(value) {
-  const provider = PROVIDERS[value];
-  if (typeof value !== 'string' || !Object.hasOwn(PROVIDERS, value) || !provider) {
+  if (typeof value !== 'string' || !Object.hasOwn(PROVIDERS, value)) {
     throw new AiError(400, 'unsupported_provider', 'That provider is not available yet.');
   }
-  return provider;
+  return PROVIDERS[value];
 }
 
 function checkTextModel(provider, model) {
@@ -131,6 +138,7 @@ function checkTextModel(provider, model) {
   }
 }
 
+/** Model for a chat request (Phase 5 rule, kept for its tests): vision model as claimed, text model from the slot. */
 export function pickChatModel(requested, row) {
   const provider = PROVIDERS[row.provider];
   if (provider.visionModels.includes(requested)) return requested;
@@ -143,7 +151,7 @@ async function saveSlot(identity, slot, body, keyBuf) {
   checkTextModel(provider, body.model);
   if (typeof body.apiKey === 'string') {
     const apiKey = body.apiKey.trim();
-    if (apiKey.length > MAX_KEY_CHARS || !provider.keyPattern.test(apiKey)) {
+    if (apiKey.length > 200 || !provider.keyPattern.test(apiKey)) {
       throw new AiError(400, 'bad_key', 'That does not look like a valid key for this provider. Check it and try again.');
     }
     const key = keyBuf();
@@ -157,7 +165,7 @@ async function saveSlot(identity, slot, body, keyBuf) {
       key_last4: apiKey.slice(-4),
       updated_at: new Date().toISOString(),
     };
-    const [saved] = await storage(identity, '?on_conflict=user_id,slot&select=slot,provider,model,key_last4,updated_at', {
+    const [saved] = await table(identity, SLOTS_TABLE, '?on_conflict=user_id,slot&select=slot,provider,model,key_last4,updated_at', {
       method: 'POST',
       headers: { prefer: 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify(row),
@@ -168,7 +176,7 @@ async function saveSlot(identity, slot, body, keyBuf) {
   if (!existing || existing.provider !== body.provider) {
     throw new AiError(409, 'no_key', 'Enter the key for this slot before choosing a model.');
   }
-  const [updated] = await storage(identity, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=slot,provider,model,key_last4,updated_at`, {
+  const [updated] = await table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&slot=eq.${slot}&select=slot,provider,model,key_last4,updated_at`, {
     method: 'PATCH',
     headers: { prefer: 'return=representation' },
     body: JSON.stringify({ model: body.model, updated_at: new Date().toISOString() }),
@@ -181,17 +189,232 @@ async function readRaw(req, maxBytes) {
   const chunks = [];
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) throw new AiError(413, too_large, "That request is too large.");
+    if (total > maxBytes) throw new AiError(413, 'too_large', 'That request is too large.');
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// ---- usage ------------------------------------------------------------------------------------------------
+
+const USAGE_COLUMNS = 'slot,provider,model,outcome,fallback_from,prompt_tokens,completion_tokens,token_source,estimated_cost_usd,created_at';
+
+async function usageToday(identity, now) {
+  const since = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate())).toISOString();
+  const rows = await table(identity, EVENTS_TABLE,
+    `?user_id=eq.${identity.userId}&created_at=gte.${since}&select=${USAGE_COLUMNS}&order=created_at.desc&limit=${USAGE_ROW_LIMIT}`);
+  return rows ?? [];
+}
+
+async function readLimits(identity) {
+  const rows = await table(identity, LIMITS_TABLE, `?user_id=eq.${identity.userId}&select=daily_requests,daily_cost_usd,updated_at`);
+  return rows?.[0] ?? null;
+}
+
+/** Best-effort write of one usage row. Holds no prompt or key content. A failed write does not change the reply. */
+async function recordEvent(identity, event) {
+  try {
+    await table(identity, EVENTS_TABLE, '', {
+      method: 'POST',
+      headers: { prefer: 'return=minimal' },
+      body: JSON.stringify({ user_id: identity.userId, created_at: new Date().toISOString(), ...event }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseLimitValue(value, { min, max, integer }) {
+  if (value === null) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min || number > max || (integer && !Number.isInteger(number))) {
+    throw new AiError(400, 'bad_limit', 'That limit is not in the allowed range.');
+  }
+  return number;
+}
+
+// ---- routes -----------------------------------------------------------------------------------------------
+
+function headersToObject(headers) {
+  return Object.fromEntries([...headers.entries()].map(([name, value]) => [name.toLowerCase(), value]));
+}
+
+/** Routing view of stored rows. Keys and ciphertext stay out of it. */
+function routeSlots(rows) {
+  return rows.map((row) => ({ slot: row.slot, configured: true, provider: row.provider, model: row.model }));
+}
+
+function allowedModelIds(providers) {
+  return Object.values(providers).flatMap((provider) => [...provider.textModels, ...provider.visionModels]);
+}
+
+function errorBody(message, code, extra = {}) {
+  return { error: message, code, ...extra };
+}
+
+async function chatRoute(ctx) {
+  const { identity, deps, corsOrigin, req, res, send } = ctx;
+  const body = JSON.parse(await readRaw(req, MAX_CHAT_BODY_BYTES) || '{}');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new AiError(400, 'bad_request', 'The chat request was not valid.');
+  }
+  if (!allowedModelIds(deps.providers).includes(body.model)) {
+    throw new AiError(400, 'model_not_allowed', 'That model is not available for this provider.');
+  }
+  const now = deps.now();
+  const rows = await listFullRows(identity);
+
+  // Usage checks fail closed: if usage cannot be read, nothing is sent.
+  let summary;
+  try {
+    const usage = await usageToday(identity, now);
+    summary = summarizeDay(usage, await readLimits(identity), now);
+  } catch {
+    return send(res, 503, errorBody('Usage limits could not be checked, so the request was not sent. Try again.', 'usage_unavailable'), corsOrigin);
+  }
+  const gate = checkDailyLimits(summary, deps.inFlight.count(identity.userId), now);
+  if (!gate.ok) {
+    await recordEvent(identity, { outcome: 'blocked_limit' });
+    res.setHeader('retry-after', String(gate.retryAfterSec));
+    return send(res, 429, errorBody(gate.message, 'usage_limit'), corsOrigin);
+  }
+
+  const cooldownUntil = (providerId) => deps.cooldowns.until(identity.userId, providerId);
+  const plan = planRoute({ slots: routeSlots(rows), body, providers: deps.providers, now, cooldownUntil });
+  if (!plan.candidates.length) {
+    const cooling = plan.rejected.filter((item) => item.kind === 'cooldown');
+    if (cooling.length && cooling.length === plan.rejected.length) {
+      const until = Math.max(...cooling.map((item) => item.until));
+      await recordEvent(identity, { outcome: 'blocked_cooldown', provider: cooling[0].provider });
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil((until - now) / 1000))));
+      return send(res, 429, errorBody(`The provider is cooling down after a limit. ${describeRejections(plan.rejected)}`, 'cooldown'), corsOrigin);
+    }
+    return send(res, 409, errorBody(`No configured slot can answer this request. ${describeRejections(plan.rejected)}`, 'no_route'), corsOrigin);
+  }
+
+  deps.inFlight.begin(identity.userId);
+  let settled = false;
+  const settle = () => { if (!settled) { settled = true; deps.inFlight.end(identity.userId); } };
+  try {
+    const failedProviders = [];
+    let lastUpstream = null;
+    let lastFailure = null;
+    for (const candidate of plan.candidates) {
+      if (failedProviders.includes(candidate.provider)) continue;
+      const row = rows.find((item) => item.slot === candidate.slot);
+      const provider = deps.providers[candidate.provider];
+      const fallbackFrom = failedProviders.length ? failedProviders[failedProviders.length - 1] : null;
+      const key = decryptKey(row, { userId: identity.userId, slot: candidate.slot }, loadCredentialKey(deps.env));
+      const controller = new AbortController();
+      res.on('close', () => controller.abort());
+      let upstream = null;
+      let failure = null;
+      try {
+        upstream = await deps.fetchImpl(provider.chatUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+          body: JSON.stringify({ ...body, model: candidate.model }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
+        });
+      } catch (error) {
+        failure = classifyFailure({ error });
+      }
+      if (!failure && !upstream.ok) {
+        lastUpstream = { status: upstream.status, text: (await upstream.text()).slice(0, 4000).split(key).join('[redacted]'), headers: headersToObject(upstream.headers) };
+        failure = classifyFailure({ status: upstream.status, bodyText: lastUpstream.text, headers: lastUpstream.headers });
+      }
+      if (failure) {
+        lastFailure = failure;
+        await recordEvent(identity, {
+          slot: candidate.slot, provider: candidate.provider, model: candidate.model, outcome: failure.kind, fallback_from: fallbackFrom,
+        });
+        if (failure.kind === 'aborted') return undefined;
+        if (failure.cooldownSec) deps.cooldowns.set(identity.userId, candidate.provider, failure.cooldownSec, failure.kind);
+        failedProviders.push(candidate.provider);
+        if (!failure.fallbackEligible) break;
+        continue;
+      }
+
+      // Success: reply with the provider's bytes unchanged. Usage is recorded when the reply finishes.
+      const contentType = upstream.headers.get('content-type') ?? 'application/json';
+      const headers = {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'access-control-allow-origin': corsOrigin,
+        vary: 'Origin',
+      };
+      const record = async (usage, outcome) => {
+        await recordEvent(identity, {
+          slot: candidate.slot,
+          provider: candidate.provider,
+          model: candidate.model,
+          outcome,
+          fallback_from: fallbackFrom,
+          prompt_tokens: usage?.prompt ?? null,
+          completion_tokens: usage?.completion ?? null,
+          token_source: usage ? 'provider' : 'none',
+          estimated_cost_usd: usage ? estimateCostUsd(provider, candidate.model, usage) : null,
+        });
+        settle();
+      };
+      if (!contentType.includes('text/event-stream')) {
+        const text = await upstream.text();
+        let usage = null;
+        try { usage = extractUsage(JSON.parse(text)); } catch { usage = null; }
+        res.writeHead(upstream.status, headers);
+        res.end(text);
+        await record(usage, 'ok');
+        return undefined;
+      }
+      const scanner = createUsageScanner();
+      const reader = Readable.fromWeb(upstream.body.pipeThrough(scanner.transform));
+      let recorded = false;
+      const finish = (outcome) => {
+        if (recorded) return;
+        recorded = true;
+        record(scanner.result(), outcome);
+      };
+      res.writeHead(upstream.status, headers);
+      reader.on('end', () => finish('ok'));
+      reader.on('error', () => finish('network'));
+      res.on('close', () => finish(scanner.result() ? 'ok' : 'aborted'));
+      reader.pipe(res);
+      return undefined;
+    }
+
+    // Nothing succeeded and no compatible fallback was left. Explain it, and pass the provider's own error through.
+    const reason = lastFailure ? `The provider returned ${lastFailure.kind.replace('_', ' ')}.` : 'No attempt succeeded.';
+    const note = `${reason} No other configured slot on a different provider can answer this request.`;
+    if (lastUpstream) {
+      const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': corsOrigin, vary: 'Origin' };
+      if (lastUpstream.headers['retry-after']) headers['retry-after'] = lastUpstream.headers['retry-after'];
+      let message = lastUpstream.text;
+      try { message = JSON.parse(lastUpstream.text)?.error?.message ?? lastUpstream.text; } catch { /* plain text */ }
+      res.writeHead(lastUpstream.status, headers);
+      res.end(JSON.stringify({ error: { message: `${message} ${note}`, type: lastFailure?.kind ?? 'error' }, code: 'no_fallback' }));
+      return undefined;
+    }
+    return send(res, 502, errorBody(`The AI provider could not be reached. ${note}`, 'no_fallback'), corsOrigin);
+  } finally {
+    settle();
+  }
 }
 
 /** Handles /api/ai/* requests. Returns after writing a response. */
 export async function handleAiRoute(req, res, corsOrigin, deps) {
-  const { authenticate, send, fetchImpl = fetch, env = process.env } = deps;
+  const { authenticate, send } = deps;
   const url = new URL(req.url, 'http://localhost');
   const path = url.pathname;
+  const resolved = {
+    fetchImpl: deps.fetchImpl ?? fetch,
+    env: deps.env ?? process.env,
+    now: deps.now ?? (() => Date.now()),
+    providers: deps.providers ?? PROVIDERS,
+    cooldowns: deps.cooldowns ?? defaultCooldowns,
+    inFlight: deps.inFlight ?? defaultInFlight,
+  };
   try {
     const auth = await authenticate(req);
     const identity = {
@@ -200,7 +423,7 @@ export async function handleAiRoute(req, res, corsOrigin, deps) {
       anonKey: req.headers['x-supabase-anon-key'],
       token: req.headers.authorization.match(/^Bearer (.+)$/i)[1],
     };
-    const keyBuf = () => loadCredentialKey(env);
+    const keyBuf = () => loadCredentialKey(resolved.env);
 
     if (req.method === 'GET' && path === '/api/ai/slots') {
       const rows = await listRows(identity);
@@ -222,47 +445,62 @@ export async function handleAiRoute(req, res, corsOrigin, deps) {
     }
     if (slotMatch && req.method === 'DELETE') {
       const slot = parseSlot(slotMatch[1]);
-      await storage(identity, `?user_id=eq.${identity.userId}&slot=eq.${slot}`, { method: 'DELETE' });
+      await table(identity, SLOTS_TABLE, `?user_id=eq.${identity.userId}&slot=eq.${slot}`, { method: 'DELETE' });
       return send(res, 200, emptySlot(slot), corsOrigin);
     }
 
-    if (req.method === 'POST' && path === '/api/ai/groq/chat') {
-      const slot = parseSlot(url.searchParams.get('slot') ?? '');
-      const row = await getRow(identity, slot);
-      if (!row) throw new AiError(409, 'no_key', 'No key is saved for this slot. Add one in Settings → AI keys.');
-      if (row.provider !== 'groq') throw new AiError(400, 'unsupported_provider', 'That provider is not available yet.');
-      const body = JSON.parse(await readRaw(req, MAX_CHAT_BODY_BYTES) || '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new AiError(400, 'bad_request', 'The chat request was not valid.');
-      }
-      const key = decryptKey(row, { userId: identity.userId, slot }, keyBuf());
-      const provider = PROVIDERS.groq;
-      const upstreamBody = { ...body, model: pickChatModel(body.model, row) };
-      const controller = new AbortController();
-      res.on('close', () => controller.abort());
-      const upstream = await fetchImpl(provider.chatUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify(upstreamBody),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
-      });
-      const contentType = upstream.headers.get('content-type') ?? 'application/json';
-      const headers = {
-        'content-type': contentType,
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-        'access-control-allow-origin': corsOrigin,
-        vary: 'Origin',
+    if (req.method === 'GET' && path === '/api/ai/usage') {
+      const now = resolved.now();
+      const rows = await listFullRows(identity);
+      const usage = await usageToday(identity, now);
+      const limits = await readLimits(identity);
+      const summary = summarizeDay(usage, limits, now);
+      const preview = planRoute({ slots: routeSlots(rows), body: { messages: [] }, providers: resolved.providers, now, cooldownUntil: (p) => resolved.cooldowns.until(identity.userId, p) });
+      const cooldowns = resolved.cooldowns.list(identity.userId, Object.keys(resolved.providers)).map((item) => ({
+        provider: item.provider,
+        untilIso: new Date(item.until).toISOString(),
+        reason: item.kind,
+      }));
+      const recent = usage.slice(0, 5).map((row) => ({
+        at: row.created_at,
+        slot: row.slot,
+        provider: row.provider,
+        model: row.model,
+        outcome: row.outcome,
+        fallbackFrom: row.fallback_from ?? null,
+        tokenSource: row.token_source ?? 'none',
+      }));
+      return send(res, 200, {
+        ...summary,
+        routing: {
+          primary: preview.candidates[0] ?? null,
+          candidates: preview.candidates,
+          rejected: preview.rejected.map(({ slot, provider, reason }) => ({ slot, provider, reason })),
+          note: preview.candidates.length ? null : describeRejections(preview.rejected),
+        },
+        cooldowns,
+        recent,
+        inFlight: resolved.inFlight.count(identity.userId),
+      }, corsOrigin);
+    }
+    if (req.method === 'PUT' && path === '/api/ai/usage/limits') {
+      const body = JSON.parse(await readRaw(req, 4 * 1024) || '{}');
+      const values = {
+        user_id: identity.userId,
+        daily_requests: parseLimitValue(body.dailyRequests ?? null, { min: 1, max: 100000, integer: true }),
+        daily_cost_usd: parseLimitValue(body.dailyCostUsd ?? null, { min: 0.01, max: 100000, integer: false }),
+        updated_at: new Date().toISOString(),
       };
-      if (!upstream.ok) {
-        const text = (await upstream.text()).slice(0, 4000).split(key).join('[redacted]');
-        res.writeHead(upstream.status, headers);
-        return res.end(text);
-      }
-      res.writeHead(upstream.status, headers);
-      if (!upstream.body) return res.end();
-      Readable.fromWeb(upstream.body).pipe(res);
-      return undefined;
+      const [saved] = await table(identity, LIMITS_TABLE, '?on_conflict=user_id&select=daily_requests,daily_cost_usd,updated_at', {
+        method: 'POST',
+        headers: { prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify(values),
+      });
+      return send(res, 200, saved ?? values, corsOrigin);
+    }
+
+    if (req.method === 'POST' && path === '/api/ai/groq/chat') {
+      return await chatRoute({ identity, deps: resolved, corsOrigin, req, res, send, url });
     }
 
     return send(res, 404, { error: 'Not found.' }, corsOrigin);
@@ -276,3 +514,16 @@ export async function handleAiRoute(req, res, corsOrigin, deps) {
     return send(res, 502, { error: 'The AI service could not complete the request.', code: 'failed' }, corsOrigin);
   }
 }
+
+// Process-wide state. Cooldowns and in-flight counts reset when the service restarts (see Repair Register).
+let defaultCooldowns = createCooldownStore();
+let defaultInFlight = createInFlightCounter();
+
+/** Test-only: clears cooldowns and in-flight counts between test cases. */
+export function resetAiRuntimeStateForTests() {
+  defaultCooldowns = createCooldownStore();
+  defaultInFlight = createInFlightCounter();
+}
+
+// Exported so tests can check the chat model rules directly.
+export { requiredCapabilities, modelForRoute };

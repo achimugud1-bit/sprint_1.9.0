@@ -103,7 +103,7 @@ async function signedInCredential(): Promise<{ base: string; headers: Record<str
   };
 }
 
-async function callService<T>(method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+export async function callService<T>(method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const credential = await signedInCredential();
   let response: Response;
   try {
