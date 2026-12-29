@@ -425,3 +425,29 @@ test('the same configured key reloads after the process state is cleared, so sav
   assert.equal((await chat()).status, 200);
   assert.equal(groq.calls.at(-1).auth, `Bearer ${KEY_A}`);
 });
+
+// --- Usage table setup: a missing usage table must not be reported as missing AI keys, and chat must fail closed. ---
+
+test('a missing ai_usage_events table is reported as usage setup, not as saved AI keys, and saved keys still list', async () => {
+  supa.state.dropped.add('ai_usage_events');
+  await saveSlot1();
+  const usage = await call('/api/ai/usage');
+  assert.equal(usage.status, 503);
+  const usageBody = await usage.json();
+  assert.equal(usageBody.code, 'storage_not_ready');
+  assert.match(usageBody.error, /AI usage records are not set up/);
+  assert.match(usageBody.error, /ai-usage\.sql/);
+  assert.doesNotMatch(usageBody.error, /Saved AI keys/);
+  const slots = await call('/api/ai/slots');
+  assert.equal(slots.status, 200, 'the key list still loads');
+  assert.equal((await slots.json()).slots[0].keyMasked, '••••1111');
+});
+
+test('chat fails closed when usage cannot be read: nothing is sent to the provider', async () => {
+  await saveSlot1();
+  supa.state.dropped.add('ai_usage_events');
+  const res = await chat();
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).code, 'usage_unavailable');
+  assert.equal(groq.calls.length, 0, 'no provider request is made without a usage check');
+});

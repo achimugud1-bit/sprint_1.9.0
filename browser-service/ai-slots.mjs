@@ -110,6 +110,13 @@ async function table(identity, name, query, init = {}) {
  * Turns a failed PostgREST call into a specific, safe error. PostgREST's `code` is the only detail used: its message
  * and the response headers are not logged or returned, because they can echo request values.
  */
+// Each table names the feature it serves and the SQL file that creates it, so the message points at the right setup step.
+const TABLE_SETUP = {
+  [SLOTS_TABLE]: { feature: 'Saved AI keys', sql: 'supabase/ai-provider-slots.sql' },
+  [EVENTS_TABLE]: { feature: 'AI usage records', sql: 'supabase/ai-usage.sql' },
+  [LIMITS_TABLE]: { feature: 'AI usage limits', sql: 'supabase/ai-usage.sql' },
+};
+
 async function storageFailure(response, name) {
   let code = null;
   try {
@@ -117,16 +124,17 @@ async function storageFailure(response, name) {
     if (typeof body?.code === 'string' && body.code.length <= 16) code = body.code;
   } catch { /* not JSON */ }
   console.warn(`[ai-slots] ${name} storage call failed: HTTP ${response.status}${code ? ` ${code}` : ''}`);
+  const setup = TABLE_SETUP[name] ?? { feature: 'AI data', sql: 'the Phase 5 and Phase 6 SQL files' };
   if (code === 'PGRST205' || code === '42P01' || (response.status === 404 && !code)) {
-    return new AiError(503, 'storage_not_ready', 'Saved AI keys are not set up in the database yet. The app owner needs to apply supabase/ai-provider-slots.sql once.');
+    return new AiError(503, 'storage_not_ready', `${setup.feature} are not set up in the database yet. The app owner needs to apply ${setup.sql} once.`);
   }
   if (response.status === 401 || code === 'PGRST301' || code === 'PGRST302') {
     return new AiError(401, 'not_signed_in', 'Your cloud session could not be verified. Sign in again.');
   }
   if (response.status === 403 || code === '42501') {
-    return new AiError(403, 'storage_denied', 'The database security rules did not allow this account to use saved AI keys. The app owner needs to check the ai_provider_slots policies.');
+    return new AiError(403, 'storage_denied', `The database security rules did not allow this account to use ${setup.feature.toLowerCase()}. The app owner needs to check the ${name} policies.`);
   }
-  return new AiError(502, 'storage_failed', 'Saved AI keys could not be read or updated. Try again.');
+  return new AiError(502, 'storage_failed', `${setup.feature} could not be read or updated. Try again.`);
 }
 
 async function listRows(identity) {
