@@ -14,20 +14,12 @@ export function validateFolderName(name: string): string {
   return name;
 }
 
-/** Resolve all six names, including omitted defaults, without silently merging directories. */
-export function resolveFolderMap(map: Record<string, string>): Record<string, string> {
-  const used = new Map<string, string>();
-  return Object.fromEntries(FOLDER_KEYS.map((key) => {
-    const candidate = map?.[key];
-    let name: string;
-    try { name = validateFolderName(candidate === undefined ? key : candidate); }
-    catch (err) { throw new Error(`${key}: ${String(err instanceof Error ? err.message : err)}`); }
-    const folded = name.toLowerCase();
-    const previous = used.get(folded);
-    if (previous) throw new Error(`${previous} and ${key} both use “${name}”. Choose distinct folder names.`);
-    used.set(folded, key);
-    return [key, name];
-  }));
+/**
+ * Folder names are fixed to the guide paths (sprint/01-admin … sprint/06-checkpoints).
+ * Any saved or imported names are ignored, so evidence always files to the same paths.
+ */
+export function resolveFolderMap(_saved?: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(FOLDER_KEYS.map((key) => [key, key]));
 }
 
 export function validateFilename(name: string): string {

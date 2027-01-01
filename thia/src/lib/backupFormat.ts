@@ -1,5 +1,5 @@
 import type { AiChat, AiMsg } from './aiChat';
-import { isFolderKey, resolveFolderMap, validateFilename, validateFolderName } from './folderPaths';
+import { isFolderKey, validateFilename } from './folderPaths';
 
 export const BACKUP_APP = 'sprint-command';
 export const BACKUP_VERSION = 2;
@@ -53,13 +53,7 @@ export function sanitizeSettings(value: unknown): RecordValue | null {
     settings.clearanceDate = value.clearanceDate;
   }
   if (value.scenario === 'A' || value.scenario === 'B' || value.scenario === 'C') settings.scenario = value.scenario;
-  if (typeof value.rootName === 'string') {
-    try { settings.rootName = validateFolderName(value.rootName); } catch { /* invalid legacy folder name */ }
-  }
-  if (record(value.folderMap)) {
-    const folderMap = Object.fromEntries(Object.entries(value.folderMap).filter(([key, name]) => isFolderKey(key) && typeof name === 'string')) as Record<string, string>;
-    try { resolveFolderMap(folderMap); settings.folderMap = folderMap; } catch { /* never restore an unsafe mapping */ }
-  }
+  // Folder names are locked to the guide paths: imported rootName/folderMap are ignored.
   return Object.keys(settings).length ? settings : null;
 }
 

@@ -4,7 +4,7 @@ import { ev, tk } from './days-helpers';
 /** PART 3 — Weeks 9–12 (Days 57–84), embedded literally from the plan. */
 export const DAYS_57_84: Day[] = [
   {
-    n: 57, date: '2027-02-15', weekday: 'Mon', week: 9, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 57, date: '2027-02-15', weekday: 'Mon', week: 9, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Phase 3 starts.', '1.5h template (Scenario B base).', 'Push to close $150-250 jobs.'],
     keyDate: 'Phase 3 begins.',
     tasks: [
@@ -15,7 +15,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 58, date: '2027-02-16', weekday: 'Tue', week: 9, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 58, date: '2027-02-16', weekday: 'Tue', week: 9, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(58, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -25,7 +25,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 59, date: '2027-02-17', weekday: 'Wed', week: 9, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 59, date: '2027-02-17', weekday: 'Wed', week: 9, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(59, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -34,7 +34,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 60, date: '2027-02-18', weekday: 'Thu', week: 9, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 60, date: '2027-02-18', weekday: 'Thu', week: 9, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(60, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -44,7 +44,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 61, date: '2027-02-19', weekday: 'Fri', week: 9, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 61, date: '2027-02-19', weekday: 'Fri', week: 9, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(61, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -53,7 +53,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 62, date: '2027-02-20', weekday: 'Sat', week: 9, phase: 3, season: 2, type: 'deep', hours: '3h',
+    n: 62, date: '2027-02-20', weekday: 'Sat', week: 9, phase: 3, season: 2, type: 'deep', hours: '3h 10m',
     banner: ['Saturday 3-hour deep block + floor.'],
     tasks: [
       tk(62, 1, 'laptop', 'client', 120, 'Deep block: clear all open jobs and update portfolio.',
@@ -74,7 +74,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 64, date: '2027-02-22', weekday: 'Mon', week: 10, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 64, date: '2027-02-22', weekday: 'Mon', week: 10, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Week 10 begins.', 'Fiverr is permanently restricted: use the client slots for Direct Outreach (Email/LinkedIn/IG) or a Platform Alternative.'],
     keyDate: 'Week 10: outreach and platform alternatives.',
     tasks: [
@@ -84,7 +84,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 65, date: '2027-02-23', weekday: 'Tue', week: 10, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 65, date: '2027-02-23', weekday: 'Tue', week: 10, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(65, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -93,7 +93,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 66, date: '2027-02-24', weekday: 'Wed', week: 10, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 66, date: '2027-02-24', weekday: 'Wed', week: 10, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(66, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -102,7 +102,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 67, date: '2027-02-25', weekday: 'Thu', week: 10, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 67, date: '2027-02-25', weekday: 'Thu', week: 10, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(67, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -111,7 +111,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 68, date: '2027-02-26', weekday: 'Fri', week: 10, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 68, date: '2027-02-26', weekday: 'Fri', week: 10, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(68, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -120,7 +120,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 69, date: '2027-02-27', weekday: 'Sat', week: 10, phase: 3, season: 2, type: 'deep', hours: '3h',
+    n: 69, date: '2027-02-27', weekday: 'Sat', week: 10, phase: 3, season: 2, type: 'deep', hours: '3h 10m',
     banner: ['Saturday 3-hour deep block + floor.', 'Fiverr is permanently restricted: use the deep block for Direct Outreach or a Platform Alternative.'],
     tasks: [
       tk(69, 1, 'laptop', 'client', 120, 'Deep block: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative.', ''),
@@ -141,7 +141,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 71, date: '2027-03-01', weekday: 'Mon', week: 11, phase: 3, season: 2, type: 'work', hours: '95 min',
+    n: 71, date: '2027-03-01', weekday: 'Mon', week: 11, phase: 3, season: 2, type: 'work', hours: '1h 35m',
     banner: ['Week 11 begins.', 'Study-pause lift check: the study pause (CS50/freeCodeCamp) lifts on 1 Mar, or earlier if $500 is received.'],
     keyDate: 'Study-pause lift check.',
     tasks: [
@@ -155,7 +155,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 72, date: '2027-03-02', weekday: 'Tue', week: 11, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 72, date: '2027-03-02', weekday: 'Tue', week: 11, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(72, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -165,7 +165,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 73, date: '2027-03-03', weekday: 'Wed', week: 11, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 73, date: '2027-03-03', weekday: 'Wed', week: 11, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(73, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -174,7 +174,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 74, date: '2027-03-04', weekday: 'Thu', week: 11, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 74, date: '2027-03-04', weekday: 'Thu', week: 11, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(74, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -184,7 +184,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 75, date: '2027-03-05', weekday: 'Fri', week: 11, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 75, date: '2027-03-05', weekday: 'Fri', week: 11, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day.'],
     tasks: [
       tk(75, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -193,7 +193,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 76, date: '2027-03-06', weekday: 'Sat', week: 11, phase: 3, season: 2, type: 'deep', hours: '3h',
+    n: 76, date: '2027-03-06', weekday: 'Sat', week: 11, phase: 3, season: 2, type: 'deep', hours: '3h 10m',
     banner: ['Saturday 3-hour deep block + floor.'],
     tasks: [
       tk(76, 1, 'laptop', 'client', 120, 'Deep block: deliver and close all open jobs.',
@@ -214,7 +214,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 78, date: '2027-03-08', weekday: 'Mon', week: 12, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 78, date: '2027-03-08', weekday: 'Mon', week: 12, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['FINAL WEEK.', 'Push to close any remaining $150-250 jobs.'],
     tasks: [
       tk(78, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -224,7 +224,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 79, date: '2027-03-09', weekday: 'Tue', week: 12, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 79, date: '2027-03-09', weekday: 'Tue', week: 12, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(79, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -234,7 +234,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 80, date: '2027-03-10', weekday: 'Wed', week: 12, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 80, date: '2027-03-10', weekday: 'Wed', week: 12, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Proposal day (final proposals).'],
     tasks: [
       tk(80, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -243,7 +243,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 81, date: '2027-03-11', weekday: 'Thu', week: 12, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 81, date: '2027-03-11', weekday: 'Thu', week: 12, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.'],
     tasks: [
       tk(81, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -253,7 +253,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 82, date: '2027-03-12', weekday: 'Fri', week: 12, phase: 3, season: 2, type: 'work', hours: '1.5h',
+    n: 82, date: '2027-03-12', weekday: 'Fri', week: 12, phase: 3, season: 2, type: 'work', hours: '1h 40m',
     banner: ['Season 2.', '1.5h template.', 'Final proposal day.'],
     tasks: [
       tk(82, 1, 'laptop', 'outreach', 30, 'Outreach floor: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -262,7 +262,7 @@ export const DAYS_57_84: Day[] = [
     ],
   },
   {
-    n: 83, date: '2027-03-13', weekday: 'Sat', week: 12, phase: 3, season: 2, type: 'deep', hours: '3h',
+    n: 83, date: '2027-03-13', weekday: 'Sat', week: 12, phase: 3, season: 2, type: 'deep', hours: '3h 10m',
     banner: ['Saturday 3-hour deep block + floor.', 'RETROSPECTIVE PREP: begin writing the 12-week retrospective.'],
     tasks: [
       tk(83, 1, 'laptop', 'build', 120, 'Deep block: Retrospective prep.',

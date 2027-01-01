@@ -15,7 +15,9 @@ const { outputFiles } = await build({
   absWorkingDir: root,
   stdin: {
     contents: `export * from './src/data/days'; export * from './src/data/planConstants';
-      export { tasksForScenario, hoursForScenario } from './src/lib/compute';`,
+      export { tasksForScenario, hoursForScenario } from './src/lib/compute';
+      export { validateReferralLink } from './src/lib/referral';
+      export { resolveFolderMap } from './src/lib/folderPaths';`,
     resolveDir: root, loader: 'ts',
   },
   bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'error',
@@ -80,4 +82,52 @@ test('the day override wins when valid; otherwise the real calendar date decides
 
 test('Shopify referral link uses the agreed placeholder until the real ID is set', () => {
   assert.equal(m.SHOPIFY_REFERRAL_LINK, 'https://shopify.pxf.io/[YOUR-REFERRAL-ID]');
+});
+
+// Parses "4h 10m", "1h 40m", "3h", "20min" into minutes.
+function labelMinutes(label) {
+  const hm = /^(?:(\d+)h)?\s*(?:(\d+)m|(\d+)min)?$/.exec(label.trim());
+  if (!hm || (!hm[1] && !hm[2] && !hm[3])) return null;
+  return Number(hm[1] ?? 0) * 60 + Number(hm[2] ?? hm[3] ?? 0);
+}
+
+test('every work, deep and checkpoint day label equals the sum of its block minutes (honest UI)', () => {
+  for (const d of m.DAYS) {
+    if (d.type === 'off') continue; // rest days show "off"; their optional 5-minute note is not a block
+    const total = d.tasks.reduce((a, t) => a + (t.minutes || 0), 0);
+    assert.equal(labelMinutes(d.hours), total, `Day ${d.n}: label "${d.hours}" vs ${total} min`);
+  }
+  assert.equal(m.DAYS[0].hours, '4h 15m');
+  assert.equal(m.DAYS[2].hours, '4h');
+  assert.equal(m.DAYS[70].hours, '1h 35m');
+  assert.equal(m.DAYS[44].hours, '1h 40m');
+});
+
+test('outreach channels are Email, LinkedIn and Instagram (no WhatsApp by default)', () => {
+  assert.deepEqual(m.CHANNELS.slice(0, 3), ['Email', 'LinkedIn', 'Instagram']);
+  assert.equal(m.CHANNELS.includes('WhatsApp'), false);
+  assert.doesNotMatch(ALL_TASK_TEXT(3), /WhatsApp/);
+});
+
+test('Day 2 Upwork profile is a done historical task', () => {
+  const t = tasks(2).find((x) => x.id === 'd02-t2');
+  assert.equal(t.seedDone, true);
+  assert.match(t.title, /done, historical/);
+});
+
+test('referral link: https with a site name is accepted; anything else is refused with a reason', () => {
+  assert.equal(m.validateReferralLink('  https://shopify.pxf.io/abc123  '), 'https://shopify.pxf.io/abc123');
+  assert.equal(m.validateReferralLink(m.SHOPIFY_REFERRAL_LINK), m.SHOPIFY_REFERRAL_LINK);
+  assert.throws(() => m.validateReferralLink(''), /Paste your/);
+  assert.throws(() => m.validateReferralLink('shopify.pxf.io/abc'), /https/);
+  assert.throws(() => m.validateReferralLink('http://shopify.pxf.io/abc'), /https/);
+  assert.throws(() => m.validateReferralLink('https://localhost'), /site name/);
+  assert.throws(() => m.validateReferralLink('https://a.com/x y'), /spaces/);
+  assert.throws(() => m.validateReferralLink('javascript:alert(1)'), /https/);
+});
+
+test('folder names are locked to the guide paths whatever is saved', () => {
+  const canonical = Object.fromEntries(m.FOLDER_KEYS.map((k) => [k, k]));
+  assert.deepEqual(m.resolveFolderMap({ '04-money': 'Receipts' }), canonical);
+  assert.deepEqual(m.resolveFolderMap(undefined), canonical);
 });

@@ -12,6 +12,7 @@ import { arrangeGuide, groqReady } from '../lib/groq';
 import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
+import { ROOT_NAME, SHOPIFY_REFERRAL_LINK } from '../data/planConstants';
 
 export interface Settings {
   clearance: boolean;
@@ -22,6 +23,8 @@ export interface Settings {
   rootName: string;
   /** Device-local "treat this plan day as today" (1–84). null = real date. Never synced. */
   dayOverride: number | null;
+  /** Device-local Shopify Partner referral link (placeholder until pasted). Never synced. */
+  referralLink: string;
 }
 
 export interface ToastAction { label: string; run: () => void }
@@ -82,6 +85,7 @@ const DEFAULT_SETTINGS: Settings = {
   folderMap: {},
   rootName: 'sprint',
   dayOverride: null,
+  referralLink: SHOPIFY_REFERRAL_LINK,
 };
 
 let toastSeq = 1;
@@ -200,7 +204,9 @@ export const useStore = create<State>((set, get) => ({
 
   hydrate: async () => {
     const kvSettings = await db.kv.get('settings');
-    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    const stored = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    // Folder names are locked to the guide paths, whatever an older build saved.
+    const settings: Settings = { ...stored, folderMap: {}, rootName: ROOT_NAME };
     const completionRows = await db.taskCompletion.toArray();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };

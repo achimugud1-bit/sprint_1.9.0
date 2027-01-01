@@ -5,10 +5,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { FOLDER_KEYS } from '../data/planConstants';
+import { FOLDER_KEYS, ROOT_NAME, SHOPIFY_REFERRAL_LINK } from '../data/planConstants';
+import { validateReferralLink } from '../lib/referral';
 import { localIso } from '../lib/compute';
 import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolderPermission, setAutoFiling, unlinkFolder, type FolderStatus } from '../lib/folder';
-import { resolveFolderMap } from '../lib/folderPaths';
 import { autoFilePendingUploads } from '../lib/fileQueue';
 import { AiKeySlots } from '../components/AiKeySlots';
 import { AiUsagePanel } from '../components/AiUsagePanel';
@@ -31,11 +31,9 @@ export default function SettingsScreen() {
   const settings = useStore((s) => s.settings);
   const patchSettings = useStore((s) => s.patchSettings);
   const toast = useStore((s) => s.toast);
-  const [draft, setDraft] = useState<Record<string, string> | null>(null);
   const [folder, setFolder] = useState<FolderStatus | null>(null);
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderError, setFolderError] = useState('');
-  const map = draft ?? settings.folderMap ?? {};
 
   useEffect(() => {
     let active = true;
@@ -137,13 +135,11 @@ export default function SettingsScreen() {
           {FOLDER_KEYS.map((f) => (
             <div key={f} className="flex items-center gap-3 py-2.5 border-b border-dashed border-line last:border-0">
               <span className="w-24 shrink-0 font-mono text-xs text-muted">{f}</span>
-              <input className="input !py-1.5 font-mono text-xs min-w-0" value={map[f] ?? f}
-                aria-label={`Name for ${f}`} maxLength={80} placeholder={f}
-                onChange={(e) => setDraft({ ...map, [f]: e.target.value })} />
+              <span className="font-mono text-xs min-w-0 break-all">{ROOT_NAME}/{f}</span>
             </div>
           ))}
         </div>
-        <p className="text-xs text-muted mt-2">Save names before linking. Changes apply to future filing only; existing files aren’t moved or renamed.</p>
+        <p className="text-xs text-muted mt-2">Folder names are fixed to the guide paths so evidence always files to the same place. Files already saved are never moved.</p>
         <div className="flex gap-2 mt-3.5 flex-wrap">
           <button className="btn" onClick={() => void changeFolder(async () => {
             const name = await linkFolder(settings.folderMap);
@@ -157,11 +153,6 @@ export default function SettingsScreen() {
               if (!await requestFolderPermission()) throw new Error('Write access was not granted. Try linking the folder again.');
             })}>Restore write access</button>
           )}
-          <button className="btn btn-primary" disabled={folderBusy} onClick={() => void changeFolder(async () => {
-            await patchSettings({ folderMap: resolveFolderMap(map) });
-            setDraft(null);
-            toast('Folder names saved');
-          })}>Save names</button>
         </div>
         <p className="text-xs text-muted mt-2.5">
           {folder?.name ? <><span className="font-mono">{folder.name}</span> · {folder.permission === 'granted' ? 'write access granted' : 'write access not verified'}</>
@@ -184,6 +175,8 @@ export default function SettingsScreen() {
         {folderError && <p className="text-xs text-amber mt-2" role="alert">{folderError}</p>}
         <p className="text-[11px] text-muted mt-2.5 font-mono break-all">&lt;linked folder&gt;/&lt;subfolder&gt;/{'{YYYY-MM-DD}_dNN_slug.ext'}</p>
       </div>
+
+      <ReferralLinkCard />
 
       <div className="card flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[200px]">
@@ -296,6 +289,69 @@ export default function SettingsScreen() {
         to Tavily, a search provider, through the browser service. Hosted browser sessions run on Hyperbrowser through the browser service. When you are signed in,
         tasks, money, outreach, guides, settings, evidence files, and AI chat messages (including extracted text from attached documents;
         images are removed) sync to the app’s Supabase backend.
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Shopify Partner referral link, pasted from the Shopify Partner dashboard. Saved on this
+ * device only. A failed save says so and keeps the previous link.
+ */
+function ReferralLinkCard() {
+  const saved = useStore((s) => s.settings.referralLink);
+  const patchSettings = useStore((s) => s.patchSettings);
+  const toast = useStore((s) => s.toast);
+  const [draft, setDraft] = useState(saved);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const isPlaceholder = saved === SHOPIFY_REFERRAL_LINK;
+
+  const save = async () => {
+    let value: string;
+    try {
+      value = validateReferralLink(draft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Check the link and try again.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await patchSettings({ referralLink: value });
+      setError('');
+      toast('Referral link saved on this device.');
+    } catch {
+      setError('Could not save the referral link. The previous link is still in place.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <div className="flex items-center gap-2 mb-2">
+        <h2 className="font-display font-bold text-[15px]">Shopify referral link</h2>
+      </div>
+      <p className="text-xs text-muted mb-2.5">
+        {isPlaceholder
+          ? 'Still the placeholder. Paste your link from the Shopify Partner dashboard.'
+          : 'Saved on this device. Not synced to other devices.'}
+      </p>
+      <label className="block text-xs text-muted mb-1" htmlFor="referral-link">Your referral link</label>
+      <input
+        id="referral-link"
+        className="input !py-1.5 font-mono text-xs w-full"
+        type="url"
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="https://shopify.pxf.io/…"
+        value={draft}
+        onChange={(e) => { setDraft(e.target.value); setError(''); }}
+      />
+      {error && <p className="text-xs text-amber mt-2" role="alert">{error}</p>}
+      <div className="flex gap-2 mt-3">
+        <button className="btn btn-primary" disabled={busy || draft.trim() === saved} onClick={() => void save()}>Save link</button>
       </div>
     </div>
   );

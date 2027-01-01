@@ -25,7 +25,8 @@ export const FEES: Record<string, number> = {
 };
 export const PLATFORMS = Object.keys(FEES);
 
-export const CHANNELS = ['WhatsApp', 'Email', 'Forum', 'Upwork', 'Instagram', 'Other'];
+/** Outreach channels. WhatsApp is not offered: it is banned for cold outreach to strangers. Older rows keep their channel. */
+export const CHANNELS = ['Email', 'LinkedIn', 'Instagram', 'Forum', 'Other'];
 export const TOUCH_STATUSES = ['sent', 'replied', 'chat', 'hired', 'closed', 'ghost'];
 export const MONEY_STATUSES = ['conversation', 'active', 'delivered', 'received'];
 

@@ -13,7 +13,7 @@ import CollapsibleSection from '../components/CollapsibleSection';
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const makeEmptyForm = () => ({
-  date: localIso(), channel: 'WhatsApp', target: '', observation: '',
+  date: localIso(), channel: 'Email', target: '', observation: '',
   sent: true, reply: false, hired: false, amount: '', received: false, status: 'sent', notes: '',
 });
 
@@ -126,7 +126,7 @@ export default function OutreachLog() {
 
       {/* channel chips */}
       <div className="c-chips">
-        {['all', ...CHANNELS].map((c) => (
+        {['all', ...Array.from(new Set([...CHANNELS, ...touches.map((t) => t.channel)]))].map((c) => (
           <button key={c} className={`c-chip ${filterChannel === c ? 'on' : ''}`} onClick={() => setFilterChannel(c)}>
             {c === 'all' ? 'All' : c}
           </button>

@@ -154,7 +154,7 @@ export const APP_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'log_touch',
-      description: 'Add an outreach entry to the Log (WhatsApp/Email/Forum/Upwork/Instagram).',
+      description: 'Add an outreach entry to the Log (Email/LinkedIn/Instagram/Forum/Other).',
       parameters: {
         type: 'object',
         properties: {
