@@ -248,7 +248,9 @@ export const useStore = create<State>((set, get) => ({
     set({
       settings,
       completion,
-      selectedDay: activeDayNumber(settings.dayOverride),
+      // Sync runs call hydrate() too. Only the first load opens today (or the override day);
+      // later runs keep the day the user has open.
+      selectedDay: get().hydrated ? get().selectedDay : activeDayNumber(settings.dayOverride),
       touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
       money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
       rituals: await db.rituals.toArray(),
