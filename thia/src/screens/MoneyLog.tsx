@@ -9,7 +9,7 @@ import { PLATFORMS, TARGET_STRETCH, TARGET_SUCCESS } from '../data/planConstants
 import Drawer from '../components/Drawer';
 import CollapsibleSection from '../components/CollapsibleSection';
 
-const emptyForm = { job: '', platform: 'Fiverr', gross: '', deliveredDate: '', receivedDate: '', status: 'conversation', notes: '' };
+const emptyForm = { job: '', platform: 'Direct', gross: '', deliveredDate: '', receivedDate: '', status: 'conversation', notes: '' };
 const STATUSES = ['conversation', 'active', 'delivered', 'received'];
 
 function moneyPill(status: string): { label: string; cls: string } {

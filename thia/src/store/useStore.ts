@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Table } from 'dexie';
-import { currentDayNumber, dayByN } from '../data/days';
+import { DAYS, activeDayNumber, currentDayNumber, dayByN } from '../data/days';
 import {
   db, enqueue, newId,
   type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
@@ -20,6 +20,8 @@ export interface Settings {
   muted: boolean;
   folderMap: Record<string, string>;
   rootName: string;
+  /** Device-local "treat this plan day as today" (1–84). null = real date. Never synced. */
+  dayOverride: number | null;
 }
 
 export interface ToastAction { label: string; run: () => void }
@@ -79,6 +81,7 @@ const DEFAULT_SETTINGS: Settings = {
   muted: false,
   folderMap: {},
   rootName: 'sprint',
+  dayOverride: null,
 };
 
 let toastSeq = 1;
@@ -202,6 +205,16 @@ export const useStore = create<State>((set, get) => ({
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
 
+    // Historical milestones (e.g. Fiverr ID verification, Day 2) start ticked, once.
+    // Local only: not queued for cloud sync, and never overwrites a row the user already has.
+    const seedRows = DAYS.flatMap((d) => d.tasks)
+      .filter((t) => t.seedDone && !completion[t.id])
+      .map((t) => ({ taskId: t.id, done: true, doneAt: null, updatedAt: 0 }));
+    if (seedRows.length) {
+      await db.taskCompletion.bulkPut(seedRows);
+      for (const r of seedRows) completion[r.taskId] = { done: true, doneAt: null };
+    }
+
     // guides: load, then seed the Day 1 walkthrough on first run
     let guideRows = await db.guides.toArray();
     if (!guideRows.some((g) => g.dayN === 1)) {
@@ -229,6 +242,7 @@ export const useStore = create<State>((set, get) => ({
     set({
       settings,
       completion,
+      selectedDay: activeDayNumber(settings.dayOverride),
       touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
       money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
       rituals: await db.rituals.toArray(),
@@ -243,7 +257,12 @@ export const useStore = create<State>((set, get) => ({
   patchSettings: async (patch) => {
     const previous = get().settings;
     const settings = { ...previous, ...patch };
-    set({ settings });
+    if (patch.dayOverride !== undefined) {
+      // Moving "today" also moves the open day; the plan dates stay untouched.
+      set({ settings, selectedDay: activeDayNumber(settings.dayOverride) });
+    } else {
+      set({ settings });
+    }
     await persistSettings(settings, previous);
   },
 

@@ -23,6 +23,8 @@ export interface Task {
   auto?: 'followups' | 'invoices';
   evidence?: EvidenceSlot[];
   fallback?: string;     // shown when gated & locked
+  seedDone?: boolean;    // historical milestone: marked done on first run (local only)
+  derived?: boolean;     // slot relabelled/re-tagged from the guide overrides (see docs)
 }
 
 export interface Day {

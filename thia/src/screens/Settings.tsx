@@ -105,7 +105,8 @@ export default function SettingsScreen() {
               <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-cream transition-all ${settings.clearance ? 'left-6' : 'left-1'}`} />
             </button>
           </Row>
-          <Row label="Season-2 scenario" hint="A 2–2.5h · B 1.5h base · C 4h + study hour">
+          <DayOverrideRow />
+          <Row label="Season-2 scenario" hint="A 2.5h · B 1.5h (default) · C 4h + study hour">
             <div className="flex gap-1.5">
               {(['A', 'B', 'C'] as const).map((s) => (
                 <button key={s}
@@ -297,6 +298,56 @@ export default function SettingsScreen() {
         images are removed) sync to the app’s Supabase backend.
       </div>
     </div>
+  );
+}
+
+/**
+ * Device-local "treat this plan day as today". Plan dates are not changed and
+ * the override is not synced. Invalid or failed saves are reported, never shown as done.
+ */
+function DayOverrideRow() {
+  const override = useStore((s) => s.settings.dayOverride);
+  const patchSettings = useStore((s) => s.patchSettings);
+  const toast = useStore((s) => s.toast);
+  const [draft, setDraft] = useState(override ? String(override) : '');
+  const [busy, setBusy] = useState(false);
+
+  const save = async (value: number | null) => {
+    setBusy(true);
+    try {
+      await patchSettings({ dayOverride: value });
+      toast(value ? `Dashboard now shows Day ${value}.` : 'Day override off: using today\'s date.');
+    } catch {
+      toast('Could not save the day override. Nothing changed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const apply = () => {
+    const n = Number(draft.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 84) {
+      toast('Enter a whole day number from 1 to 84.');
+      return;
+    }
+    void save(n);
+  };
+
+  return (
+    <Row label="Current day override" hint={override ? `Showing Day ${override} as today. Plan dates are unchanged.` : 'Off — the app uses today\'s real date.'}>
+      <div className="flex items-center gap-1.5">
+        <input
+          className="input !py-1.5 font-mono text-xs w-16"
+          type="number" min={1} max={84} inputMode="numeric"
+          aria-label="Day number to treat as today"
+          placeholder="1–84"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button className="btn" disabled={busy} onClick={apply}>Set</button>
+        <button className="btn" disabled={busy || !override} onClick={() => { setDraft(''); void save(null); }}>Clear</button>
+      </div>
+    </Row>
   );
 }
 

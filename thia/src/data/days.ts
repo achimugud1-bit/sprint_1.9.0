@@ -50,6 +50,15 @@ assertPlan(DAYS);
 
 export const dayByN = (n: number): Day => DAYS[n - 1];
 
+/**
+ * Day the app treats as "today". A valid override (1–84, set in Settings) wins;
+ * otherwise the real calendar date decides. Plan dates are never changed.
+ */
+export function activeDayNumber(override: number | null | undefined, now: Date = new Date()): number {
+  if (Number.isInteger(override) && (override as number) >= 1 && (override as number) <= 84) return override as number;
+  return currentDayNumber(now);
+}
+
 /** Today's day number within the sprint window, clamped to 1..84. */
 export function currentDayNumber(now: Date = new Date()): number {
   const anchor = Date.UTC(2026, 11, 21);

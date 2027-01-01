@@ -110,7 +110,7 @@ export function checkpointAnswer(
         state: n >= 10 && confirmed ? 'PASS' : 'NOT YET',
         detail: `${n}/10 messages sent. ${confirmed
           ? 'Manual gate marked complete.'
-          : 'Confirm portfolio, payout, Fiverr and support email on the Day 7 gate task.'}`,
+          : 'Confirm portfolio, payout and support email on the Day 7 gate task.'}`,
       };
     }
     case 14: {
@@ -144,14 +144,14 @@ export function checkpointAnswer(
       return { state: round2 >= 150 ? 'PASS' : 'NOT YET', detail: `$${round2} received (need $150+).` };
     case 70: {
       const open = money.filter(
-        (r) => r.platform === 'Fiverr' && r.status !== 'conversation'
+        (r) => r.status !== 'conversation'
           && (r.status === 'active' || !isIsoCalendarDate(r.deliveredDate) || r.deliveredDate > day.date),
       );
       return {
         state: open.length === 0 ? 'PASS' : 'NOT YET',
         detail: open.length === 0
-          ? 'Every logged Fiverr job was delivered by Feb 28 (excluding conversations).'
-          : `${open.length} Fiverr job(s) still open, missing a valid delivery date, or delivered after Feb 28.`,
+          ? 'Every logged job was delivered by Feb 28 (excluding conversations).'
+          : `${open.length} job(s) still open, missing a valid delivery date, or delivered after Feb 28.`,
         branch: open.length === 0 ? undefined : 'NO',
       };
     }

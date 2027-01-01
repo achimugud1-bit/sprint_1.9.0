@@ -3,7 +3,7 @@
  * kill-switch allows it). Each tool returns a chat chip label.
  */
 import { useStore } from '../store/useStore';
-import { DAYS, currentDayNumber, dayByN } from '../data/days';
+import { DAYS, activeDayNumber, dayByN } from '../data/days';
 import { checkpointAnswer, countsForWeek, localIso, tasksForScenario } from './compute';
 import { CHECKPOINTS } from '../data/checkpoints';
 import { taskLines } from './situation';
@@ -543,7 +543,7 @@ export function situationInput() {
   const st = useStore.getState();
   return {
     today: new Date(),
-    todayN: currentDayNumber(),
+    todayN: activeDayNumber(st.settings.dayOverride),
     selectedDay: st.selectedDay,
     scenario: st.settings.scenario,
     clearance: st.settings.clearance,
