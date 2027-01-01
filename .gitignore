@@ -1,21 +1,21 @@
-node_modules
-dist
-*.log
-.DS_Store
+# Local dependencies and generated web output
+node_modules/
+/dist/
 
-# Capacitor / Android build outputs and local secrets
-android/app/build
-android/build
-android/.gradle
-android/.idea
-android/local.properties
-android/app/src/main/assets/public
-android/app/src/main/assets/capacitor.config.json
-android/capacitor-cordova-android-plugins/build
+# Never commit signing files, local config, or archives
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+local.properties
+google-services.json
+.env
+.env.*
+!.env.example
+*.zip
 *.apk
 *.aab
-*.jks
-*.keystore
-
-# TypeScript build info
 *.tsbuildinfo
