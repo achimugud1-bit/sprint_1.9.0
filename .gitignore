@@ -18,3 +18,4 @@ google-services.json
 *.zip
 *.apk
 *.aab
+*.tsbuildinfo

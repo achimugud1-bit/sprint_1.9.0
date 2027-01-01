@@ -2,20 +2,23 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Copy, FolderOpen, Globe, Menu, Mic, MicOff, MoreHorizontal, Paperclip, Pin, Plus, RefreshCw, Search, Square, Volume2, X, FileText } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { buildSystemPrompt, CLASSIFIER_PROMPT } from '../lib/aiPrompt';
-import {
-  BROWSER_SEARCH_TOOL, GROQ_VISION_MODEL, groqChat, groqStream, modelForGroq, toolsForGroq,
-  type ChatMsg,
-} from '../lib/groq';
-import { parseApproval, parseMode, type ChatMode } from '../lib/artifacts';
-import { addPlan, loadPlans, takePlan, type PendingPlan } from '../lib/plans';
-import { speak, stopSpeaking } from '../lib/speech';
-import { APP_TOOLS, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS, READ_TOOLS, executeTool, prepareApproval, requiresApproval } from '../lib/aiTools';
+import { GROQ_VISION_MODEL, modelForGroq } from '../lib/groq';
+import { groqReady, hasGroqSlot, migrateLegacyGroqKey, refreshAiSlots, useAiSlots } from '../lib/aiSlots';
+import { parseApproval } from '../lib/artifacts';
+import { loadPlans, takePlan } from '../lib/plans';
+import { stopSpeaking } from '../lib/speech';
+import { executeTool } from '../lib/aiTools';
+import { PLAN_APPROVED_TEXT, type TaskPlan } from '../lib/taskPlan';
+import { TASK_STATE_FROM_PLAN } from '../lib/memory';
+import { updateTaskMemory } from '../lib/memoryService';
+import TaskPlanCard from '../components/TaskPlanCard';
 import { loadAiPrefs, saveAiPrefs, type AiPrefs } from '../lib/aiPrefs';
+import { startAiRun, stopRun, useAiRuns, isChatRunning, setViewingChat, answerBrowserApproval } from '../lib/aiRunner';
 import {
-  activeChat, buildChatContext, classifierInput, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
-  historyBeforeDraft, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
-  retrySource, sameTranscript, saveAiStore, sortChats, updateChatTranscript, type AiMsg, type AiStore, type AiToolChip,
+  activeChat, buildChatContext, deriveTitle, emitAiChatsChanged, filterChats, hasChatContent,
+  historyBeforeDraft, isGroqAuthErrorText, isGroqImage, loadAiStore, MAX_CHAT_IMAGES, MAX_CHATS, MAX_MSGS, msgId, newChat, onAiChatsChanged,
+  retrySource, sameTranscript, saveAiStore, sortChats, splitErrorReply, updateChatTranscript, type AiMsg, type AiStore, type AiToolChip,
+  type RetrySource,
 } from '../lib/aiChat';
 import { pushChat, pushChatDelete } from '../lib/aiSync';
 import { Capacitor } from '@capacitor/core';
@@ -31,10 +34,11 @@ import ChatSidebar from '../components/ChatSidebar';
 import UserChatMessage from '../components/UserChatMessage';
 import AiWorkspace from '../components/AiWorkspace';
 import type { BrowserSession } from '../lib/browserService';
+import { formatToolChip } from '../lib/browserErrors';
+import { sourceNotes, type ResearchSource } from '../lib/research';
 
 const MAX_ATTS = MAX_CHAT_IMAGES;
 
-type LiveReply = { chatId: string; message: AiMsg; replaceId?: string; model: string; researchPaused: boolean };
 
 /** Downscale images for Groq (20 MB / token limits). */
 function fileToDataUrl(file: File): Promise<string> {
@@ -72,6 +76,28 @@ function hhmm(ts: number): string {
 }
 
 /** Ask AI — streaming chat page with app-control tools, multi-chat, voice. */
+
+/** The sources a reply cites, listed under it. Only https addresses become links; each line says how it was checked. */
+function ReplySources({ text, sources }: { text: string; sources: ResearchSource[] }) {
+  const cited = sources.filter((source) => text.includes(`[${source.id}](`));
+  if (cited.length === 0) return null;
+  return (
+    <div className="ai-sources mt-3 border-t border-line pt-2 text-xs text-muted">
+      <p className="font-semibold text-cream">Sources</p>
+      <ol className="list-decimal space-y-1 pl-5">
+        {cited.map((source) => (
+          <li key={source.id}>
+            {source.url.startsWith('https://')
+              ? <a href={source.url} target="_blank" rel="noreferrer" className="text-green underline break-all">{source.id} · {source.title}</a>
+              : <span>{source.id} · {source.title}</span>}
+            <span className="block">{sourceNotes(source)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export default function AiChat() {
   const toast = useStore((s) => s.toast);
   const pendingImages = useStore((s) => s.pendingImages);
@@ -84,12 +110,10 @@ export default function AiChat() {
   const [input, setInput] = useState('');
   const [atts, setAtts] = useState<string[]>([]);
   const [docs, setDocs] = useState<{ name: string; text: string }[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [streamText, setStreamText] = useState('');
-  const [status, setStatus] = useState('Thinking');
-  const [liveReply, setLiveReply] = useState<LiveReply | null>(null);
+  const [applying, setApplying] = useState(false);
   const [pacedReplyId, setPacedReplyId] = useState<string | null>(null);
-  const [segment, setSegment] = useState(0);
+  const [retryError, setRetryError] = useState<{ chatId: string; messageId?: string; text: string } | null>(null);
+  const [searchSkippedIds, setSearchSkippedIds] = useState<Set<string>>(() => new Set());
   const pickingFiles = useRef(0);
   const [listOpen, setListOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -102,7 +126,9 @@ export default function AiChat() {
   const [atBottom, setAtBottom] = useState(true);
   const [artifact, setArtifact] = useState<Artifact | null>(null);
   const [listening, setListening] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(() => {
+    try { return localStorage.getItem('sc.aiWorkspace.open') === 'true'; } catch { return false; }
+  });
   const [workspaceFullView, setWorkspaceFullView] = useState(false);
   const [browserSession, setBrowserSession] = useState<BrowserSession | null>(null);
   const [chatColumnPercent, setChatColumnPercent] = useState(() => {
@@ -122,15 +148,21 @@ export default function AiChat() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const executingApproval = useRef(false);
   const mountedRef = useRef(false);
   const atBottomRef = useRef(true);
   const recRef = useRef<{ start(): void; stop(): void } | null>(null);
-  const lastSpokenRef = useRef<string>('');
 
   const chat = activeChat(store);
-  const hasKey = Boolean(localStorage.getItem('sc.groq.key'));
+  // Replies run in the app-level runner, so they keep going when this screen is left.
+  const liveRuns = useAiRuns();
+  const currentRun = liveRuns.find((run) => run.chatId === chat.id) ?? null;
+  const busy = Boolean(currentRun) || applying;
+  const streamText = currentRun?.streamText ?? '';
+  const status = currentRun?.step ?? 'Thinking';
+  const segment = currentRun?.segment ?? 0;
+  const aiSlots = useAiSlots();
+  const hasKey = hasGroqSlot(aiSlots);
   // Async replies read the latest snapshot of this mounted screen, not the send-time closure.
   const storeRef = useRef(store);
 
@@ -169,12 +201,23 @@ export default function AiChat() {
 
   useLayoutEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort();
-    };
+    return () => { mountedRef.current = false; };
   }, []);
 
+  // Tell the runner which chat is on screen so finished background replies can notify.
+  useEffect(() => {
+    setViewingChat(chat.id);
+    return () => setViewingChat(null);
+  }, [chat.id]);
+
+  useEffect(() => {
+    try { localStorage.setItem('sc.aiWorkspace.open', String(workspaceOpen)); } catch { /* keep the in-memory layout */ }
+  }, [workspaceOpen]);
+
+  // Moves an older browser-stored Groq key to the account (if any), then loads the slot status.
+  useEffect(() => {
+    void migrateLegacyGroqKey().catch(() => undefined).then(() => refreshAiSlots()).catch(() => undefined);
+  }, []);
   useEffect(() => { inputRef.current = input; }, [input]);
 
   // dropped files from anywhere in the app arrive here
@@ -202,18 +245,22 @@ export default function AiChat() {
       if (localImages && !m.images) m.images = localImages;
     }
     if (next.activeId !== storeRef.current.activeId) {
-      abortRef.current?.abort();
+      // Keep the unsent draft for the chat being left; running replies are unaffected.
+      drafts.current.set(storeRef.current.activeId, { text: inputRef.current, images: [], docs: [], editId: null });
+      const restored = drafts.current.get(next.activeId);
       setPacedReplyId(null);
       if (micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
-      drafts.current.clear();
       setEditingMessageId(null);
-      setInput('');
+      setInput(restored?.text ?? '');
       setAtts([]);
       setDocs([]);
+      setRetryError(null);
     }
     storeRef.current = next;
     setStore(next);
   }), []);
+
+  useEffect(() => { setRetryError(null); }, [chat.id]);
 
   const scrollToEnd = (smooth = false) => {
     const el = scrollRef.current;
@@ -259,9 +306,9 @@ export default function AiChat() {
     saveAiPrefs(p);
   };
 
-  // ── send (streaming + tool loop) ───────────────────────────────
-  const send = async (retry?: NonNullable<ReturnType<typeof retrySource>>) => {
-    if (abortRef.current || executingApproval.current) return;
+  // ── send (the reply runs in the background; see lib/aiRunner) ───
+  const send = async (retry?: RetrySource) => {
+    if (isChatRunning(chat.id) || executingApproval.current) return;
     const text = input.trim();
     const active = activeChat(storeRef.current);
     if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)) {
@@ -282,7 +329,7 @@ export default function AiChat() {
       return;
     }
     if (!retry && !hasChatContent(text, atts.length, docs.length)) return;
-    if (!localStorage.getItem('sc.groq.key')) {
+    if (!groqReady()) {
       toast('Add your Groq key first: Settings → Groq AI');
       return;
     }
@@ -293,10 +340,10 @@ export default function AiChat() {
     }
     if (listening || micDesiredRef.current || micKeepRef.current || recRef.current) void stopMic(false);
     void stopSpeaking();
+    setRetryError(null);
 
-    const ac = new AbortController();
-    abortRef.current = ac;
     const chatId = chat.id;
+    const originalTarget = retry?.replaceId ? active.messages.find((m) => m.id === retry.replaceId) : undefined;
     const lastUser: AiMsg = retry ? retry.history[retry.history.length - 1] : {
       id: msgId(), role: 'user', text,
       images: atts.length ? [...atts] : undefined,
@@ -306,12 +353,8 @@ export default function AiChat() {
       ts: Date.now(),
     };
     const history = retry?.history ?? [...historyBeforeDraft(active.messages, editingMessageId), lastUser].slice(-MAX_MSGS);
-    const turnPrefs = loadAiPrefs();
-    const conversation = buildChatContext(history);
-    const model = modelForGroq(conversation);
-    const draftReply: AiMsg = { id: msgId(), role: 'assistant', text: '', ts: Date.now() };
+    const title = retry ? chat.title : (chat.title === 'New chat' ? deriveTitle(text || docs[0]?.name || 'Image') : chat.title);
     if (!retry) {
-      const title = chat.title === 'New chat' ? deriveTitle(text || docs[0]?.name || 'Image') : chat.title;
       atBottomRef.current = true;
       setAtBottom(true);
       patchChat(chatId, (c) => ({ ...c, title, messages: history, updatedAt: Math.max(Date.now(), c.updatedAt + 1) }));
@@ -321,185 +364,23 @@ export default function AiChat() {
       setDocs([]);
     }
 
-    setBusy(true);
-    setLiveReply({ chatId, message: draftReply, replaceId: retry?.replaceId, model, researchPaused: turnPrefs.researchMode && model === GROQ_VISION_MODEL });
-    setPacedReplyId(draftReply.id);
-    setSegment(0);
-    setStreamText('');
-    setStatus(turnPrefs.deepThinking && model !== GROQ_VISION_MODEL ? 'Thinking deeply' : 'Thinking');
-    const chips: AiToolChip[] = [];
-    let proposed: string | undefined;
-    let finalText = '';
-    let partial = '';
-    let aborted = false;
-    let failed = false;
-    let expected = retry ? active.messages : history;
-    const matchesTurn = () => sameTranscript(latestStore().chats.find((c) => c.id === chatId)?.messages, expected);
-    const checkTurn = () => {
-      if (!mountedRef.current || storeRef.current.activeId !== chatId || !matchesTurn()) ac.abort();
-      ac.signal.throwIfAborted();
-    };
-    const saveReply = (reply: AiMsg) => {
-      const commit = saveTranscript(chatId, expected, (messages) => {
-        const replaceId = retry?.replaceId ?? reply.id;
-        return messages.some((m) => m.id === replaceId)
-          ? messages.map((m) => m.id === replaceId ? reply : m)
-          : [...messages, reply];
-      });
-      if (commit) expected = commit.messages;
-      return commit;
-    };
-    const recordAction = (receipt: AiToolChip) => {
-      chips.push(receipt);
-      // A write that's already begun cannot safely be cancelled. Save what it actually did
-      // before honoring Stop, even if the screen has since unmounted. Never overwrite a newer turn.
-      const commit = saveReply({ ...draftReply, text: 'See the app action results.', chips: [...chips] });
-      if (!commit?.saved) reportUnsavedReceipt(receipt);
-    };
-
-    try {
-      let mode: ChatMode = 'answer';
-      if (lastUser.text) {
-        try {
-          const raw = await groqChat([
-            { role: 'system', content: CLASSIFIER_PROMPT },
-            { role: 'user', content: classifierInput(history) },
-          ], { json: true, temperature: 0, signal: ac.signal });
-          mode = parseMode(raw, true) ?? 'answer';
-        } catch { ac.signal.throwIfAborted(); /* Unknown intent is read-only. */ }
+    setPacedReplyId(null);
+    const outcome = await startAiRun({ chatId, chatTitle: title, history, retry });
+    if (!mountedRef.current) return;
+    if (outcome.status === 'done' && outcome.messageId) {
+      setPacedReplyId(outcome.messageId);
+      if (outcome.webSearchSkipped) {
+        const id = outcome.messageId;
+        setSearchSkippedIds((prev) => new Set(prev).add(id));
       }
-      const canWrite = mode === 'action' && !retry && turnPrefs.controlEnabled && loadAiPrefs().controlEnabled;
-      const browserEnabled = !Capacitor.isNativePlatform() && Boolean(browserSession);
-      const tools = mode === 'chat' ? [] : toolsForGroq(conversation, [
-        ...(turnPrefs.researchMode ? [BROWSER_SEARCH_TOOL] : []),
-        ...READ_TOOLS,
-        ...(browserEnabled ? BROWSER_READ_TOOLS : []),
-        ...(canWrite ? [...APP_TOOLS, ...(browserEnabled ? BROWSER_ACTION_TOOLS : [])] : []),
-      ]);
-      const allowedCalls = new Set(tools.flatMap((tool) => tool.function ? [tool.function.name] : []));
-      const readCalls = new Set([...READ_TOOLS, ...(browserEnabled ? BROWSER_READ_TOOLS : [])].map((tool) => tool.function?.name));
-      const apiMsgs: ChatMsg[] = [
-        { role: 'system', content: buildSystemPrompt({
-          mode: !canWrite && mode === 'action' ? 'answer' : mode,
-          writeToolsAvailable: canWrite,
-          readToolsAvailable: [...readCalls].some((name) => name && allowedCalls.has(name)),
-          webSearchAvailable: tools.some((tool) => tool.type === 'browser_search'),
-          browserAvailable: browserEnabled,
-          browserActionsAvailable: browserEnabled && canWrite,
-        }) },
-        ...conversation,
-      ];
-      let completed = false;
-      for (let round = 0; round < 6; round++) {
-        checkTurn();
-        const { text: response, toolCalls } = await groqStream(apiMsgs, {
-          signal: ac.signal,
-          tools,
-          deepThinking: turnPrefs.deepThinking,
-          onDelta: (value) => {
-            checkTurn();
-            partial = value;
-            setStreamText(value);
-          },
-        });
-        checkTurn();
-        if (!toolCalls.length) { finalText = response; completed = true; break; }
-        apiMsgs.push({ role: 'assistant', content: response, tool_calls: toolCalls });
-        for (const tc of toolCalls) {
-          checkTurn();
-          const name = tc.function.name;
-          const write = !readCalls.has(name);
-          let args: Record<string, unknown> | undefined;
-          try {
-            const value: unknown = JSON.parse(tc.function.arguments);
-            if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
-          } catch { /* Invalid arguments are never executed. */ }
-          if (!args || !allowedCalls.has(name) || (write && !canWrite)) {
-            apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: false, result: 'This tool or its arguments are not allowed for this reply.' }) });
-            continue;
-          }
-          if (requiresApproval(name, args)) {
-            const plan = loadAiPrefs().controlEnabled ? prepareApproval(name, args, chatId) : null;
-            if (plan && addPlan(plan)) {
-              proposed = plan.id;
-              finalText = 'Review this change before approving it.';
-            } else {
-              failed = true;
-              finalText = 'I couldn’t prepare that change for approval. Nothing was applied for that request.';
-            }
-            break;
-          }
-          setStatus(write ? 'Working on it' : 'Checking your app');
-          const result = await executeTool(name, args, {
-            images: lastUser.images,
-            controlEnabled: canWrite && loadAiPrefs().controlEnabled,
-          });
-          if (write) recordAction({ label: result.label, ok: result.ok, detail: result.detail });
-          checkTurn();
-          apiMsgs.push({ role: 'tool', tool_call_id: tc.id, name, content: JSON.stringify({ ok: result.ok, result: result.detail }) });
-        }
-        if (proposed || failed) break;
-        partial = '';
-        setStreamText('');
-        setSegment(round + 1);
-        setStatus('Thinking');
-      }
-      if (!completed && !proposed && !failed) {
-        failed = true;
-        finalText = 'I reached the limit for checking the app. Try a more specific request.';
-      }
-    } catch (e) {
-      aborted = ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
-      failed = !aborted;
-      if (aborted) finalText = chips.length ? 'Reply stopped. See the recorded app action results.' : partial ? `${partial} (stopped)` : '';
-      else finalText = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
     }
-
-    try {
-      if (!mountedRef.current || storeRef.current.activeId !== chatId || !matchesTurn()) {
-        if (proposed) takePlan(proposed, chatId);
-        if (mountedRef.current) toast('This chat changed elsewhere. The unfinished reply was not saved.');
-        return;
-      }
-      if (!finalText.trim() && !chips.length && !aborted) {
-        failed = true;
-        finalText = 'Empty reply. Try again.';
-      }
-      if (failed || aborted || proposed) setPacedReplyId(null);
-      if (retry && (failed || aborted)) {
-        toast(retry.replaceId
-          ? (aborted ? 'Stopped. The original reply was kept.' : 'Could not retry. The original reply was kept.')
-          : (aborted ? 'Reply stopped.' : 'Could not get a reply. Try again.'));
-        return;
-      }
-
-      if (finalText || chips.length) {
-        const assistant: AiMsg = {
-          ...draftReply, text: finalText, ts: Date.now(), chips: chips.length ? [...chips] : undefined,
-          planId: proposed, error: failed || aborted,
-        };
-        const commit = saveReply(assistant);
-        if (!commit?.saved) toast('This reply could not be saved on this device.');
-        if (loadAiPrefs().readAloud && assistant.text && !assistant.error && assistant.text !== lastSpokenRef.current) {
-          lastSpokenRef.current = assistant.text;
-          void speak(assistant.text).then((ok) => { if (!ok && mountedRef.current) toast('Read aloud is not available on this device'); });
-        }
-      }
-    } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      if (mountedRef.current) {
-        setBusy(false);
-        setLiveReply(null);
-        setStreamText('');
-      }
+    if (retry && outcome.status === 'failed' && retry.replaceId && !originalTarget?.error && storeRef.current.activeId === chatId) {
+      setRetryError({ chatId, messageId: retry.replaceId, text: outcome.cause ?? 'Groq could not complete the reply.' });
+      toast(`Could not retry: ${outcome.cause ?? 'the reply failed'}. The original reply was kept.`);
     }
   };
 
-  const stop = () => {
-    if (!abortRef.current) return;
-    setStatus('Stopping');
-    abortRef.current.abort();
-  };
+  const stop = () => stopRun(chat.id);
 
   const resolvePlan = (chatId: string, expected: AiMsg[], messageId: string, result: AiToolChip, text: string) => {
     const commit = saveTranscript(chatId, expected, (messages) => messages.map((m) => m.id === messageId
@@ -509,7 +390,7 @@ export default function AiChat() {
   };
 
   const approvePlan = async (messageId: string, planId: string, typed = false) => {
-    if (abortRef.current || executingApproval.current) return;
+    if (isChatRunning(chat.id) || executingApproval.current) return;
     const active = activeChat(storeRef.current);
     if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)
       || !active.messages.some((m) => m.id === messageId && m.planId === planId)) {
@@ -524,7 +405,7 @@ export default function AiChat() {
     }
     executingApproval.current = true;
     if (typed) setInput('');
-    setBusy(true);
+    setApplying(true);
     try {
       const result = await executeTool(plan.operation.name, plan.operation.args, { approval: plan, controlEnabled: true });
       resolvePlan(active.id, active.messages, messageId, result, result.ok ? 'The approved change was applied.' : 'The proposed change was not applied.');
@@ -532,12 +413,64 @@ export default function AiChat() {
       toast('Could not finish applying that change. Check the app before trying again.');
     } finally {
       executingApproval.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current) setApplying(false);
     }
   };
 
+  // Task plans: Approve saves the plan as approved and sends the app's fixed approval text. Approval lets the plan run;
+  // each app change and consequential browser action still asks for its own approval.
+  const taskPlanStillCurrent = (active: { id: string; messages: AiMsg[] }, messageId: string, planId: string, status: TaskPlan['status']) => active.id === chat.id
+    && sameTranscript(active.messages, chat.messages)
+    && active.messages.some((m) => m.id === messageId && m.plan?.id === planId && m.plan.status === status);
+
+  const approveTaskPlan = async (messageId: string, planId: string) => {
+    if (isChatRunning(chat.id) || executingApproval.current) return;
+    const active = activeChat(storeRef.current);
+    if (!taskPlanStillCurrent(active, messageId, planId, 'proposed')) {
+      toast('This plan changed. Nothing was started.');
+      return;
+    }
+    const approval: AiMsg = { id: msgId(), role: 'user', text: PLAN_APPROVED_TEXT, ts: Date.now() };
+    const next = [
+      ...active.messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: 'approved' as const } } : m)),
+      approval,
+    ].slice(-MAX_MSGS);
+    const commit = saveTranscript(chat.id, active.messages, () => next);
+    if (!commit?.saved) {
+      toast('Could not save the approval. Nothing was started.');
+      return;
+    }
+    atBottomRef.current = true;
+    setAtBottom(true);
+    setPacedReplyId(null);
+    const outcome = await startAiRun({ chatId: chat.id, chatTitle: chat.title, history: next });
+    if (!mountedRef.current) return;
+    if (outcome.status === 'done' && outcome.messageId) setPacedReplyId(outcome.messageId);
+  };
+
+  const setTaskPlanStatus = (messageId: string, planId: string, from: TaskPlan['status'], to: TaskPlan['status']) => {
+    if (isChatRunning(chat.id)) return;
+    const active = activeChat(storeRef.current);
+    if (!taskPlanStillCurrent(active, messageId, planId, from)) {
+      toast('This plan changed. Nothing was changed.');
+      return;
+    }
+    const commit = saveTranscript(chat.id, active.messages, (messages) => messages.map((m) => (m.id === messageId && m.plan ? { ...m, plan: { ...m.plan, status: to } } : m)));
+    const plan = active.messages.find((m) => m.id === messageId)?.plan;
+    // Memory follows the plan only after the chat change is saved. It never creates a record here.
+    if (commit?.saved && plan) {
+      void updateTaskMemory(planId, chat.id, plan.goal, TASK_STATE_FROM_PLAN[to] ?? 'pending', plan.steps.filter((st) => st.status !== 'done').map((st) => st.text))
+        .catch(() => toast('The plan status could not be saved to memory. The chat still shows it.'));
+    }
+  };
+
+  const requestPlanChanges = () => {
+    setInput('Change the plan: ');
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
   const cancelPlan = (messageId: string, planId: string) => {
-    if (abortRef.current || executingApproval.current) return;
+    if (isChatRunning(chat.id) || executingApproval.current) return;
     const active = activeChat(storeRef.current);
     if (active.id !== chat.id || !sameTranscript(active.messages, chat.messages)
       || !active.messages.some((m) => m.id === messageId && m.planId === planId) || !takePlan(planId, active.id)) {
@@ -645,7 +578,7 @@ export default function AiChat() {
   };
 
   const startNewChat = () => {
-    if (abortRef.current || executingApproval.current) return;
+    if (executingApproval.current) return;
     const c = newChat();
     restoreDraft(c.id);
     persist({ chats: [c, ...storeRef.current.chats].slice(0, MAX_CHATS), activeId: c.id }, c.id);
@@ -653,7 +586,7 @@ export default function AiChat() {
   };
 
   const switchChat = (id: string) => {
-    if (abortRef.current || executingApproval.current) return;
+    if (executingApproval.current) return;
     if (id !== chat.id) {
       restoreDraft(id);
       persist({ ...storeRef.current, activeId: id });
@@ -675,8 +608,10 @@ export default function AiChat() {
   };
 
   const deleteChat = (id: string) => {
-    if (abortRef.current || executingApproval.current) return;
+    if (executingApproval.current) return;
     if (confirmDel !== id) { setConfirmDel(id); return; }
+    // Deleting a chat ends its run; other chats keep going.
+    stopRun(id);
     const current = storeRef.current;
     let chats = current.chats.filter((c) => c.id !== id);
     if (!chats.length) chats = [newChat()];
@@ -938,7 +873,9 @@ export default function AiChat() {
 
   const visibleChats = filterChats(sortChats(store.chats), query);
   const plansById = new Map(loadPlans().filter((p) => p.chatId === chat.id && p.operation).map((p) => [p.id, p]));
-  const currentReply = liveReply?.chatId === chat.id ? liveReply : null;
+  const currentReply = currentRun ? {
+    chatId: chat.id, message: currentRun.message, replaceId: currentRun.replaceId, model: currentRun.model, researchPaused: currentRun.researchPaused,
+  } : null;
   const isHome = chat.messages.length === 0 && !currentReply;
   const hasDraft = hasChatContent(input, atts.length, docs.length) || !!editingMessageId;
   const draftModel = useMemo(() => {
@@ -950,7 +887,8 @@ export default function AiChat() {
     return modelForGroq(buildChatContext(history));
   }, [atts, chat.messages, editingMessageId, hasDraft]);
   const outgoingModel = currentReply?.model ?? draftModel;
-  const researchPaused = currentReply?.researchPaused ?? (prefs.researchMode && outgoingModel === GROQ_VISION_MODEL);
+  // Research is paused only when it cannot run for this reply (a reason is recorded on the reply), never for image replies alone.
+  const researchPaused = currentReply?.researchPaused ?? false;
   const messages = currentReply && !chat.messages.some((m) => m.id === currentReply.message.id)
     ? currentReply.replaceId
       ? chat.messages.map((m) => m.id === currentReply.replaceId ? currentReply.message : m)
@@ -959,6 +897,26 @@ export default function AiChat() {
   useLayoutEffect(grow, [input]);
 
   const composerEl = (
+    <>
+      {currentRun?.browserApproval && (
+        <div className="ai-approval" role="alert">
+          <p><strong>Thiã wants to use “{currentRun.browserApproval.label}”.</strong> {currentRun.browserApproval.reason}</p>
+          <div className="ai-approval-actions">
+            {currentRun.browserApproval.kind === 'control' ? (
+              <>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Turn on and continue</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Stop here</button>
+              </>
+            ) : (
+              <>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'once')}>Allow once</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'always')}>Allow always until reload</button>
+                <button className="btn" type="button" onClick={() => answerBrowserApproval(chat.id, 'manual')}>Do it myself</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <div className="ai-composer">
         {editingMessageId && <div className="flex items-center justify-between px-2 text-xs text-muted">
           <span>Editing a message. Sending replaces the conversation after it.</span>
@@ -1023,7 +981,7 @@ export default function AiChat() {
             {listening ? <MicOff size={18} /> : <Mic size={18} />}
           </button>
           {busy ? (
-            <button className="ai-send" disabled={!liveReply} onClick={stop} aria-label={!liveReply ? 'Applying approved change' : 'Stop reply'}><Square size={13} /></button>
+            <button className="ai-send" disabled={!currentRun} onClick={stop} aria-label={!currentRun ? 'Applying approved change' : 'Stop reply'}><Square size={13} /></button>
           ) : (
             <button
               className="ai-send"
@@ -1034,6 +992,7 @@ export default function AiChat() {
           )}
         </div>
       </div>
+    </>
   );
 
   const chatGroup = (label: string, pinned: boolean) => {
@@ -1054,14 +1013,15 @@ export default function AiChat() {
               </div>
             </form>
           ) : (
-            <button disabled={busy} onClick={() => switchChat(c.id)} aria-current={c.id === store.activeId ? 'true' : undefined}>
+            <button onClick={() => switchChat(c.id)} aria-current={c.id === store.activeId ? 'true' : undefined}>
               <span className="flex items-center gap-2 text-sm">
                 {c.pinned && <Pin size={13} className="shrink-0 text-muted" aria-hidden="true" />}
                 <span className="truncate">{c.title}</span>
+                {isChatRunning(c.id) && <span className="pill green shrink-0">Replying</span>}
               </span>
             </button>
           )}
-          <button className="ai-icon" disabled={busy} aria-label={`Options for ${c.title}`} aria-expanded={chatMenuId === c.id}
+          <button className="ai-icon" aria-label={`Options for ${c.title}`} aria-expanded={chatMenuId === c.id}
             onClick={() => { setChatMenuId(chatMenuId === c.id ? null : c.id); setConfirmDel(null); }}><MoreHorizontal size={18} /></button>
         </div>
         {chatMenuId === c.id && <div className="flex flex-wrap gap-1 px-2 pb-2">
@@ -1074,13 +1034,13 @@ export default function AiChat() {
   };
 
   const drawerEl = <ChatSidebar open={listOpen} onClose={closeSidebar}>
-    <button className="btn btn-primary w-full min-h-11 mb-2" onClick={startNewChat} disabled={busy}><Plus size={17} /> New chat</button>
+      <button className="btn btn-primary w-full min-h-11 mb-2" onClick={startNewChat}><Plus size={17} /> New chat</button>
     <label className="relative block">
       <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
       <input type="search" className="input w-full !pl-9" placeholder="Search chats…" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
     </label>
     <div className="ai-sidebar-list">
-      {busy && <p className="px-2 py-1 text-xs text-muted">Wait for the current reply or stop it before switching chats.</p>}
+      {liveRuns.length > 0 && <p className="px-2 py-1 text-xs text-muted">{liveRuns.length === 1 ? 'Thiã is replying in one chat. You can keep working here.' : `Thiã is replying in ${liveRuns.length} chats.`}</p>}
       {chatGroup('Pinned', true)}
       {chatGroup('Recent chats', false)}
       {visibleChats.length === 0 && <p className="p-3 text-sm text-muted">No matching chats.</p>}
@@ -1092,7 +1052,7 @@ export default function AiChat() {
       <Link to="/settings" onClick={closeSidebar} className="ai-sidebar-toggle rounded-lg">AI control <span className="text-xs text-muted">{prefs.controlEnabled ? 'On' : 'Off'}</span></Link>
       <button className="ai-sidebar-toggle rounded-lg" onClick={() => setPrefs({ ...prefs, deepThinking: !prefs.deepThinking })} aria-pressed={prefs.deepThinking}><span>Deep thinking</span><span className="text-xs text-muted">{prefs.deepThinking ? 'On' : 'Off'}</span></button>
       {outgoingModel === GROQ_VISION_MODEL && prefs.deepThinking && <p className="px-2 py-1 text-xs text-muted">Image replies use balanced thinking.</p>}
-      {researchPaused && <p className="px-2 py-1 text-xs text-muted">Web research is paused for replies that use images. Use a text-only chat to search.</p>}
+      {researchPaused && <p className="px-2 py-1 text-xs text-muted">Web research is unavailable for this reply, so it will not check current sources.</p>}
       <p className="px-2 py-2 text-xs text-muted break-words">Day {selectedDay} of 84 · {outgoingModel}</p>
     </details>
   </ChatSidebar>;
@@ -1121,26 +1081,38 @@ export default function AiChat() {
         {messages.map((m, i) => {
           const isStreaming = currentReply?.message.id === m.id;
           const pending = m.planId ? plansById.get(m.planId) : undefined;
+          const isLastMessage = i === chat.messages.length - 1;
+          const errorParts = m.role === 'assistant' && m.error ? splitErrorReply(m.text) : null;
+          const canRetryThisError = !busy && !isStreaming && Boolean(m.error && isLastMessage && retrySource(chat.messages)?.replaceId === m.id);
+          const showAuthLink = Boolean(errorParts && isGroqAuthErrorText(errorParts.cause));
+          const showRetryNotice = Boolean(retryError && retryError.chatId === chat.id && retryError.messageId === m.id && !busy);
           return <div key={m.id} className={m.role === 'user' ? 'ai-row-user' : 'ai-row-ai'}>
             {m.role === 'user' ? (
               <div className="flex flex-col items-end w-full">
                 <UserChatMessage message={m} time={hhmm(m.ts)} onEdit={() => editMsg(m)} busy={busy} />
-                {!busy && i === chat.messages.length - 1 && <button className="btn" onClick={regenerate}>Retry reply</button>}
+                {!busy && isLastMessage && <button className="btn" onClick={regenerate}>Retry reply</button>}
               </div>
             ) : (
               <div className="ai-assistant">
                 <div className="ai-name">{ASSISTANT_NAME}</div>
                 {m.chips && m.chips.length > 0 && (
-                  <div className="flex flex-col gap-1.5 mb-2">
-                    {m.chips.map((c, j) => (
-                      <div
-                        key={j}
-                        className={`ai-chiprow ${c.ok ? 'ok' : 'bad'}`}
-                        title={c.detail}
-                      >
-                        {c.ok ? '✓' : '!'} {c.label}
-                      </div>
-                    ))}
+                  <div className="ai-chip-list">
+                    {m.chips.map((c, j) => {
+                      const formatted = formatToolChip(c);
+                      return (
+                        <div
+                          key={j}
+                          className={`ai-chiprow ${formatted.ok ? 'ok' : 'bad'}`}
+                          title={formatted.detail}
+                        >
+                          <span className="ai-chip-badge" aria-hidden="true">{formatted.ok ? '✓' : '!'}</span>
+                          <span className="ai-chip-body">
+                            <span className="ai-chip-label">{formatted.label}</span>
+                            {!formatted.ok && formatted.hint && <span className="ai-chip-hint">{formatted.hint}</span>}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 {isStreaming || pacedReplyId === m.id ? (
@@ -1150,7 +1122,40 @@ export default function AiChat() {
                     segment={segment}
                     onGrow={() => { if (atBottomRef.current) scrollToEnd(); }}
                   />
+                ) : errorParts ? (
+                  <>
+                    {errorParts.partial && <RenderMd text={errorParts.partial} />}
+                    <div className="ai-error-box" role="alert">
+                      <p className="ai-error-text">{errorParts.cause}</p>
+                      {(canRetryThisError || showAuthLink) && (
+                        <div className="ai-error-actions">
+                          {canRetryThisError && (
+                            <button className="btn btn-primary min-h-9" disabled={busy} onClick={regenerate}>
+                              {m.chips?.length ? 'Retry reply (read-only)' : 'Retry reply'}
+                            </button>
+                          )}
+                          {showAuthLink && (
+                            <Link to="/settings" className="btn min-h-9">Settings → Groq AI</Link>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 ) : m.text && <RenderMd text={m.text} />}
+                {!isStreaming && !m.error && searchSkippedIds.has(m.id) && (
+                  <p className="ai-search-notice">Web search failed on Groq, so this reply continued without searching the web.</p>
+                )}
+                {!isStreaming && m.role === 'assistant' && m.sources?.length ? <ReplySources text={m.text} sources={m.sources} /> : null}
+                {showRetryNotice && retryError && (
+                  <div className="ai-retry-notice" role="alert">
+                    <p>Could not retry: {retryError.text} Your previous reply was kept.</p>
+                    {isGroqAuthErrorText(retryError.text) && (
+                      <div className="ai-error-actions">
+                        <Link to="/settings" className="btn min-h-9">Settings → Groq AI</Link>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {pending ? (
                   <div className="card mt-3 whitespace-pre-wrap">
                     <strong>{pending.summary}</strong>
@@ -1161,11 +1166,21 @@ export default function AiChat() {
                     </div>
                   </div>
                 ) : m.planId ? <p className="text-sm text-muted mt-2">This approval is no longer available. Ask again to review the exact change.</p> : null}
-                {!isStreaming && m.text && <ArtifactCards text={m.text} onOpen={setArtifact} />}
+                {m.plan && !isStreaming && (
+                  <TaskPlanCard
+                    plan={m.plan}
+                    busy={busy}
+                    onApprove={() => void approveTaskPlan(m.id, m.plan!.id)}
+                    onChanges={requestPlanChanges}
+                    onReject={() => setTaskPlanStatus(m.id, m.plan!.id, 'proposed', 'rejected')}
+                    onStop={() => setTaskPlanStatus(m.id, m.plan!.id, m.plan!.status, 'stopped')}
+                  />
+                )}
+                {!isStreaming && m.text && !m.error && <ArtifactCards text={m.text} onOpen={setArtifact} />}
                 {!isStreaming && <div className="ai-meta">
                   {hhmm(m.ts)}
                   {m.text && <button onClick={() => copyMsg(m)} aria-label="Copy reply" title="Copy reply"><Copy size={13} /></button>}
-                  {!m.planId && !m.chips?.length && i === chat.messages.length - 1 && chat.messages[i - 1]?.role === 'user' && (
+                  {!m.planId && !m.plan && !m.error && !m.chips?.length && isLastMessage && chat.messages[i - 1]?.role === 'user' && (
                     <button onClick={regenerate} disabled={busy} aria-label="Regenerate reply" title="Regenerate reply"><RefreshCw size={13} /></button>
                   )}
                 </div>}

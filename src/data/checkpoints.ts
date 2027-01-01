@@ -12,7 +12,7 @@ export interface Checkpoint {
 export const CHECKPOINTS: Checkpoint[] = [
   {
     day: 7, week: 1, label: 'Phase 0 gate',
-    question: 'All five confirmed: 10+ messages sent · portfolio site live · payout rails ready · Fiverr verified OR support ticket open · Learn2Earn support email sent?',
+    question: 'All four confirmed: 10+ messages sent · portfolio site live · payout rails ready · Learn2Earn support email sent?',
     branches: [
       { when: 'Any unchecked', text: 'Any unchecked → carry into Week 1 of Phase 1 as the first fix.' },
     ],
@@ -56,9 +56,9 @@ export const CHECKPOINTS: Checkpoint[] = [
   },
   {
     day: 70, week: 10, label: 'Week 10',
-    question: 'All Fiverr jobs delivered?',
+    question: 'Are all open client jobs delivered and logged?',
     branches: [
-      { when: 'NO', text: 'Any Fiverr job delivered after today will not clear the 14-day hold before Week 12 ends. It will not count as received money.' },
+      { when: 'NO', text: 'Any job still open after today may not be received before Day 84. Log it and chase payment.' },
     ],
   },
   {

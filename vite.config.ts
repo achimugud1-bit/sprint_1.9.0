@@ -37,4 +37,5 @@ export default defineConfig({
   ],
   build: { target: 'es2020', sourcemap: false },
   server: { host: true },
+  preview: { host: true, port: 4173, strictPort: true, allowedHosts: true },
 });

@@ -78,7 +78,9 @@ test('Day 70 checks actual delivery independently of payment', () => {
   }
   assert.equal(check('active', '2027-02-28'), 'NOT YET');
   assert.equal(check('conversation', null), 'PASS');
-  assert.equal(check('delivered', null, 'Direct'), 'PASS');
+  // Fiverr is restricted, so Day 70 now checks every logged client job, not only Fiverr rows.
+  assert.equal(check('delivered', null, 'Direct'), 'NOT YET');
+  assert.equal(check('delivered', '2027-02-28', 'Direct'), 'PASS');
 });
 
 test('Day 28 branches are distinct, and sent messages alone do not pass Day 7', () => {

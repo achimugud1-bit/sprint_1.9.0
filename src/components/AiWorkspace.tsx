@@ -6,7 +6,9 @@ import {
   onBrowserPageChange, stopBrowserSession, type BrowserPageState, type BrowserSession,
 } from '../lib/browserService';
 import { deleteWorkspaceFile, getWorkspaceFile, listWorkspaceFiles, saveWorkspaceFile, workspaceFileError, type WorkspaceFile } from '../lib/workspaceFiles';
-import { browserActivity, browserOrigin, isBrowserSiteTrusted, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../lib/browserPreferences';
+import { browserActivity, browserOrigin, onBrowserActivity, recordBrowserActivity, setBrowserSiteTrusted, trustedBrowserOrigins } from '../lib/browserPreferences';
+import { stripAnsiCodes, summarizeBrowserError } from '../lib/browserErrors';
+import { useAiRuns, browserOwnerChatId } from '../lib/aiRunner';
 import type { BrowserDownload } from '../lib/browserService';
 import './AiWorkspace.css';
 
@@ -152,7 +154,7 @@ export default function AiWorkspace({
       onSession(next);
       setUrl(next.page.url || 'https://example.com');
       setNotice('Browser ready. Thiã can inspect and use ordinary page controls; you handle sensitive actions in the live view.');
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not start the browser.'); }
+    } catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate')); }
     finally { setBusy(false); }
   };
 
@@ -160,7 +162,7 @@ export default function AiWorkspace({
     if (!session) return;
     setBusy(true);
     try { await stopBrowserSession(session.sessionId); onSession(null); setNotice('Hosted browser stopped.'); }
-    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not stop the browser session.'); }
+    catch (error) { setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error))); }
     finally { setBusy(false); }
   };
 
@@ -175,7 +177,7 @@ export default function AiWorkspace({
       setNotice('Page opened.');
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'navigate', site: browserOrigin(url) ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not open that address.');
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'navigate'));
     }
     finally { setBusy(false); }
   };
@@ -189,7 +191,7 @@ export default function AiWorkspace({
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(result.page?.url ?? '') ?? '', result: 'done' });
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'inspect', site: browserOrigin(page?.url ?? '') ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not inspect the current page.');
+      setNotice(summarizeBrowserError(error instanceof Error ? error.message : String(error), 'inspect'));
     }
     finally { setBusy(false); }
   };
@@ -201,7 +203,7 @@ export default function AiWorkspace({
       setRemoteDownloads(await listBrowserDownloads(session.sessionId));
       setDownloadsOpen(true);
       setNotice('Choose which site download to add to your local workspace.');
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not list site downloads.'); }
+    } catch (error) { setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not list site downloads.'); }
     finally { setTransferBusy(false); }
   };
 
@@ -220,7 +222,7 @@ export default function AiWorkspace({
       setConfirmUpload(false);
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'upload', site: siteOrigin, result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not send this file to the site.');
+      setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not send this file to the site.');
     } finally { setTransferBusy(false); }
   };
 
@@ -236,7 +238,7 @@ export default function AiWorkspace({
       setNotice(`Saved ${file.name} to this device’s workspace. It was not attached to chat.`);
     } catch (error) {
       recordBrowserActivity({ sessionId: session.sessionId, action: 'download', site: siteOrigin ?? '', result: 'failed' });
-      setNotice(error instanceof Error ? error.message : 'Could not save this browser download.');
+      setNotice(stripAnsiCodes(error instanceof Error ? error.message : String(error)).trim() || 'Could not save this browser download.');
     } finally { setTransferBusy(false); }
   };
 
@@ -246,6 +248,9 @@ export default function AiWorkspace({
   const siteTrusted = Boolean(siteOrigin && trustedOrigins.includes(siteOrigin));
   const fileInputs = page?.elements.filter((element) => element.tag === 'input' && element.type === 'file') ?? [];
   const sessionActivities = activities.filter((entry) => entry.sessionId === session?.sessionId);
+  const liveRuns = useAiRuns();
+  const browserRun = liveRuns.find((run) => run.browser);
+  const otherChatHoldsBrowser = Boolean(browserOwnerChatId()) && !browserRun;
 
   const toggleSitePermission = () => {
     if (!siteOrigin) return;
@@ -259,7 +264,7 @@ export default function AiWorkspace({
   return (
     <section className="ai-workspace" aria-label="AI workspace">
       <header className="ai-workspace-head">
-        <div className="min-w-0"><h2>Workspace</h2><p>Files stay in this browser on this device.</p></div>
+        <div className="min-w-0"><h2>Workspace</h2><p>Files are kept in this browser on this device. A file goes to Groq when you attach it to a chat, and to the hosted browser when you upload it to a page.</p></div>
         <button className="ai-icon" onClick={onClose} aria-label="Close workspace"><X size={18} /></button>
       </header>
       <div className="ai-workspace-body" data-files-collapsed={filesCollapsed ? '' : undefined}
@@ -267,9 +272,10 @@ export default function AiWorkspace({
         <aside className="ai-workspace-files" aria-label="Workspace files">
           <div className="ai-workspace-section-head">
             <h3>Files <span>{files.length}</span></h3>
-            <button className="ai-icon" onClick={toggleFiles} aria-label={filesCollapsed ? 'Show files panel' : 'Hide files panel'}
-              title={filesCollapsed ? 'Show files panel' : 'Hide files panel'}>
-              {filesCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            <button className="c-pill cursor-pointer ai-files-toggle" onClick={toggleFiles} aria-expanded={!filesCollapsed}
+              aria-label={filesCollapsed ? 'Show files panel' : 'Hide files panel'} title={filesCollapsed ? 'Show files panel' : 'Hide files panel'}>
+              {filesCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+              {filesCollapsed ? 'Show' : 'Hide'}
             </button>
             <button className="ai-icon" onClick={() => inputRef.current?.click()} aria-label="Add files" title="Add pictures or documents"><FilePlus2 size={17} /></button>
             <input ref={inputRef} type="file" accept="image/*,.pdf,.csv,.tsv,.txt,.md,.json,.log,.yaml,.yml" multiple hidden
@@ -322,7 +328,7 @@ export default function AiWorkspace({
           <div className="ai-workspace-browser-head">
             <div className="ai-workspace-browser-title"><Globe size={16} /><span>{page?.title || 'Browser'}</span></div>
             <div className="ai-workspace-browser-actions">
-            {filesCollapsed && <button className="ai-icon" onClick={toggleFiles} aria-label="Show files panel" title="Show files panel"><PanelLeftOpen size={16} /></button>}
+            {filesCollapsed && <button className="c-pill cursor-pointer ai-files-toggle" onClick={toggleFiles} aria-expanded={false} aria-label="Show files panel" title="Show files panel"><PanelLeftOpen size={14} />Show files</button>}
             {siteOrigin && <button className={`ai-icon ${siteTrusted ? 'text-green' : ''}`} onClick={toggleSitePermission}
               aria-pressed={siteTrusted} aria-label={siteTrusted ? `Revoke Thiã permission for ${siteOrigin}` : `Allow Thiã ordinary controls on ${siteOrigin}`}
               title={siteTrusted ? 'Thiã is allowed ordinary clicks and typing here; click to revoke' : 'Allow Thiã ordinary clicks and typing on this site'}>
@@ -349,7 +355,10 @@ export default function AiWorkspace({
             {liveViewAllowed(session.liveViewUrl) ? <iframe className="ai-workspace-live" title="Live hosted browser" src={session.liveViewUrl}
               sandbox="allow-same-origin allow-scripts" allow="clipboard-read; clipboard-write" />
               : <div className="ai-workspace-notice">The browser live-view address was not valid. Stop this session and start a new one.</div>}
-            {page && <div className="ai-workspace-page-info"><strong>{page.url}</strong><span>{page.elements.length} controls detected</span></div>}
+            {browserRun && <p className="ai-workspace-live-step pill green" role="status">Thiã: {browserRun.step}</p>}
+            {otherChatHoldsBrowser && <p className="text-xs text-muted" role="status">Another Thiã chat is using this browser right now.</p>}
+            {page && <div className="ai-workspace-page-info"><strong>{page.url}</strong><span>{page.elements.length} controls detected{page.moreControls ? ` · ${page.moreControls} more not listed` : ''}</span>
+              {page.activeDialog && <span className="pill amber" title="A dialog is open on this page">Dialog open: {page.activeDialog}</span>}</div>}
             {siteOrigin && <p className="ai-workspace-site-permission" role="status">{siteTrusted ? `Thiã allowed on ${siteOrigin}` : `Thiã needs permission for ordinary controls on ${siteOrigin}`}. Credentials, uploads, submissions, and consequential actions stay with you.</p>}
             {selected && fileInputs.length > 0 && <div className="ai-workspace-upload">
               <label htmlFor="workspace-upload-target">Send a workspace file to this site</label>

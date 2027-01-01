@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { DAYS, currentDayNumber } from '../data/days';
+import { DAYS, activeDayNumber } from '../data/days';
 import { useStore } from '../store/useStore';
 
 /**
@@ -13,7 +13,7 @@ export default function WeekStrip() {
 
   const week = DAYS[selected - 1].week;
   const days = DAYS.filter((d) => d.week === week);
-  const today = currentDayNumber();
+  const today = activeDayNumber(useStore((s) => s.settings.dayOverride));
 
   return (
     <div className="flex items-center gap-1.5">

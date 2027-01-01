@@ -1,15 +1,18 @@
+import MemoryPanel from '../components/MemoryPanel';
 import { ASSISTANT_NAME } from '../lib/assistant';
 import { stopSpeaking } from '../lib/speech';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bot, FolderSymlink, MessageSquare, Sparkles, Zap, Palette } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { FOLDER_KEYS } from '../data/planConstants';
+import { FOLDER_KEYS, ROOT_NAME, SHOPIFY_REFERRAL_LINK } from '../data/planConstants';
+import { validateReferralLink } from '../lib/referral';
 import { localIso } from '../lib/compute';
 import { FOLDER_CHANGED, folderStatus, folderSupported, linkFolder, requestFolderPermission, setAutoFiling, unlinkFolder, type FolderStatus } from '../lib/folder';
-import { resolveFolderMap } from '../lib/folderPaths';
 import { autoFilePendingUploads } from '../lib/fileQueue';
-import { GROQ_CONSOLE, clearGroqKey, getGroqKey, saveGroqKey } from '../lib/groq';
+import { AiKeySlots } from '../components/AiKeySlots';
+import { AiUsagePanel } from '../components/AiUsagePanel';
+import { hasGroqSlot, useAiSlots } from '../lib/aiSlots';
 import { loadAiPrefs, saveAiPrefs } from '../lib/aiPrefs';
 import { getInstallState, requestInstall, subscribeInstall } from '../lib/pwaInstall';
 
@@ -28,11 +31,9 @@ export default function SettingsScreen() {
   const settings = useStore((s) => s.settings);
   const patchSettings = useStore((s) => s.patchSettings);
   const toast = useStore((s) => s.toast);
-  const [draft, setDraft] = useState<Record<string, string> | null>(null);
   const [folder, setFolder] = useState<FolderStatus | null>(null);
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderError, setFolderError] = useState('');
-  const map = draft ?? settings.folderMap ?? {};
 
   useEffect(() => {
     let active = true;
@@ -60,8 +61,8 @@ export default function SettingsScreen() {
       if ((err as { name?: string })?.name !== 'AbortError') setFolderError(err instanceof Error ? err.message : String(err));
     } finally { setFolderBusy(false); }
   };
-  const [groqInput, setGroqInput] = useState('');
-  const [groqSaved, setGroqSaved] = useState(() => Boolean(getGroqKey()));
+  const aiSlots = useAiSlots();
+  const groqSaved = hasGroqSlot(aiSlots);
   const [aiPrefs, setAiPrefsState] = useState(() => loadAiPrefs());
   const [instructions, setInstructions] = useState(() => loadAiPrefs().customInstructions);
   const [theme, setTheme] = useState<string>(() => {
@@ -102,7 +103,8 @@ export default function SettingsScreen() {
               <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-cream transition-all ${settings.clearance ? 'left-6' : 'left-1'}`} />
             </button>
           </Row>
-          <Row label="Season-2 scenario" hint="A 2–2.5h · B 1.5h base · C 4h + study hour">
+          <DayOverrideRow />
+          <Row label="Season-2 scenario" hint="A 2.5h · B 1.5h (default) · C 4h + study hour">
             <div className="flex gap-1.5">
               {(['A', 'B', 'C'] as const).map((s) => (
                 <button key={s}
@@ -133,13 +135,11 @@ export default function SettingsScreen() {
           {FOLDER_KEYS.map((f) => (
             <div key={f} className="flex items-center gap-3 py-2.5 border-b border-dashed border-line last:border-0">
               <span className="w-24 shrink-0 font-mono text-xs text-muted">{f}</span>
-              <input className="input !py-1.5 font-mono text-xs min-w-0" value={map[f] ?? f}
-                aria-label={`Name for ${f}`} maxLength={80} placeholder={f}
-                onChange={(e) => setDraft({ ...map, [f]: e.target.value })} />
+              <span className="font-mono text-xs min-w-0 break-all">{ROOT_NAME}/{f}</span>
             </div>
           ))}
         </div>
-        <p className="text-xs text-muted mt-2">Save names before linking. Changes apply to future filing only; existing files aren’t moved or renamed.</p>
+        <p className="text-xs text-muted mt-2">Folder names are fixed to the guide paths so evidence always files to the same place. Files already saved are never moved.</p>
         <div className="flex gap-2 mt-3.5 flex-wrap">
           <button className="btn" onClick={() => void changeFolder(async () => {
             const name = await linkFolder(settings.folderMap);
@@ -153,11 +153,6 @@ export default function SettingsScreen() {
               if (!await requestFolderPermission()) throw new Error('Write access was not granted. Try linking the folder again.');
             })}>Restore write access</button>
           )}
-          <button className="btn btn-primary" disabled={folderBusy} onClick={() => void changeFolder(async () => {
-            await patchSettings({ folderMap: resolveFolderMap(map) });
-            setDraft(null);
-            toast('Folder names saved');
-          })}>Save names</button>
         </div>
         <p className="text-xs text-muted mt-2.5">
           {folder?.name ? <><span className="font-mono">{folder.name}</span> · {folder.permission === 'granted' ? 'write access granted' : 'write access not verified'}</>
@@ -180,6 +175,8 @@ export default function SettingsScreen() {
         {folderError && <p className="text-xs text-amber mt-2" role="alert">{folderError}</p>}
         <p className="text-[11px] text-muted mt-2.5 font-mono break-all">&lt;linked folder&gt;/&lt;subfolder&gt;/{'{YYYY-MM-DD}_dNN_slug.ext'}</p>
       </div>
+
+      <ReferralLinkCard />
 
       <div className="card flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[200px]">
@@ -218,27 +215,13 @@ export default function SettingsScreen() {
           <span className={`pill ml-auto ${groqSaved ? 'green' : ''}`}>{groqSaved ? 'key saved' : 'no key'}</span>
         </div>
         <div className="text-xs text-muted leading-relaxed">
-          Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. Stored only on this
-          device — never shared, never in a backup. Free key: console.groq.com/keys (use a GROQ key, never a Supabase secret).
+          Powers {ASSISTANT_NAME} (GPT-OSS 120B for chat, Qwen 3.8 for images) and automatic guide arrangement. Keys are saved
+          encrypted on the server for your signed-in account, are never shown again in full, and are used only by the server to
+          call Groq. Each slot holds one key. Extra slots do not raise provider limits. Groq receives the chat text, attached files and images, hosted-browser screenshots, and any built-in web searches Thiã makes.
+          Free key: console.groq.com/keys (use a GROQ key, never a Supabase secret).
         </div>
-        <div className="flex gap-2 mt-2.5 flex-wrap">
-          <input
-            type="password"
-            className="input flex-1 min-w-[170px]"
-            placeholder="gsk_…"
-            value={groqInput}
-            onChange={(e) => setGroqInput(e.target.value)}
-          />
-          <button
-            className="btn btn-primary"
-            disabled={!groqInput.trim()}
-            onClick={() => { saveGroqKey(groqInput); setGroqInput(''); setGroqSaved(true); toast('Groq key saved on this device'); }}
-          >Save</button>
-          {groqSaved && (
-            <button className="btn" onClick={() => { clearGroqKey(); setGroqSaved(false); toast('Groq key removed'); }}>Clear</button>
-          )}
-          <a className="btn" href={GROQ_CONSOLE} target="_blank" rel="noreferrer">Get a key</a>
-        </div>
+        <AiKeySlots />
+        <AiUsagePanel />
       </div>
 
       {/* AI control */}
@@ -251,10 +234,7 @@ export default function SettingsScreen() {
           </span>
         </div>
         <div className="text-xs text-muted leading-relaxed">
-          When ON, the assistant can change this app for you: mark tasks done, add Log and Money
-          entries, file your attached photos into the right Evidence slot, save Guides, and flip
-          clearance. Every action shows a ✓ chip in the chat. Turn it off to make the AI
-          answer-only.
+          When ON, the assistant can change this app for you: mark tasks done or reopen them, log outreach and add Money jobs, edit or delete Log and Money entries, file your attached photos into Evidence slots, save Guides (for one task, or a whole day), delete a Guide (one task or a whole day, not while cloud sync is signed in), save Sunday rituals, open another day, change the scenario or tick sound, and flip clearance. Changes that delete records, change amounts or fees, or replace a whole day’s guide show a review card first. Every action shows a ✓ chip in the chat. Turn it off to make the AI answer-only.
         </div>
         <button
           onClick={() => updateAiPrefs({ controlEnabled: !aiPrefs.controlEnabled })}
@@ -296,11 +276,134 @@ export default function SettingsScreen() {
         </div>
       </div>
 
+      <MemoryPanel
+        enabled={aiPrefs.memoryEnabled}
+        onToggle={() => { updateAiPrefs({ memoryEnabled: !aiPrefs.memoryEnabled }); toast(aiPrefs.memoryEnabled ? 'Memory off' : 'Memory on'); }}
+        toast={(text) => toast(text)}
+      />
+
       <div className="card text-xs text-muted font-mono leading-relaxed">
         Sprint Command {__APP_VERSION__} · 84 days · 2026-12-21 → 2027-03-14<br />
-        offline-first · single-user · last-write-wins sync
+        offline-first · single-user · last-write-wins sync<br />
+        Data: AI requests go to Groq. Saved memory is kept on this device, separately for each signed-in account, and only the memory relevant to a request is sent to Groq with it. Web research, when you are signed in, sends search queries and the addresses of pages it reads
+        to Tavily, a search provider, through the browser service. Hosted browser sessions run on Hyperbrowser through the browser service. When you are signed in,
+        tasks, money, outreach, guides, settings, evidence files, and AI chat messages (including extracted text from attached documents;
+        images are removed) sync to the app’s Supabase backend.
       </div>
     </div>
+  );
+}
+
+/**
+ * Shopify Partner referral link, pasted from the Shopify Partner dashboard. Saved on this
+ * device only. A failed save says so and keeps the previous link.
+ */
+function ReferralLinkCard() {
+  const saved = useStore((s) => s.settings.referralLink);
+  const patchSettings = useStore((s) => s.patchSettings);
+  const toast = useStore((s) => s.toast);
+  const [draft, setDraft] = useState(saved);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const isPlaceholder = saved === SHOPIFY_REFERRAL_LINK;
+
+  const save = async () => {
+    let value: string;
+    try {
+      value = validateReferralLink(draft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Check the link and try again.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await patchSettings({ referralLink: value });
+      setError('');
+      toast('Referral link saved on this device.');
+    } catch {
+      setError('Could not save the referral link. The previous link is still in place.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <div className="flex items-center gap-2 mb-2">
+        <h2 className="font-display font-bold text-[15px]">Shopify referral link</h2>
+      </div>
+      <p className="text-xs text-muted mb-2.5">
+        {isPlaceholder
+          ? 'Still the placeholder. Paste your link from the Shopify Partner dashboard.'
+          : 'Saved on this device. Not synced to other devices.'}
+      </p>
+      <label className="block text-xs text-muted mb-1" htmlFor="referral-link">Your referral link</label>
+      <input
+        id="referral-link"
+        className="input !py-1.5 font-mono text-xs w-full"
+        type="url"
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="https://shopify.pxf.io/…"
+        value={draft}
+        onChange={(e) => { setDraft(e.target.value); setError(''); }}
+      />
+      {error && <p className="text-xs text-amber mt-2" role="alert">{error}</p>}
+      <div className="flex gap-2 mt-3">
+        <button className="btn btn-primary" disabled={busy || draft.trim() === saved} onClick={() => void save()}>Save link</button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Device-local "treat this plan day as today". Plan dates are not changed and
+ * the override is not synced. Invalid or failed saves are reported, never shown as done.
+ */
+function DayOverrideRow() {
+  const override = useStore((s) => s.settings.dayOverride);
+  const patchSettings = useStore((s) => s.patchSettings);
+  const toast = useStore((s) => s.toast);
+  const [draft, setDraft] = useState(override ? String(override) : '');
+  const [busy, setBusy] = useState(false);
+
+  const save = async (value: number | null) => {
+    setBusy(true);
+    try {
+      await patchSettings({ dayOverride: value });
+      toast(value ? `Dashboard now shows Day ${value}.` : 'Day override off: using today\'s date.');
+    } catch {
+      toast('Could not save the day override. Nothing changed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const apply = () => {
+    const n = Number(draft.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 84) {
+      toast('Enter a whole day number from 1 to 84.');
+      return;
+    }
+    void save(n);
+  };
+
+  return (
+    <Row label="Current day override" hint={override ? `Showing Day ${override} as today. Plan dates are unchanged.` : 'Off — the app uses today\'s real date.'}>
+      <div className="flex items-center gap-1.5">
+        <input
+          className="input !py-1.5 font-mono text-xs w-16"
+          type="number" min={1} max={84} inputMode="numeric"
+          aria-label="Day number to treat as today"
+          placeholder="1–84"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button className="btn" disabled={busy} onClick={apply}>Set</button>
+        <button className="btn" disabled={busy || !override} onClick={() => { setDraft(''); void save(null); }}>Clear</button>
+      </div>
+    </Row>
   );
 }
 

@@ -144,15 +144,18 @@ beforeEach(() => {
 
 test('six names, selected root, permissions and unsafe names', async () => {
   assert.equal((await folderStatus()).permission, 'unlinked');
+  // Folder names are locked: saved or invalid names are ignored, never thrown or applied.
   for (const invalid of ['..', '.', '/absolute', 'a/b', 'a\\b', 'NUL', 'name:', 'trailing ', '']) {
-    assert.throws(() => resolveFolderMap({ '04-money': invalid }));
+    assert.deepEqual(resolveFolderMap({ '04-money': invalid })['04-money'], '04-money');
   }
-  assert.throws(() => resolveFolderMap({ '04-money': '01-ADMIN' }), /distinct/);
+  assert.deepEqual(resolveFolderMap({ '04-money': '01-ADMIN' })['04-money'], '04-money');
   assert.throws(() => parseTargetPath('sprint/04-money/filename.png'));
-  await assert.rejects(linkFolder({ '04-money': '../bad' }));
   assert.equal(root.folders.size, 0);
+  // Saved or unsafe names are ignored: the guide paths are always used.
+  await linkFolder({ '04-money': '../bad' });
+  assert.deepEqual([...root.folders.keys()], FOLDER_KEYS);
   await linkFolder({ '04-money': 'Receipts 2027' });
-  assert.deepEqual([...root.folders.keys()], FOLDER_KEYS.map((key) => key === '04-money' ? 'Receipts 2027' : key));
+  assert.deepEqual([...root.folders.keys()], FOLDER_KEYS);
   const id = (await folderStatus()).destinationId;
   assert.equal((await folderStatus()).name, 'My Sprint');
   root.permission = 'prompt';
@@ -190,11 +193,11 @@ test('actual extensions; offline attach commits exactly one metadata, blob and q
 });
 
 test('direct filing is relative to the root and retained for sync; collisions are non-destructive', async () => {
-  const folderMap = { '04-money': 'Receipts' };
+  const folderMap = {};
   await linkFolder(folderMap);
   const result = await saveEvidence({ ...ctx, folderMap }, jpeg('first'));
   assert.equal(result.filed, true);
-  assert.equal(result.targetPath, `Receipts/${result.filename}`);
+  assert.equal(result.targetPath, `04-money/${result.filename}`);
   const current = await db.evidence.get(result.id);
   assert.equal(current.filed, false);
   assert.equal((await db.outbox.toArray()).length, 1);
@@ -202,7 +205,7 @@ test('direct filing is relative to the root and retained for sync; collisions ar
   const id = (await folderStatus()).destinationId;
   assert.deepEqual(await filedPathsFor([current], id), { [result.id]: result.targetPath });
   assert.ok(!root.folders.has(ctx.rootName) && !root.folders.has(root.name));
-  const actual = root.folders.get('Receipts').files.get(result.filename);
+  const actual = root.folders.get('04-money').files.get(result.filename);
   assert.equal(actual.writes, 1);
   assert.equal((await writeToFolder(id, result.targetPath, jpeg('first'))).ok, true);
   const collision = await saveEvidence({ ...ctx, folderMap }, jpeg('other'), undefined, { replace: current });
@@ -247,33 +250,33 @@ test('filing is per destination and renames do not refile; auto filing needs opt
   assert.equal(await autoFilePendingUploads({}), null);
   await setAutoFiling(true);
   assert.equal((await autoFilePendingUploads({})).filed, 1);
-  assert.equal((await autoFilePendingUploads({ '04-money': 'Receipts' })).filed, 0);
-  assert.equal(firstRoot.folders.has('Receipts'), false);
+  assert.equal((await autoFilePendingUploads({})).filed, 0);
+  assert.equal(firstRoot.folders.get('04-money').files.size, 1);
   firstRoot.permission = 'denied';
   assert.equal(await autoFilePendingUploads({}), null);
   root = folder('My Sprint'); // Same display name, different handle.
-  await linkFolder({ '04-money': 'Receipts' });
+  await linkFolder({});
   assert.notEqual((await folderStatus()).destinationId, firstId);
   assert.equal((await folderStatus()).autoFile, false);
   // Only the legacy path shape counts as historical; a shared boolean alone
   // must not suppress work in a different destination.
   await db.evidence.put({ ...evidence, filed: true });
-  assert.deepEqual((await filePendingUploads({ '04-money': 'Receipts' })).paths, [`Receipts/${evidence.filename}`]);
+  assert.deepEqual((await filePendingUploads({})).paths, [`04-money/${evidence.filename}`]);
   firstRoot.permission = 'granted';
   root = firstRoot;
   await linkFolder({});
   assert.equal((await folderStatus()).destinationId, firstId);
-  assert.equal((await filePendingUploads({ '04-money': 'Receipts' })).filed, 0);
+  assert.equal((await filePendingUploads({})).filed, 0);
 });
 
 test('legacy records preserve filenames and use canonical planned folders; stale blobs and offline cloud do not file', async () => {
   const saved = await saveEvidence(ctx, jpeg('old!'));
   const legacy = { ...saved, filed: true, mode: 'folder', filename: 'Power receipt.jpeg', targetPath: 'Old Root/old map/different.png' };
   await db.evidence.put(legacy);
-  await linkFolder({ '04-money': 'Current Receipts' });
-  const options = { '04-money': 'Current Receipts' };
+  await linkFolder({});
+  const options = {};
   assert.equal((await filePendingUploads(options)).skippedHistorical, 1);
-  assert.deepEqual((await filePendingUploads(options, { includeHistorical: true })).paths, ['Current Receipts/Power receipt.jpeg']);
+  assert.deepEqual((await filePendingUploads(options, { includeHistorical: true })).paths, ['04-money/Power receipt.jpeg']);
   await db.evidence.put({ ...legacy, filed: false, updatedAt: legacy.updatedAt + 1, storagePath: 'u/updated.jpeg' });
   const run = await filePendingUploads(options);
   assert.equal(run.filed, 0);

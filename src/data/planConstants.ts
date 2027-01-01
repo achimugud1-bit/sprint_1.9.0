@@ -10,6 +10,9 @@ export const PHASE_TEXT: Record<number, string> = {
 };
 export const TOTAL_DAYS = 84;             // Day 84 = 2027-03-14 (Sun)
 
+/** Shopify Partner referral link (guide Rule 11). Placeholder until the real ID is set. */
+export const SHOPIFY_REFERRAL_LINK = 'https://shopify.pxf.io/[YOUR-REFERRAL-ID]';
+
 export const TARGET_SUCCESS = 300;        // received net — success line
 export const TARGET_STRETCH = 500;        // received net — stretch line
 
@@ -22,7 +25,8 @@ export const FEES: Record<string, number> = {
 };
 export const PLATFORMS = Object.keys(FEES);
 
-export const CHANNELS = ['WhatsApp', 'Email', 'Forum', 'Upwork', 'Instagram', 'Other'];
+/** Outreach channels. WhatsApp is not offered: it is banned for cold outreach to strangers. Older rows keep their channel. */
+export const CHANNELS = ['Email', 'LinkedIn', 'Instagram', 'Forum', 'Other'];
 export const TOUCH_STATUSES = ['sent', 'replied', 'chat', 'hired', 'closed', 'ghost'];
 export const MONEY_STATUSES = ['conversation', 'active', 'delivered', 'received'];
 
@@ -39,8 +43,8 @@ export const CHECKPOINT_DAYS = [7, 14, 21, 28, 42, 56, 70, 84];
 /** Key dates injected by the plan (day → note). */
 export const KEY_DATES: Record<number, string> = {
   1: 'Sprint starts · Learn2Earn email',
-  2: 'Fiverr verify · Upwork · payout · clauses',
-  3: 'Publish gig · 10 stores · 10 messages',
+  2: 'Fiverr verified (done) · payout · clauses',
+  3: '10 stores · 10 messages',
   4: 'Holiday silence begins',
   5: 'OFF — Christmas',
   7: 'Phase 0 gate checkpoint',
@@ -59,9 +63,9 @@ export const KEY_DATES: Record<number, string> = {
   43: 'Season 2 starts · stipend ends · pick scenario',
   56: 'Week 8 checkpoint',
   57: 'Phase 3 starts',
-  64: 'Fiverr delivery countdown',
-  69: 'Last Fiverr deliveries',
-  70: 'Week 10 · LAST Fiverr delivery day',
+  64: 'Week 10 · outreach + platform alternatives',
+  69: 'Deep block · outreach + platform alternatives',
+  70: 'Week 10 · checkpoint',
   71: 'Study-pause lift check ($500 or 1 Mar)',
   83: 'Retrospective prep',
   84: 'Week 12 · FINAL TALLY + retrospective',

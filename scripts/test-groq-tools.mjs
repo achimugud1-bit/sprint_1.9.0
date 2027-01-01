@@ -1,6 +1,10 @@
 // Exercise the outgoing request and stream parser without a real key, photo, or network.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { setGroqRouteForTesting } from '../src/lib/aiSlots.ts';
+
+// Offline stand-in for the browser service route; the real route is covered by browser-service/ai-slots.test.mjs.
+setGroqRouteForTesting({ ok: true, url: 'https://service.test/api/ai/groq/chat?slot=1', headers: { authorization: 'Bearer test' }, secret: 'mock-key' });
 import { BROWSER_SEARCH_TOOL, GROQ_MODEL, GROQ_VISION_MODEL, groqChat, groqStream } from '../src/lib/groq.ts';
 
 const readTool = { type: 'function', function: { name: 'read_app', description: 'Read local data', parameters: { type: 'object' } } };
@@ -108,13 +112,25 @@ test('cutoff, filtering and errors do not turn partial text or tool deltas into 
   for (const [ending, error] of [
     [finish('length'), /output limit/],
     [finish('content_filter'), /filtered/],
-    [event({ error: { message: 'private' } }), /reported an error/],
-    ['event: error\ndata: {"message":"private"}\n\n', /reported an error/],
+    [event({ error: { message: 'Rate limit reached: try again in 10s', code: 'rate_limit_exceeded' } }), /Rate limit reached.*try again in 10s/],
+    ['event: error\ndata: {"message":"Service unavailable"}\n\n', /Service unavailable/],
     ['data: {broken}\n\n', /malformed/],
   ]) {
+    requests = [];
     response = () => stream(delta('Preamble'), sendCall(0, 'call_0', 'read_app', '{}'), ending, done);
-    await assert.rejects(groqStream([plain]), (e) => error.test(e.message) && !e.message.includes('private'));
+    await assert.rejects(groqStream([plain], { retryDelayMs: 1 }), (e) => error.test(e.message) && requests.length === 1);
   }
+});
+
+test('Groq error messages redact API keys and bearer tokens before reaching the chat', async () => {
+  response = () => stream(
+    'event: error\ndata: {"error":{"message":"Invalid header Bearer mock-key using gsk_secret_12345","code":"invalid_api_key"}}\n\n',
+    done,
+  );
+  await assert.rejects(
+    groqStream([plain], { retryDelayMs: 1 }),
+    (e) => !e.message.includes('mock-key') && !e.message.includes('gsk_secret_12345') && e.message.includes('[redacted]'),
+  );
 });
 
 test('one incomplete tool call rejects the whole tool batch', async () => {

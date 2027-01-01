@@ -4,7 +4,7 @@ import { ev, tk } from './days-helpers';
 /** PART 1 — Weeks 1–4 (Days 1–28), embedded literally from the plan. */
 export const DAYS_1_28: Day[] = [
   {
-    n: 1, date: '2026-12-21', weekday: 'Mon', week: 1, phase: 0, season: 1, type: 'work', hours: '4h',
+    n: 1, date: '2026-12-21', weekday: 'Mon', week: 1, phase: 0, season: 1, type: 'work', hours: '4h 15m',
     banner: ['Season 1 = 4 focused hours.', 'Outreach floor applies.', 'No client work until Learn2Earn answers in writing.', 'Today opens every door.'],
     keyDate: 'Sprint starts. Send the Learn2Earn questions email TODAY.',
     tasks: [
@@ -25,20 +25,20 @@ export const DAYS_1_28: Day[] = [
           ev(1, 4, 3, '02-proof', 'help-list', 'HELP app list screen screenshot', 'img', true),
           ev(1, 4, 4, '02-proof', 'help-recording', 'HELP app screen recording', 'video', true),
         ] }),
-      tk(1, 5, 'phone', 'outreach', 15, 'Log today\'s setup in the app; check Fiverr verification status.',
+      tk(1, 5, 'phone', 'outreach', 15, 'Log today\'s setup in the app.',
         'Phone-last fallback.'),
     ],
   },
   {
-    n: 2, date: '2026-12-22', weekday: 'Tue', week: 1, phase: 0, season: 1, type: 'work', hours: '4h',
+    n: 2, date: '2026-12-22', weekday: 'Tue', week: 1, phase: 0, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4 hours.', 'Verification + profile + payout + clauses.', 'No client work yet.'],
     tasks: [
-      tk(2, 1, 'laptop', 'admin', 60, 'Complete Fiverr identity verification.',
-        'Personal info EXACTLY as printed on your NIN, then the NIN photo: window light, dark background, four corners visible, no flash.',
-        { evidence: [ev(2, 1, 1, '01-admin', 'fiverr-verification', 'Fiverr verification screenshot')] }),
-      tk(2, 2, 'laptop', 'admin', 60, 'Upwork profile to 90%+.',
-        '3 employment entries, education, Shopify Academy certificate, portfolio items (LumenWick + HELP app), Open for Work ON.',
-        { evidence: [ev(2, 2, 1, '01-admin', 'upwork-profile', 'Upwork profile screenshot')] }),
+      tk(2, 1, 'laptop', 'admin', 60, 'Fiverr identity verification (historical, done).',
+        'Completed earlier as a historical milestone. Fiverr is permanently restricted; no further action.',
+        { seedDone: true, evidence: [ev(2, 1, 1, '01-admin', 'fiverr-verification', 'Fiverr verification screenshot')] }),
+      tk(2, 2, 'laptop', 'admin', 60, 'Upwork profile to 90%+ (done, historical).',
+        'Completed earlier. Upwork is paused (no Connects budget); no further action.',
+        { seedDone: true, evidence: [ev(2, 2, 1, '01-admin', 'upwork-profile', 'Upwork profile screenshot')] }),
       tk(2, 3, 'laptop', 'admin', 60, 'Set up payout rails: Payoneer or Wise.',
         'Verify it; note fees and withdrawal minimums.',
         { evidence: [ev(2, 3, 1, '01-admin', 'payout-setup', 'Payout setup screenshot')] }),
@@ -56,20 +56,19 @@ export const DAYS_1_28: Day[] = [
     n: 3, date: '2026-12-23', weekday: 'Wed', week: 1, phase: 0, season: 1, type: 'work', hours: '4h',
     banner: ['4 hours.', 'Publish the gig, find 10 stores, send 10 messages.', 'Offers go out now; actual work only after written clearance.'],
     tasks: [
-      tk(3, 1, 'laptop', 'admin', 60, 'Publish the Fiverr starter gig (once verified).',
-        '"Shopify store audit and quick fixes" at $25–$50.',
-        { evidence: [ev(3, 1, 1, '02-proof', 'gig-live', 'Fiverr gig live screenshot')] }),
+            tk(3, 1, 'either', 'outreach', 60, 'Direct Outreach (Email/LinkedIn/IG) or Platform Alternative.',
+        'Send the offers using the free-fix template. One specific observation in line one.'),
       tk(3, 2, 'either', 'outreach', 60, 'Find 10 real stores with visible problems.',
-        'Sources: Shopify Community forum, r/shopify, r/ecommerce, Facebook seller groups, published WhatsApp numbers, international small stores 2–50 products, anyone you know who sells. Write one specific observation per store in the log.',
+        'Sources: Shopify Community forum, r/shopify, r/ecommerce, Facebook seller groups, international small stores 2–50 products, anyone you know who sells. Write one specific observation per store in the log.',
         { evidence: [ev(3, 2, 1, '03-outreach', 'store-observations', 'Store observations CSV', 'csv', true)] }),
       tk(3, 3, 'laptop', 'outreach', 60, 'Write + send 5 handwritten outreach messages.',
         'Free-fix-for-testimonial offer (template in appendix). One specific observation in line one. Log every one.'),
       tk(3, 4, 'phone', 'outreach', 60, 'Write + send 5 more handwritten messages.',
-        'WhatsApp/email — phone is ideal. Log every one. Total today = 10. (Hours 3+4 = 10 messages; split laptop/phone so the phone half is the fallback.)'),
+        'Email, LinkedIn or Instagram — phone is ideal. Log every one. Total today = 10. (Hours 3+4 = 10 messages; split laptop/phone so the phone half is the fallback.)'),
     ],
   },
   {
-    n: 4, date: '2026-12-24', weekday: 'Thu', week: 1, phase: 0, season: 1, type: 'work', hours: '4h',
+    n: 4, date: '2026-12-24', weekday: 'Thu', week: 1, phase: 0, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4 hours.', 'Holiday silence begins (24 Dec–2 Jan) — keep sending, keep logging; don\'t judge reply rates yet.'],
     tasks: [
       tk(4, 1, 'laptop', 'build', 120, 'Portfolio + profile polish, plus a written fix plan for any store that said yes.',
@@ -90,7 +89,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 6, date: '2026-12-26', weekday: 'Sat', week: 1, phase: 0, season: 1, type: 'deep', hours: '3h',
+    n: 6, date: '2026-12-26', weekday: 'Sat', week: 1, phase: 0, season: 1, type: 'deep', hours: '3h 10m',
     banner: ['Saturday = one 3-hour deep block.', 'Outreach floor (≥3) still applies.', 'Phase 0 Day-6 content.'],
     tasks: [
       tk(6, 1, 'laptop', 'build', 120, 'Deep block: portfolio + profile polish + written fix plans.',
@@ -107,13 +106,13 @@ export const DAYS_1_28: Day[] = [
     tasks: [
       tk(7, 1, 'either', 'ritual', 15, 'Sunday ritual:',
         'Count the week (touches/replies/hires/received); write one sentence worked-most + one wasted-most; set next week\'s channel mix.'),
-      tk(7, 2, 'either', 'checkpoint', 5, 'Phase 0 gate — confirm all five:',
-        '10+ messages sent · portfolio site live · payout rails ready · Fiverr verified OR a support ticket open · Learn2Earn support email sent. Any unchecked → carry into Week 1 of Phase 1 as the first fix.',
+      tk(7, 2, 'either', 'checkpoint', 5, 'Phase 0 gate — confirm all four:',
+        '10+ messages sent · portfolio site live · payout rails ready · Learn2Earn support email sent. Fiverr is historical (verified on Day 2). Any unchecked → carry into Week 1 of Phase 1 as the first fix.',
         { evidence: [ev(7, 2, 1, '06-checkpoints', 'phase0-gate', 'Phase 0 gate snapshot CSV', 'csv', true)] }),
     ],
   },
   {
-    n: 8, date: '2026-12-28', weekday: 'Mon', week: 2, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 8, date: '2026-12-28', weekday: 'Mon', week: 2, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['Phase 1 begins.', '4-hour template.', 'Replies slow until ~4 Jan — keep sending.', 'Weekly target: 10–15 DMs + 3–4 proposals.', 'Pricing $25–50 (reviews, not revenue).'],
     keyDate: 'Phase 1 starts.',
     tasks: [
@@ -124,14 +123,14 @@ export const DAYS_1_28: Day[] = [
           ev(8, 2, 1, '02-proof', 'testimonial1-before', 'Testimonial #1 before screenshot'),
           ev(8, 2, 2, '02-proof', 'testimonial1-after', 'Testimonial #1 after screenshot'),
         ] }),
-      tk(8, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #1.',
-        'Tailored, <120 words, inside Connects budget; prefer 6–8 Connect jobs.'),
+      tk(8, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative.',
+        'Upwork is paused (no Connects budget). Direct outreach: one specific observation in line one. Log every one.'),
       tk(8, 4, 'either', 'study', 60, 'H4: CS50/freeCodeCamp (1h cap) or LumenWick polish (30m cap).', ''),
-      tk(8, 5, 'phone', 'outreach', 10, 'Log touches; check Fiverr/Upwork replies.', ''),
+      tk(8, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 9, date: '2026-12-29', weekday: 'Tue', week: 2, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 9, date: '2026-12-29', weekday: 'Tue', week: 2, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Outreach first, always.'],
     tasks: [
       tk(9, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -149,7 +148,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 10, date: '2026-12-30', weekday: 'Wed', week: 2, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 10, date: '2026-12-30', weekday: 'Wed', week: 2, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Proposal day.'],
     tasks: [
       tk(10, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -159,13 +158,13 @@ export const DAYS_1_28: Day[] = [
           ev(10, 2, 1, '02-proof', 'testimonial2-before', 'Testimonial #2 before screenshot'),
           ev(10, 2, 2, '02-proof', 'testimonial2-after', 'Testimonial #2 after screenshot'),
         ] }),
-      tk(10, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #2.', ''),
+      tk(10, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative.', ''),
       tk(10, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(10, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 11, date: '2026-12-31', weekday: 'Thu', week: 2, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 11, date: '2026-12-31', weekday: 'Thu', week: 2, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'New Year\'s Eve — holiday silence; keep sending, don\'t judge replies.'],
     tasks: [
       tk(11, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -186,7 +185,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 13, date: '2027-01-02', weekday: 'Sat', week: 2, phase: 1, season: 1, type: 'deep', hours: '3h',
+    n: 13, date: '2027-01-02', weekday: 'Sat', week: 2, phase: 1, season: 1, type: 'deep', hours: '3h 10m',
     banner: ['Saturday 3-hour deep block + outreach floor.'],
     tasks: [
       tk(13, 1, 'laptop', 'client', 120, 'Deep block: testimonial fixes + publish results to the portfolio the same day.',
@@ -196,7 +195,7 @@ export const DAYS_1_28: Day[] = [
           ev(13, 1, 2, '02-proof', 'testimonial-after', 'Testimonial after screenshot'),
         ] }),
       tk(13, 2, 'either', 'outreach', 45, '3 new messages (floor) + AUTO follow-ups.', '', { auto: 'followups' }),
-      tk(13, 3, 'laptop', 'proposal', 15, 'Optional Upwork proposal #4.', 'Only if a strong 6–8 Connect match.'),
+      tk(13, 3, 'laptop', 'proposal', 15, 'Optional Direct Outreach (Email/LinkedIn/IG) or Platform Alternative.', 'Upwork is paused. Use only if a direct outreach lead is warm.'),
       tk(13, 4, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
@@ -212,7 +211,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 15, date: '2027-01-04', weekday: 'Mon', week: 3, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 15, date: '2027-01-04', weekday: 'Mon', week: 3, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Replies should start improving from ~today.', 'Testimonial sprint must finish by 10 Jan.'],
     keyDate: 'If NO Learn2Earn reply by today → send a follow-up and ask for a call.',
     tasks: [
@@ -226,13 +225,13 @@ export const DAYS_1_28: Day[] = [
           ev(15, 3, 1, '02-proof', 'testimonial-before', 'Testimonial before screenshot'),
           ev(15, 3, 2, '02-proof', 'testimonial-after', 'Testimonial after screenshot'),
         ] }),
-      tk(15, 4, 'laptop', 'proposal', 60, 'H3: Upwork proposal #1 (week 3).', ''),
+      tk(15, 4, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 3).', ''),
       tk(15, 5, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(15, 6, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 16, date: '2027-01-05', weekday: 'Tue', week: 3, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 16, date: '2027-01-05', weekday: 'Tue', week: 3, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Testimonial sprint continues (gated).'],
     tasks: [
       tk(16, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -249,7 +248,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 17, date: '2027-01-06', weekday: 'Wed', week: 3, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 17, date: '2027-01-06', weekday: 'Wed', week: 3, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Proposal day.'],
     tasks: [
       tk(17, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -258,13 +257,13 @@ export const DAYS_1_28: Day[] = [
           ev(17, 2, 1, '02-proof', 'testimonial-before', 'Testimonial before screenshot'),
           ev(17, 2, 2, '02-proof', 'testimonial-after', 'Testimonial after screenshot'),
         ] }),
-      tk(17, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #2 (week 3).', ''),
+      tk(17, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 3).', ''),
       tk(17, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(17, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 18, date: '2027-01-07', weekday: 'Thu', week: 3, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 18, date: '2027-01-07', weekday: 'Thu', week: 3, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Begin computing reply-rate per channel (Week-3 comparison due Sunday).'],
     tasks: [
       tk(18, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -277,19 +276,19 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 19, date: '2027-01-08', weekday: 'Fri', week: 3, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 19, date: '2027-01-08', weekday: 'Fri', week: 3, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Proposal day.', 'Ensure 2–3 testimonials collected (before/after + result + written testimonial + permission).'],
     tasks: [
       tk(19, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
       tk(19, 2, 'laptop', 'client', 60, 'H2: finalize testimonial collection.', 'Fallback if locked: outreach + portfolio.',
         { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(19, 2, 1, '02-proof', 'testimonial-written', 'Written testimonial screenshot')] }),
-      tk(19, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #3 (week 3).', ''),
+      tk(19, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 3).', ''),
       tk(19, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(19, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 20, date: '2027-01-09', weekday: 'Sat', week: 3, phase: 1, season: 1, type: 'deep', hours: '3h',
+    n: 20, date: '2027-01-09', weekday: 'Sat', week: 3, phase: 1, season: 1, type: 'deep', hours: '3h 10m',
     banner: ['Saturday deep block + floor.', 'FINAL testimonial-sprint push (deadline tomorrow).'],
     tasks: [
       tk(20, 1, 'laptop', 'client', 120, 'Deep block: complete + publish all testimonials to the portfolio site today.',
@@ -313,7 +312,7 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 22, date: '2027-01-11', weekday: 'Mon', week: 4, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 22, date: '2027-01-11', weekday: 'Mon', week: 4, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'SIGNING DEADLINE today — do NOT sign before written answers.'],
     keyDate: 'Learn2Earn signing deadline (Learner Enrolment Agreement + Existing Learner Addendum). If the answer is "yes, it\'s an External Commitment": declare in writing (within 14 days of starting) and expect self-funded rather than Learner Support.',
     tasks: [
@@ -324,13 +323,13 @@ export const DAYS_1_28: Day[] = [
       tk(22, 3, 'laptop', 'client', 60, 'H2: first paid job ($25–50) if cleared + available.',
         'Fallback if locked: outreach + portfolio.',
         { gated: true, fallback: 'Outreach + portfolio.', evidence: [ev(22, 3, 1, '04-money', 'job-agreement', 'Job agreement screenshot')] }),
-      tk(22, 4, 'laptop', 'proposal', 60, 'H3: Upwork proposal #1 (week 4).', ''),
+      tk(22, 4, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 4).', ''),
       tk(22, 5, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(22, 6, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 23, date: '2027-01-12', weekday: 'Tue', week: 4, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 23, date: '2027-01-12', weekday: 'Tue', week: 4, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Convert replies into first paid jobs ($25–50).'],
     tasks: [
       tk(23, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
@@ -346,19 +345,19 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 24, date: '2027-01-13', weekday: 'Wed', week: 4, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 24, date: '2027-01-13', weekday: 'Wed', week: 4, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Proposal day.'],
     tasks: [
       tk(24, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
       tk(24, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
         { gated: true, fallback: 'Outreach + portfolio.' }),
-      tk(24, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #2 (week 4).', ''),
+      tk(24, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 4).', ''),
       tk(24, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(24, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 25, date: '2027-01-14', weekday: 'Thu', week: 4, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 25, date: '2027-01-14', weekday: 'Thu', week: 4, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Apply Week-4 diagnostics if replies are zero (see Sunday checkpoint).'],
     tasks: [
       tk(25, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.',
@@ -372,19 +371,19 @@ export const DAYS_1_28: Day[] = [
     ],
   },
   {
-    n: 26, date: '2027-01-15', weekday: 'Fri', week: 4, phase: 1, season: 1, type: 'work', hours: '4h',
+    n: 26, date: '2027-01-15', weekday: 'Fri', week: 4, phase: 1, season: 1, type: 'work', hours: '4h 10m',
     banner: ['4-hour template.', 'Proposal day.', 'Last Phase-1 week — line up $150+ conversations for Phase 2.'],
     tasks: [
       tk(26, 1, 'laptop', 'outreach', 60, 'H1: 3 new messages + AUTO follow-ups.', '', { auto: 'followups' }),
       tk(26, 2, 'laptop', 'client', 60, 'H2: paid job delivery.', 'Fallback if locked: outreach + portfolio.',
         { gated: true, fallback: 'Outreach + portfolio.' }),
-      tk(26, 3, 'laptop', 'proposal', 60, 'H3: Upwork proposal #3 (week 4).', ''),
+      tk(26, 3, 'laptop', 'proposal', 60, 'H3: Direct Outreach (Email/LinkedIn/IG) or Platform Alternative (week 4).', ''),
       tk(26, 4, 'either', 'study', 60, 'H4: study (1h cap) or polish (30m cap).', ''),
       tk(26, 5, 'phone', 'outreach', 10, 'Log touches; check replies.', ''),
     ],
   },
   {
-    n: 27, date: '2027-01-16', weekday: 'Sat', week: 4, phase: 1, season: 1, type: 'deep', hours: '3h',
+    n: 27, date: '2027-01-16', weekday: 'Sat', week: 4, phase: 1, season: 1, type: 'deep', hours: '3h 10m',
     banner: ['Saturday deep block + floor.', 'Prepare Phase 2 (price rise to $60–100 once 2–3 testimonials exist; $150+ quoting starts Monday).'],
     tasks: [
       tk(27, 1, 'laptop', 'build', 120, 'Deep block: deliver any open small jobs + update portfolio with all proof; draft $150–250 offer (full store build / app customisation) to send Monday.',

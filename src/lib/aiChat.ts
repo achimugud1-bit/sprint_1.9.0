@@ -4,12 +4,16 @@
  */
 
 import type { ChatMsg, ContentPart } from './groq';
+import { GROQ_VISION_MODEL_ID, imageLimitFor } from './imageBudget.ts';
 
 export interface AiToolChip {
   label: string;
   ok: boolean;
   detail?: string;
 }
+
+import type { ResearchSource } from './research';
+import type { TaskPlan } from './taskPlan';
 
 export interface AiMsg {
   id: string;
@@ -19,9 +23,13 @@ export interface AiMsg {
   hadImages?: boolean; // Retain the fact of attachment so a retry doesn't silently omit it.
   ts: number;
   planId?: string; // a high-risk plan waiting for Approve or Cancel
+  // A task plan for a complex request: proposed, approved, followed, and shown with its progress.
+  plan?: TaskPlan;
   chips?: AiToolChip[]; // app-control actions executed for this reply
   error?: boolean;
   docs?: { name: string; text: string }[]; // attached files (text-extracted, wave 2)
+  // Research sources known to this chat up to and including this reply (ids are stable). Kept apart from the text.
+  sources?: ResearchSource[];
 }
 
 export interface AiChat {
@@ -162,6 +170,7 @@ export function sameTranscript(current: readonly AiMsg[] | undefined, expected: 
     const other = expected[i];
     return m === other || (m.id === other.id && m.role === other.role && m.ts === other.ts && m.text === other.text
       && m.planId === other.planId && !!m.error === !!other.error
+      && JSON.stringify(m.plan ?? null) === JSON.stringify(other.plan ?? null)
       && !!(m.hadImages || m.images?.length) === !!(other.hadImages || other.images?.length)
       && (!m.images?.length || !other.images?.length || sameList(m.images, other.images, (a, b) => a === b))
       && sameList(m.docs, other.docs, (a, b) => a.name === b.name && a.text === b.text)
@@ -185,15 +194,75 @@ export function historyBeforeDraft(messages: readonly AiMsg[], editId: string | 
   return index < 0 ? messages : messages.slice(0, index);
 }
 
-export function retrySource(messages: AiMsg[]): { history: AiMsg[]; replaceId?: string } | null {
-  const last = messages[messages.length - 1];
-  if (!last || last.planId || last.chips?.length) return null;
-  const history = last.role === 'assistant' ? messages.slice(0, -1) : messages;
-  return history[history.length - 1]?.role === 'user'
-    ? { history, replaceId: last.role === 'assistant' ? last.id : undefined } : null;
+export const INTERRUPTED_REPLY_MARKER = '\n\n[Reply interrupted] ';
+
+export function formatErrorReply(cause: string, partial = ''): string {
+  const cleanCause = cause.trim() || 'Groq could not complete the reply.';
+  const cleanPartial = partial.trim();
+  return cleanPartial ? `${cleanPartial}${INTERRUPTED_REPLY_MARKER}${cleanCause}` : cleanCause;
 }
 
-export const MAX_CHAT_IMAGES = 3;
+export function splitErrorReply(text: string): { partial: string; cause: string } {
+  const idx = text.lastIndexOf(INTERRUPTED_REPLY_MARKER);
+  if (idx < 0) return { partial: '', cause: text.trim() };
+  return { partial: text.slice(0, idx).trim(), cause: text.slice(idx + INTERRUPTED_REPLY_MARKER.length).trim() };
+}
+
+export function isGroqAuthErrorText(text: string): boolean {
+  return /Settings → Groq AI|Groq key rejected|Groq key or access rejected|No Groq key yet/i.test(text);
+}
+
+export interface RetrySource {
+  history: AiMsg[];
+  replaceId?: string;
+  readOnly?: boolean;
+  keepChips?: AiToolChip[];
+  replacingError?: boolean;
+}
+
+export function retrySource(messages: AiMsg[]): RetrySource | null {
+  const last = messages[messages.length - 1];
+  if (!last || last.planId || last.plan) return null;
+  if (last.role === 'assistant' && last.error && last.chips?.length) {
+    const history = messages.slice(0, -1);
+    return history[history.length - 1]?.role === 'user'
+      ? { history, replaceId: last.id, readOnly: true, keepChips: [...last.chips], replacingError: true }
+      : null;
+  }
+  if (last.chips?.length) return null;
+  const history = last.role === 'assistant' ? messages.slice(0, -1) : messages;
+  return history[history.length - 1]?.role === 'user'
+    ? {
+        history,
+        replaceId: last.role === 'assistant' ? last.id : undefined,
+        replacingError: Boolean(last.role === 'assistant' && last.error),
+      }
+    : null;
+}
+
+const BROWSER_CHIP = /hosted browser|Inspected browser|Opened page|Clicked|Typed|Scrolled|Pressed|Chose|Went back|Waited|Needs your action/i;
+
+/** True when one of the recent replies recorded a browser action, so a short follow-up refers to it. */
+export function hasRecentBrowserContext(messages: readonly AiMsg[]): boolean {
+  return messages.slice(-8).some((m) => m.chips?.some((c) => BROWSER_CHIP.test(c.label)));
+}
+
+const BROWSER_FOLLOW_UP = /^(?:and\s+|now\s+|please\s+|ok(?:ay)?,?\s+)*(?:scroll|press|hit|click|tap|go\s+back|back|wait|select|choose|type|try\s+again|continue|retry|yes|yep|do\s+it|open|search)\b/i;
+
+/**
+ * A short command such as "scroll down" or "yes, do it" continues the browser task when the
+ * hosted browser is open on a trusted site, AI control is on, and recent replies used the browser.
+ */
+export function isBrowserFollowUpIntent(text: string, state: {
+  browserOpen: boolean; siteTrusted: boolean; controlEnabled: boolean; recentBrowserContext: boolean;
+}): boolean {
+  const trimmed = text.trim();
+  return state.browserOpen && state.siteTrusted && state.controlEnabled && state.recentBrowserContext
+    && trimmed.length > 0 && trimmed.length <= 160 && BROWSER_FOLLOW_UP.test(trimmed);
+}
+
+/** Images a chat context may carry: the limit of the image model, shared with the request guard. */
+export const MAX_CHAT_IMAGES = imageLimitFor(GROQ_VISION_MODEL_ID);
 const MAX_IMAGE_URL_CHARS = 4_000_000;
 const MAX_CONTEXT_MESSAGES = 24;
 const MAX_HISTORY_TEXT = 32_000;
@@ -212,7 +281,24 @@ function contextClip(text: string, max: number): string {
 
 /** Latest user text is intact. Draw older context and attachments from independent bounded budgets. */
 export function buildChatContext(history: readonly AiMsg[]): ChatMsg[] {
-  const recent = history.slice(-MAX_CONTEXT_MESSAGES);
+  const usable: AiMsg[] = [];
+  for (const m of history) {
+    if (m.role === 'assistant' && m.error) {
+      if (m.chips?.length) {
+        const summary = m.chips.map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})`).join('; ');
+        usable.push({ ...m, text: `Recorded app actions: ${summary}.` });
+      }
+      continue;
+    }
+    if (m.role === 'assistant' && m.chips?.length) {
+      // Keep what already ran, so "continue" after a stopped or half-finished task knows where it left off.
+      const steps = m.chips.slice(-8).map((c) => `${c.label} (${c.ok ? 'done' : 'not completed'})${c.detail ? `: ${c.detail.slice(0, 160)}` : ''}`).join('; ');
+      usable.push({ ...m, text: `${m.text}\n[Steps recorded in this reply: ${steps}]` });
+      continue;
+    }
+    usable.push(m);
+  }
+  const recent = usable.slice(-MAX_CONTEXT_MESSAGES);
   let latestUser = recent.length - 1;
   while (latestUser >= 0 && recent[latestUser].role !== 'user') latestUser--;
   let imageSlots = MAX_CHAT_IMAGES;
@@ -261,7 +347,7 @@ export function buildChatContext(history: readonly AiMsg[]): ChatMsg[] {
       historyChars -= clipped.length;
       if (clipped !== text) text = `${clipped}${clipped ? '\n' : ''}[Earlier message text shortened.]`;
     }
-    if (index === 0 && history.length > recent.length) notes.unshift('[Earlier conversation turns were omitted.]');
+    if (index === 0 && usable.length > recent.length) notes.unshift('[Earlier conversation turns were omitted.]');
     if (selected.length && !text) text = 'Please analyse the attached image(s).';
     const content = [text, ...notes].filter(Boolean).join('\n\n');
     if (!selected.length) return { role: m.role, content };

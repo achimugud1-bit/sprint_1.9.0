@@ -6,6 +6,7 @@ import { followupsDue, invoicesDue, localIso, tasksForScenario } from '../lib/co
 import { sumReceivedNet } from '../lib/fees';
 import WeekStrip from '../components/WeekStrip';
 import TaskRow from '../components/TaskRow';
+import CollapsibleSection from '../components/CollapsibleSection';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -71,17 +72,15 @@ export default function DayView() {
       <WeekStrip />
 
       {/* today's plan */}
+      <CollapsibleSection storageKey="sc.today.plan" title="Today's plan" meta={`${doneCount} of ${actionable.length} done`}>
       <div className="c-card">
-        <div className="c-between">
-          <h3 className="font-semibold text-[15px]">Today's plan</h3>
-          <span className="font-mono text-[12.5px] text-muted">{doneCount} of {actionable.length} done</span>
-        </div>
         <div className="c-bar"><i style={{ width: `${pct}%` }} /></div>
         <div className="c-between text-[12.5px] text-muted">
           <span>Messages <b className="font-mono text-cream">{sentToday}/{OUTREACH_FLOOR}</b></span>
           <span>Received <b className="font-mono text-cream">${received}</b> of ${TARGET_SUCCESS}</span>
         </div>
       </div>
+      </CollapsibleSection>
 
       {actionable.length > 0 && doneCount === actionable.length && (
         <div className="c-card c-complete" role="status">
@@ -106,14 +105,13 @@ export default function DayView() {
           {upNext && <TaskRow key={upNext.id} task={upNext} day={day} variant="next" />}
 
           {later.length > 0 && (
-            <>
-              <h3 className="font-semibold text-[15px] px-0.5">{upNext ? 'Later today' : 'Done today'}</h3>
+            <CollapsibleSection storageKey="sc.today.later" title={upNext ? 'Later today' : 'Done today'} meta={`${later.length}`}>
               <div className="c-card c-tight">
                 {later.map((t) => (
                   <TaskRow key={t.id} task={t} day={day} variant="row" />
                 ))}
               </div>
-            </>
+            </CollapsibleSection>
           )}
         </>
       )}

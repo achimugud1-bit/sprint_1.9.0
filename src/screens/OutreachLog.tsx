@@ -8,11 +8,12 @@ import { toCsv, downloadText } from '../lib/csv';
 import { CHANNELS } from '../data/planConstants';
 import { DAYS } from '../data/days';
 import Drawer from '../components/Drawer';
+import CollapsibleSection from '../components/CollapsibleSection';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const makeEmptyForm = () => ({
-  date: localIso(), channel: 'WhatsApp', target: '', observation: '',
+  date: localIso(), channel: 'Email', target: '', observation: '',
   sent: true, reply: false, hired: false, amount: '', received: false, status: 'sent', notes: '',
 });
 
@@ -125,7 +126,7 @@ export default function OutreachLog() {
 
       {/* channel chips */}
       <div className="c-chips">
-        {['all', ...CHANNELS].map((c) => (
+        {['all', ...Array.from(new Set([...CHANNELS, ...touches.map((t) => t.channel)]))].map((c) => (
           <button key={c} className={`c-chip ${filterChannel === c ? 'on' : ''}`} onClick={() => setFilterChannel(c)}>
             {c === 'all' ? 'All' : c}
           </button>
@@ -138,6 +139,7 @@ export default function OutreachLog() {
       )}
 
       {/* rows */}
+      <CollapsibleSection storageKey="sc.log.touches" title="Touches" meta={`${shown.length}`}>
       {shown.length === 0 ? (
         <div className="c-card text-center py-8 text-sm text-muted">No touches yet. Log your first outreach.</div>
       ) : (
@@ -206,6 +208,7 @@ export default function OutreachLog() {
       <button className="c-fab" onClick={() => openEditor()}>
         + Log touch
       </button>
+      </CollapsibleSection>
 
       <Drawer open={open} title={editingId ? 'Edit touch' : 'Log a touch'} onClose={() => { if (!saving) setOpen(false); }}>
         <form className="space-y-3" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>

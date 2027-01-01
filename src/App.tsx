@@ -17,6 +17,8 @@ import { TARGET_STRETCH, TARGET_SUCCESS } from './data/planConstants';
 import FlameLogo from './components/FlameLogo';
 import { autoBackup } from './lib/backup';
 import ToastHost from './components/Toast';
+import BackgroundTaskBar from './components/BackgroundTaskBar';
+import { useAiRuns } from './lib/aiRunner';
 import DayView from './screens/DayView';
 import OutreachLog from './screens/OutreachLog';
 import MoneyLog from './screens/MoneyLog';
@@ -111,6 +113,8 @@ function AppShell() {
   const clearance = useStore((s) => s.settings.clearance);
   const patchSettings = useStore((s) => s.patchSettings);
   const selectedDay = useStore((s) => s.selectedDay);
+  const aiRuns = useAiRuns();
+  const thiaWorking = aiRuns.length > 0;
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -336,6 +340,7 @@ function AppShell() {
               <span className="whitespace-nowrap">stretch <b className="text-amber font-semibold">${received}/${TARGET_STRETCH}</b></span>
             </div>
             <span className="chip">Week {week}</span>
+            {thiaWorking && <span className="pill green" title="Thiã is replying in the background">Thiã working</span>}
             <button
               className="btn !px-2 !py-1.5"
               title={muted ? 'Unmute ticks' : 'Mute ticks'}
@@ -346,12 +351,16 @@ function AppShell() {
           </div>
         </header>
 
+        <BackgroundTaskBar variant="desktop" />
+        <BackgroundTaskBar variant="mobile" />
+
         <div className={`flex ${isAiRoute ? 'ai-shell-body' : 'items-start'}`}>
           {/* ── side rail (desktop) ───────────────────── */}
           <nav className="hidden lg:flex flex-col gap-1 w-52 shrink-0 border-r border-line px-3 py-4 sticky top-14 max-h-[calc(100vh-3.5rem)] overflow-y-auto self-start">
             {NAV_MAIN.map(({ to, label, Icon, end }) => (
               <NavLink key={to} to={to} end={end} className={railClass}>
                 <Icon className="w-[17px] h-[17px] shrink-0" /> <span className="truncate">{label}</span>
+                {label === ASSISTANT_NAME && thiaWorking && <span className="ml-auto w-2 h-2 rounded-full bg-amber animate-pulse shrink-0" aria-label="Thiã is working" />}
               </NavLink>
             ))}
 
@@ -399,7 +408,10 @@ function AppShell() {
         {!keyboardOpen && <nav className={`lg:hidden ${isAiRoute ? 'shrink-0' : 'fixed bottom-0 inset-x-0'} z-40 grid grid-cols-6 gap-1 border-t border-line bg-surface px-1.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]`} aria-label="Main tabs">
           {NAV_MAIN.map(({ to, label, Icon, end }) => (
             <NavLink key={to} to={to} end={end} className={tabClass}>
-              <Icon className="w-[22px] h-[22px]" />
+              <span className="relative">
+                <Icon className="w-[22px] h-[22px]" />
+                {label === ASSISTANT_NAME && thiaWorking && <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-amber animate-pulse" aria-label="Thiã is working" />}
+              </span>
               <span className="truncate w-full text-center">{label}</span>
             </NavLink>
           ))}

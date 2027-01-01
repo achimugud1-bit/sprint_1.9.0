@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Table } from 'dexie';
-import { currentDayNumber, dayByN } from '../data/days';
+import { DAYS, activeDayNumber, currentDayNumber, dayByN } from '../data/days';
 import {
   db, enqueue, newId,
   type EvidenceRow, type GuideRow, type MoneyRow, type RitualRow, type TouchRow,
@@ -8,10 +8,11 @@ import {
 import { feePctFor, netOf } from '../lib/fees';
 import { attachTaskIds, splitGuide } from '../lib/guideSplit';
 import { composeRaw, upsertTaskSection } from '../lib/guideEdit';
-import { arrangeGuide, getGroqKey } from '../lib/groq';
+import { arrangeGuide, groqReady } from '../lib/groq';
 import { tasksForScenario } from '../lib/compute';
 import { isIsoCalendarDate, moneyDateError } from '../lib/recordDates';
 import GUIDE_DAY1_RAW from '../data/guideDay1.md?raw';
+import { ROOT_NAME, SHOPIFY_REFERRAL_LINK } from '../data/planConstants';
 
 export interface Settings {
   clearance: boolean;
@@ -20,9 +21,14 @@ export interface Settings {
   muted: boolean;
   folderMap: Record<string, string>;
   rootName: string;
+  /** Device-local "treat this plan day as today" (1–84). null = real date. Never synced. */
+  dayOverride: number | null;
+  /** Device-local Shopify Partner referral link (placeholder until pasted). Never synced. */
+  referralLink: string;
 }
 
-export interface Toast { id: number; text: string; undo?: () => void }
+export interface ToastAction { label: string; run: () => void }
+export interface Toast { id: number; text: string; undo?: () => void; action?: ToastAction }
 
 interface State {
   hydrated: boolean;
@@ -49,6 +55,8 @@ interface State {
   bumpSb: () => void;
   saveGuide: (dayN: number, raw: string) => Promise<number>;
   saveTaskGuide: (dayN: number, taskId: string, body: string) => Promise<void>;
+  /** Permanently removes a whole day guide, or one task section. Verified in storage before it returns. */
+  deleteGuide: (dayN: number, taskId?: string) => Promise<void>;
   selectDay: (n: number) => void;
   patchSettings: (patch: Partial<Settings>) => Promise<void>;
   toggleTask: (taskId: string, done: boolean) => Promise<void>;
@@ -65,7 +73,7 @@ interface State {
   saveRitual: (r: RitualRow, expectedUpdatedAt?: number | null) => Promise<boolean>;
   removeEvidence: (id: string) => Promise<void>;
 
-  toast: (text: string, undo?: () => void) => void;
+  toast: (text: string, undo?: () => void, action?: ToastAction) => void;
   dismissToast: (id: number) => void;
 }
 
@@ -76,6 +84,8 @@ const DEFAULT_SETTINGS: Settings = {
   muted: false,
   folderMap: {},
   rootName: 'sprint',
+  dayOverride: null,
+  referralLink: SHOPIFY_REFERRAL_LINK,
 };
 
 let toastSeq = 1;
@@ -136,7 +146,7 @@ export const useStore = create<State>((set, get) => ({
     const ids = tasks.map((t) => t.id);
     let { title, sections } = splitGuide(raw, titles);
     // messy text + a Groq key → let the model arrange it, then re-split for ids
-    if (sections.length < 2 && getGroqKey()) {
+    if (sections.length < 2 && groqReady()) {
       const ai = await arrangeGuide(raw, titles);
       if (ai) {
         const rebuilt = `## ${ai.title}\n\n${ai.sections.map((s) => `### ${s.title}\n\n${s.body}`).join('\n\n')}`;
@@ -164,12 +174,52 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ guides: { ...s.guides, [dayN]: row } }));
   },
 
+  deleteGuide: async (dayN, taskId) => {
+    const old = get().guides[dayN];
+    if (!old) throw new Error(`Day ${dayN} has no saved guide`);
+    if (taskId === undefined) {
+      // Day 1's starter guide is re-seeded on start-up when missing, so it cannot be removed whole.
+      if (dayN === 1) throw new Error('Day 1 keeps its starter guide; delete its task sections instead');
+      // Also drop queued guide uploads, so a pending save cannot bring the deleted guide back.
+      await db.transaction('rw', db.guides, db.outbox, async () => {
+        await db.guides.delete(dayN);
+        await db.outbox.filter((item) => item.tbl === 'guides' && item.rowId === String(dayN)).delete();
+      });
+    } else {
+      if (!old.sections.some((s) => s.taskId === taskId)) throw new Error(`Task ${taskId} has no saved guide on Day ${dayN}`);
+      const sections = old.sections.filter((s) => s.taskId !== taskId);
+      await saveRow(db.guides, 'guides', dayN, { ...old, sections, raw: composeRaw(old.title, sections), updatedAt: Date.now() });
+    }
+    // Verify in storage, not just in memory: the guide (or the task section) must be gone.
+    const stored = await db.guides.get(dayN);
+    const removed = taskId === undefined ? !stored : Boolean(stored && !stored.sections.some((s) => s.taskId === taskId));
+    if (!removed) throw new Error('The guide is still in storage after the delete');
+    set((s) => {
+      const guides = { ...s.guides };
+      if (stored) guides[dayN] = stored;
+      else delete guides[dayN];
+      return { guides };
+    });
+  },
+
   hydrate: async () => {
     const kvSettings = await db.kv.get('settings');
-    const settings: Settings = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    const stored = kvSettings ? { ...DEFAULT_SETTINGS, ...(kvSettings.value as Settings) } : DEFAULT_SETTINGS;
+    // Folder names are locked to the guide paths, whatever an older build saved.
+    const settings: Settings = { ...stored, folderMap: {}, rootName: ROOT_NAME };
     const completionRows = await db.taskCompletion.toArray();
     const completion: State['completion'] = {};
     for (const r of completionRows) completion[r.taskId] = { done: r.done, doneAt: r.doneAt };
+
+    // Historical milestones (e.g. Fiverr ID verification, Day 2) start ticked, once.
+    // Local only: not queued for cloud sync, and never overwrites a row the user already has.
+    const seedRows = DAYS.flatMap((d) => d.tasks)
+      .filter((t) => t.seedDone && !completion[t.id])
+      .map((t) => ({ taskId: t.id, done: true, doneAt: null, updatedAt: 0 }));
+    if (seedRows.length) {
+      await db.taskCompletion.bulkPut(seedRows);
+      for (const r of seedRows) completion[r.taskId] = { done: true, doneAt: null };
+    }
 
     // guides: load, then seed the Day 1 walkthrough on first run
     let guideRows = await db.guides.toArray();
@@ -198,6 +248,7 @@ export const useStore = create<State>((set, get) => ({
     set({
       settings,
       completion,
+      selectedDay: activeDayNumber(settings.dayOverride),
       touches: (await db.touches.toArray()).sort((a, b) => b.date.localeCompare(a.date)),
       money: (await db.money.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
       rituals: await db.rituals.toArray(),
@@ -212,7 +263,12 @@ export const useStore = create<State>((set, get) => ({
   patchSettings: async (patch) => {
     const previous = get().settings;
     const settings = { ...previous, ...patch };
-    set({ settings });
+    if (patch.dayOverride !== undefined) {
+      // Moving "today" also moves the open day; the plan dates stay untouched.
+      set({ settings, selectedDay: activeDayNumber(settings.dayOverride) });
+    } else {
+      set({ settings });
+    }
     await persistSettings(settings, previous);
   },
 
@@ -303,10 +359,10 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ evidence: s.evidence.filter((x) => x.id !== id) }));
   },
 
-  toast: (text, undo) => {
+  toast: (text, undo, action) => {
     const id = toastSeq++;
-    set((s) => ({ toasts: [...s.toasts, { id, text, undo }] }));
-    setTimeout(() => get().dismissToast(id), undo ? 8000 : 3500);
+    set((s) => ({ toasts: [...s.toasts, { id, text, undo, action }] }));
+    setTimeout(() => get().dismissToast(id), undo || action ? 9000 : 3500);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
